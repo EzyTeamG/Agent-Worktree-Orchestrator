@@ -9,7 +9,7 @@ Une compétence réutilisable pour coordonner des tâches de programmation en pa
 - `SKILL.md` : une méthode pratique pour planifier, répartir, superviser et intégrer le travail d’agents en parallèle.
 - `references/` : des guides sur Herdr CLI, la capacité des worktrees, l’assurance qualité et la supervision des groupes, la configuration de Codex et Claude, la sécurité Git et l’installation dans un projet.
 - `scripts/install_project.py` : copie la compétence dans un projet Git pour Codex, Claude ou les deux.
-- `scripts/update_skill.py` : télécharge la dernière version stable sur GitHub, met à jour la compétence et mémorise les vérifications pendant 24 heures.
+- `scripts/update_skill.py` : vérifie les versions stables, affiche les notes de version et demande l’accord avant toute mise à jour via Skills CLI ; une sauvegarde est conservée.
 - `scripts/repo_probe.py` : inspecte en lecture seule le dépôt et les outils d’agents installés localement.
 - `scripts/state_board.py` : tableau local facultatif de suivi des tâches.
 
@@ -25,7 +25,7 @@ Les commandes de contrôle Herdr doivent être exécutées dans un panneau Herdr
 
 ## Installation dans un projet
 
-Clonez ce dépôt, puis lancez l’installateur en indiquant avec `--repo` le chemin du projet où vous souhaitez utiliser la compétence :
+Clonez ce dépôt, puis lancez l’installateur en indiquant avec `--repo` le chemin du projet où vous souhaitez utiliser la compétence. Utilisez un clone local de confiance ; ne téléchargez pas l’installateur depuis une archive de version pour l’exécuter directement.
 
 ```bash
 python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
@@ -36,16 +36,23 @@ Par défaut, l’installateur copie la compétence dans `.agents/skills/` (Codex
 
 Après l’installation, démarrez une nouvelle session Codex ou Claude si nécessaire, puis demandez à l’agent d’utiliser `herdr-worktree-orchestrator` pour la tâche. Pour utiliser les commandes Herdr, démarrez l’agent depuis un panneau Herdr TUI.
 
-## Mettre à jour depuis la dernière version stable
+## Vérifier et approuver une mise à jour
 
-Lancez le programme de mise à jour avec un accès Internet et indiquez avec `--repo` le projet Git où la compétence est installée :
+Lorsqu’elle est utilisée, la compétence vérifie GitHub au maximum une fois toutes les 24 heures. Elle affiche la version installée (ou `unrecorded`), la dernière version stable et ses notes ; cette vérification ne modifie aucun fichier. Pour vérifier manuellement :
 
 ```bash
 python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
-  --repo /path/to/your/project
+  --repo /path/to/your/project --scope project --check-only
 ```
 
-Le programme récupère la dernière version publiée sur GitHub qui n’est pas une préversion, puis l’installe pour les deux interfaces d’agent. Les dossiers existants sont conservés sous forme de sauvegardes horodatées. Il enregistre l’heure de la dernière vérification réussie et la version dans les métadonnées Git ; si la version installée correspond, il ignore les vérifications GitHub pendant 24 heures. Utilisez `--force-check` pour vérifier immédiatement. Utilisez `--agents codex` ou `--agents claude` pour n’en mettre à jour qu’une, `--link-instructions` pour ajouter les liens facultatifs aux consignes ou `--dry-run` pour prévisualiser les changements. En l’absence de version stable, le programme s’arrête sans modifier le projet ni enregistrer une vérification réussie.
+Après avoir consulté les changements, approuvez la version exacte à installer :
+
+```bash
+python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+  --repo /path/to/your/project --scope project --approved-version 0.0.4
+```
+
+Après approbation, le programme sauvegarde les dossiers existants dans les métadonnées Git et utilise [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) pour installer la version approuvée. Il n’exécute jamais `install_project.py` téléchargé depuis l’archive. Utilisez `--scope global` pour une installation utilisateur, `--agents codex` ou `--agents claude` pour n’en mettre à jour qu’une, et `--force-check` pour ignorer l’attente de 24 heures. Si la dernière version change avant l’approbation, le programme s’arrête et demande un nouvel accord. En cas d’échec de Skills CLI, il restaure les dossiers précédents et conserve la sauvegarde.
 
 ## Structure du dépôt
 

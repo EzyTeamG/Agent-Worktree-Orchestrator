@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Validate a Product Studio plan and identify tasks eligible for dispatch."""
+import argparse
+from graphlib import TopologicalSorter
+import json
+from pathlib import Path, PurePosixPath
+import re
+import sys
+
+ROSTER = Path(__file__).resolve().parents[1] / "assets" / "roster.json"
+STATUSES = {"queued", "active", "blocked", "accepted"}
+MODES = {"pane", "worktree"}
+
+
+def identifier(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", value))
+
+
+def relative_path(value):
+    path = PurePosixPath(value)
+    if (
+        not path.parts or path.is_absolute() or ".." in path.parts
+        or path.parts[0] == ".git" or any(char in value for char in "\\*?[]\x00")
+    ):
+        raise ValueError(f"Expected a literal repo path or directory: {value!r}")
+    return path
+
+
+def overlaps(paths, other):
+    return any(a == b or a in b.parents or b in a.parents for a in paths for b in other)
+
+
+def is_qa(task, roster):
+    return task["mode"] == "worktree" and roster[task["seat"]]["department"] == "quality-assurance"
+
+
+def can_monitor(seat, monitor, roster):
+    if monitor in {"EMP-001", "EMP-002"}:
+        return seat != monitor
+    manager = roster[seat]["reports_to"]
+    while manager != "CEO":
+        if manager == monitor:
+            return True
+        manager = roster[manager]["reports_to"]
+    return False
+
+
+def validate(plan, roster):
+    if not isinstance(plan, dict) or not identifier(plan.get("run")):
+        raise ValueError("Supply a plan object with a run identifier.")
+    limit = plan["worktree_limit"]
+    if type(limit) is not int or not 1 <= limit <= 50:
+        raise ValueError("worktree_limit must be an integer between 1 and 50.")
+    if type(plan["parallel_implementation"]) is not bool or not isinstance(plan["tasks"], list):
+        raise ValueError("Supply parallel_implementation as a boolean and tasks as a list.")
+
+    tasks = {}
+    for task in plan["tasks"]:
+        if not isinstance(task, dict):
+            raise ValueError("Each task must be an object.")
+        key = task["id"]
+        if not identifier(key) or key in tasks or not identifier(task.get("product")):
+            raise ValueError(f"Invalid or duplicate task ID, or invalid product ID: {key!r}")
+        if task["seat"] not in roster or task["monitor"] not in roster or task["seat"] == task["monitor"]:
+            raise ValueError(f"{key}: assign a roster seat and an independent roster monitor.")
+        if not can_monitor(task["seat"], task["monitor"], roster):
+            raise ValueError(f"{key}: use the reporting chain or assign CTO/TPM as monitor.")
+        if task["mode"] not in MODES or task["status"] not in STATUSES:
+            raise ValueError(f"{key}: invalid mode or status.")
+        if "holds_assignment" in task and (
+            task["status"] != "blocked" or type(task["holds_assignment"]) is not bool
+        ):
+            raise ValueError(f"{key}: holds_assignment is a boolean for blocked tasks only.")
+        for field in ("writes", "needs"):
+            if not isinstance(task[field], list) or any(not isinstance(item, str) for item in task[field]):
+                raise ValueError(f"{key}: {field} must be a list of strings.")
+        if task["writes"] and task["mode"] != "worktree":
+            raise ValueError(f"{key}: tracked write ownership requires a worktree.")
+        tasks[key] = {**task, "paths": tuple(map(relative_path, task["writes"]))}
+
+    for key, task in tasks.items():
+        missing = set(task["needs"]) - tasks.keys()
+        if missing:
+            raise ValueError(f"{key}: unknown dependencies: {', '.join(sorted(missing))}")
+    tuple(TopologicalSorter({key: task["needs"] for key, task in tasks.items()}).static_order())
+
+    accepted = {key for key, task in tasks.items() if task["status"] == "accepted"}
+    for key in accepted:
+        if not set(tasks[key]["needs"]) <= accepted:
+            raise ValueError(f"{key}: accepted while a dependency is pending.")
+    active = {
+        key: task for key, task in tasks.items()
+        if task["status"] == "active"
+        or (task["status"] == "blocked" and task.get("holds_assignment", True))
+    }
+    held_seats = set()
+    held_paths = []
+    worktrees = 0
+    for key, task in active.items():
+        if not set(task["needs"]) <= accepted:
+            raise ValueError(f"{key}: active while a dependency is pending.")
+        if task["seat"] in held_seats:
+            raise ValueError(f"{key}: seat already has an active task.")
+        if overlaps(task["paths"], held_paths):
+            raise ValueError(f"{key}: active write ownership overlaps another task.")
+        held_seats.add(task["seat"])
+        held_paths.extend(task["paths"])
+        worktrees += task["mode"] == "worktree"
+
+    qa = [task for task in tasks.values() if is_qa(task, roster)]
+    if plan["parallel_implementation"] and not qa:
+        raise ValueError("Parallel implementation needs a dedicated QA worktree task.")
+    if worktrees > limit:
+        raise ValueError(f"{worktrees} active worktrees exceed the limit of {limit}.")
+
+    available = limit - worktrees
+    qa_reserved = any(is_qa(task, roster) for task in active.values())
+    hold_for_qa = (
+        plan["parallel_implementation"] and not qa_reserved
+        and any(task["status"] != "accepted" for task in qa)
+    )
+    # Prioritize an available QA baseline, then retain planner order for critical-path work.
+    ordered = sorted(tasks.items(), key=lambda pair: not is_qa(pair[1], roster))
+    dispatchable = []
+    for key, task in ordered:
+        if task["status"] != "queued" or not set(task["needs"]) <= accepted:
+            continue
+        if task["seat"] in held_seats or overlaps(task["paths"], held_paths):
+            continue
+        uses_worktree = task["mode"] == "worktree"
+        is_qa_task = is_qa(task, roster)
+        if uses_worktree and available <= int(hold_for_qa and not is_qa_task and limit > 1):
+            continue
+        dispatchable.append(key)
+        held_seats.add(task["seat"])
+        held_paths.extend(task["paths"])
+        if uses_worktree:
+            available -= 1
+        if is_qa_task:
+            hold_for_qa = False
+
+    return {
+        "run": plan["run"],
+        "active_worktrees": worktrees,
+        "worktree_limit": limit,
+        "accepted": sorted(accepted),
+        "dispatchable": dispatchable,
+        "blocked": [key for key, task in tasks.items() if task["status"] == "blocked"],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("plan", type=Path)
+    args = parser.parse_args()
+    try:
+        plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        roster = json.loads(ROSTER.read_text(encoding="utf-8"))
+        result = validate(plan, roster)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"Invalid plan: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -9,7 +9,7 @@
 - `SKILL.md`：包含规划、分派、监督和整合并行智能体工作的实用流程。
 - `references/`：提供 Herdr CLI、worktree 容量、QA 与小组监督、Codex 和 Claude 设置、Git 安全及项目安装指南。
 - `scripts/install_project.py`：将技能安装到 Git 项目，供 Codex、Claude 或两者使用。
-- `scripts/update_skill.py`：下载 GitHub 最新稳定版、更新已安装技能，并记录 24 小时检查状态。
+- `scripts/update_skill.py`：检查稳定版、显示发行说明，并在获得同意后通过 Skills CLI 更新，同时保留备份。
 - `scripts/repo_probe.py`：只读检查代码库及本地智能体工具。
 - `scripts/state_board.py`：可选的本地任务状态看板。
 
@@ -25,7 +25,7 @@ Herdr 控制命令必须在 `HERDR_ENV=1` 的 Herdr TUI 面板中运行。本技
 
 ## 安装到项目
 
-克隆本仓库，然后运行安装脚本，并将 `--repo` 指向要使用该技能的项目：
+克隆本仓库，然后运行安装脚本，并将 `--repo` 指向要使用该技能的项目。请从可信的本地克隆运行；不要下载发行包后直接执行其中的安装脚本。
 
 ```bash
 python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
@@ -36,16 +36,23 @@ python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
 
 安装后，如有需要，请重新启动 Codex 或 Claude 会话，然后让智能体在任务中使用 `herdr-worktree-orchestrator`。要使用 Herdr 控制功能，请从 Herdr TUI 面板启动该智能体。
 
-## 从最新稳定版更新
+## 检查更新并确认安装
 
-确保可以访问网络，并将 `--repo` 指向已安装技能的 Git 项目：
+使用技能时，它最多每 24 小时检查一次 GitHub。检查会显示已安装版本（或 `unrecorded`）、最新稳定版和发行说明，不会修改文件。手动检查：
 
 ```bash
 python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
-  --repo /path/to/your/project
+  --repo /path/to/your/project --scope project --check-only
 ```
 
-脚本会获取 GitHub 最新发布的正式版（非预发布版），并为两个智能体 CLI 更新技能。现有技能目录会保留为带时间戳的备份。它会在 Git 元数据中保存最近一次成功检查时间和版本号；只要已安装版本与记录一致，24 小时内就跳过 GitHub 检查。使用 `--force-check` 可立即重新检查。使用 `--agents codex` 或 `--agents claude` 只更新一个 CLI；使用 `--link-instructions` 添加可选说明链接，或使用 `--dry-run` 预览安装操作。如果尚无正式版发布，脚本会退出，不修改项目，也不会记录成功检查。
+查看变更后，批准要安装的确切版本：
+
+```bash
+python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+  --repo /path/to/your/project --scope project --approved-version 0.0.4
+```
+
+批准后，脚本会把现有技能目录备份到 Git 元数据中，并调用 [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)，固定安装已批准的发行标签。它不会运行从发行包下载的 `install_project.py`。使用 `--scope global` 更新用户级技能，使用 `--agents codex` 或 `--agents claude` 只更新一个 CLI，使用 `--force-check` 忽略 24 小时缓存。如果最新版本在确认前发生变化，脚本会停止并要求重新批准。Skills CLI 失败时会恢复之前的目录，并保留备份。
 
 ## 仓库结构
 

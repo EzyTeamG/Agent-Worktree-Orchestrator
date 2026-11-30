@@ -1,6 +1,6 @@
 ---
 name: herdr-worktree-orchestrator
-description: Set up, attach, operate, and recover up to 50 concurrent Git worktrees in Herdr TUI using Codex CLI, Claude Code CLI, or both. Use for any repository when asked to enable Herdr, make or repair AGENTS.md/CLAUDE.md and related project rules or protocols, discover or link existing worktrees, run several coding agents, delegate independent tasks, manage resource limits and integration, or troubleshoot agents missing from Herdr. Preserve project-specific rules and existing work; never assume creating a worktree is required.
+description: Orchestrate a 50-role Product Studio and up to 50 concurrent Git worktrees in Herdr TUI using Codex CLI, Claude Code, or both. Use for CEO-led cross-team plans, parallel implementation and QA, bundled department skills, enabling Herdr, connecting worktrees, repairing AGENTS.md/CLAUDE.md and related rules, or troubleshooting agent sessions. Preserve project requirements and existing work.
 ---
 
 # Herdr Worktree Orchestrator
@@ -10,6 +10,8 @@ Build a **project-independent** supervisory workflow: one lead agent in the main
 **Goal:** reduce elapsed time to deliver the requested work and pass acceptance. Keep available capacity filled with ready, independently verifiable tasks. Start QA alongside implementation, integrate ready changes while other agents work, and dispatch the next ready task as each slot becomes free. For multi-group runs, the lead starts worker groups and assigns a monitor agent to each group. Follow [Group supervision](references/group-supervision.md) and verify coverage for every assigned checkout.
 
 ## Start here: select the operation
+
+For a CEO objective or cross-team run, act as CTO and use [Studio operations](references/studio-operations.md). Load the 50-seat roster and each department skill needed for the work. Use the plan checker for ownership, dependencies, and QA coverage, then use the shared reservation registry before assigning worktrees. Install the orchestrator and seven department skills for Codex and Claude Code with `scripts/install_team.py` when requested.
 
 1. **Install into a project:** use `scripts/install_project.py`; see [Project installation](references/project-bootstrap.md). Respect pre-existing `AGENTS.md` and `CLAUDE.md`.
 2. **Audit or troubleshoot:** run `scripts/repo_probe.py --repo PATH` (read-only). Inspect the actual repository and installed CLI. Do not confuse Git worktree checkout with a Herdr workspace or an agent session.
@@ -28,6 +30,12 @@ Build a **project-independent** supervisory workflow: one lead agent in the main
 - **Do not erase/recreate existing worktrees**, overwrite other agents, abandon unmerged diffs, re-prompt on timeout without checking, `git reset --hard`, use force push, or delete caches/data/evidence merely to save disk. A worktree is **not** a security boundary.
 - Never require `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, or `--dangerously-skip-permissions`. Use the user's approved sandbox/permission mode; do not widen permissions silently. Avoid automatic purchases, production changes, customer contact, deployment, and real-money operations without precise authorization.
 - **No workspace-only evidence:** `done`/`idle` means ready for input, not tests passed. Verify diffs, test exit codes, integration and acceptance evidence before closing work.
+
+## Check for skill updates
+
+At the start of a task using this skill, run its installed `scripts/update_skill.py` in check-only mode for the current Git project. The script caches successful checks for 24 hours. Use `--scope global` when this skill was loaded from a user-wide skills directory (`~/.agents/skills/` or `~/.claude/skills/`); otherwise use `--scope project`. The read-only check displays the installed version (or `unrecorded`), the latest stable release, its changes, and the release link. If a newer release is available, show those details and ask the user before updating. Continue the requested task on the current version unless the user approves; do not ask again about that same update during the current session after a decline.
+
+After explicit approval, run the updater again with `--approved-version <exact-tag>`. It rechecks GitHub and stops without changes if the latest stable tag differs from the approved tag. Before invoking Skills CLI, it backs up the selected installed skill folders under the current repository's Git metadata. It restores the previous folders if Skills CLI fails. Never execute an installer downloaded from the release archive; the updater must use Skills CLI for the installation. If the check cannot reach GitHub, report that and continue the requested task without updating.
 
 ## Repair AGENTS.md and related rules and protocol files
 
@@ -84,6 +92,7 @@ Report repository/branch, Herdr runtime and supported CLI versions, existing vs 
 
 ## Reference quick map
 
+- [Studio operations](references/studio-operations.md) for the 50-role reporting chain, department skills, plans, and CEO updates.
 - [Herdr commands](references/herdr-cli.md): tested documented CLI syntax, open/create/start/prompt, JSON, troubleshooting.
 - [Agent automation](references/herdr-agent-automation.md): use only for agent lifecycle, prompts, output reads, or blocked/stalled behavior.
 - [Worktree operations](references/herdr-worktrees.md): use only for create/open/remove behavior, checkout grouping, or worktree errors.

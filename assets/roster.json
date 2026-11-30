@@ -1,0 +1,354 @@
+{
+  "EMP-001": {
+    "title": "Chief Technology Officer",
+    "department": "cto-office",
+    "skill": "studio-cto-office",
+    "reports_to": "CEO"
+  },
+  "EMP-002": {
+    "title": "Technical Program Manager",
+    "department": "cto-office",
+    "skill": "studio-cto-office",
+    "reports_to": "EMP-001"
+  },
+  "EMP-003": {
+    "title": "Principal Software Architect",
+    "department": "cto-office",
+    "skill": "studio-cto-office",
+    "reports_to": "EMP-001"
+  },
+  "EMP-004": {
+    "title": "Head of Software Engineering",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "reports_to": "EMP-001"
+  },
+  "EMP-005": {
+    "title": "Engineering Manager",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "reports_to": "EMP-004"
+  },
+  "EMP-006": {
+    "title": "Engineering Manager",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "reports_to": "EMP-004"
+  },
+  "EMP-007": {
+    "title": "Technical Lead",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-005"
+  },
+  "EMP-008": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-009": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-010": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-011": {
+    "title": "Frontend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-012": {
+    "title": "Frontend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-013": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-014": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-015": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "A",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-007"
+  },
+  "EMP-016": {
+    "title": "Technical Lead",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-005"
+  },
+  "EMP-017": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-018": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-019": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-020": {
+    "title": "Frontend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-021": {
+    "title": "Frontend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-022": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-023": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-024": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "B",
+    "engineering_manager": "EMP-005",
+    "reports_to": "EMP-016"
+  },
+  "EMP-025": {
+    "title": "Technical Lead",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-006"
+  },
+  "EMP-026": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-027": {
+    "title": "Backend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-028": {
+    "title": "Frontend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-029": {
+    "title": "Frontend Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-030": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-031": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-032": {
+    "title": "Full Stack Engineer",
+    "department": "software-engineering",
+    "skill": "studio-software-engineering",
+    "team": "C",
+    "engineering_manager": "EMP-006",
+    "reports_to": "EMP-025"
+  },
+  "EMP-033": {
+    "title": "AI Engineering Lead",
+    "department": "ai-engineering",
+    "skill": "studio-ai-engineering",
+    "reports_to": "EMP-001"
+  },
+  "EMP-034": {
+    "title": "AI Agent Engineer",
+    "department": "ai-engineering",
+    "skill": "studio-ai-engineering",
+    "reports_to": "EMP-033"
+  },
+  "EMP-035": {
+    "title": "AI Agent Engineer",
+    "department": "ai-engineering",
+    "skill": "studio-ai-engineering",
+    "reports_to": "EMP-033"
+  },
+  "EMP-036": {
+    "title": "LLM Engineer",
+    "department": "ai-engineering",
+    "skill": "studio-ai-engineering",
+    "reports_to": "EMP-033"
+  },
+  "EMP-037": {
+    "title": "Data & AI Evaluation Engineer",
+    "department": "ai-engineering",
+    "skill": "studio-ai-engineering",
+    "reports_to": "EMP-033"
+  },
+  "EMP-038": {
+    "title": "Head of Product",
+    "department": "product-management",
+    "skill": "studio-product-management",
+    "reports_to": "EMP-001"
+  },
+  "EMP-039": {
+    "title": "Product Manager",
+    "department": "product-management",
+    "skill": "studio-product-management",
+    "reports_to": "EMP-038"
+  },
+  "EMP-040": {
+    "title": "Product Manager",
+    "department": "product-management",
+    "skill": "studio-product-management",
+    "reports_to": "EMP-038"
+  },
+  "EMP-041": {
+    "title": "Product Analyst",
+    "department": "product-management",
+    "skill": "studio-product-management",
+    "reports_to": "EMP-038"
+  },
+  "EMP-042": {
+    "title": "Business Analyst",
+    "department": "product-management",
+    "skill": "studio-product-management",
+    "reports_to": "EMP-038"
+  },
+  "EMP-043": {
+    "title": "UX/UI Lead",
+    "department": "ux-design",
+    "skill": "studio-ux-design",
+    "reports_to": "EMP-001"
+  },
+  "EMP-044": {
+    "title": "Product Designer",
+    "department": "ux-design",
+    "skill": "studio-ux-design",
+    "reports_to": "EMP-043"
+  },
+  "EMP-045": {
+    "title": "UX Researcher",
+    "department": "ux-design",
+    "skill": "studio-ux-design",
+    "reports_to": "EMP-043"
+  },
+  "EMP-046": {
+    "title": "QA Lead",
+    "department": "quality-assurance",
+    "skill": "studio-quality-assurance",
+    "reports_to": "EMP-001"
+  },
+  "EMP-047": {
+    "title": "QA Automation Engineer",
+    "department": "quality-assurance",
+    "skill": "studio-quality-assurance",
+    "reports_to": "EMP-046"
+  },
+  "EMP-048": {
+    "title": "QA Automation Engineer",
+    "department": "quality-assurance",
+    "skill": "studio-quality-assurance",
+    "reports_to": "EMP-046"
+  },
+  "EMP-049": {
+    "title": "Security Lead",
+    "department": "application-security",
+    "skill": "studio-application-security",
+    "reports_to": "EMP-001"
+  },
+  "EMP-050": {
+    "title": "Application Security Engineer",
+    "department": "application-security",
+    "skill": "studio-application-security",
+    "reports_to": "EMP-049"
+  }
+}
