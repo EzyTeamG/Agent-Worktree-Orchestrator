@@ -9,6 +9,7 @@ Una skill reutilizable para coordinar trabajo de programación en paralelo entre
 - `SKILL.md`: un flujo práctico para planificar, asignar, supervisar e integrar el trabajo de agentes en paralelo.
 - `references/`: guías de Herdr CLI, capacidad de worktrees, QA y supervisión de grupos, configuración de Codex y Claude, seguridad de Git e instalación en proyectos.
 - `scripts/install_project.py`: copia la skill en un proyecto Git para Codex, Claude o ambos.
+- `scripts/update_skill.py`: descarga la última versión estable de GitHub, actualiza la instalación y registra las comprobaciones durante 24 horas.
 - `scripts/repo_probe.py`: inspección de solo lectura del repositorio y de las herramientas locales para agentes.
 - `scripts/state_board.py`: tablero local opcional para el estado de las tareas.
 
@@ -35,12 +36,23 @@ De forma predeterminada, el instalador copia la skill en `.agents/skills/` (Code
 
 Después de instalarla, inicia una sesión nueva de Codex o Claude si hace falta y pide al agente que use `herdr-worktree-orchestrator` para la tarea. Para usar los controles de Herdr, inicia el agente desde un panel de Herdr TUI.
 
+## Actualizar desde la última versión estable
+
+Ejecuta el actualizador con acceso a Internet e indica con `--repo` el proyecto Git donde está instalada la skill:
+
+```bash
+python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+  --repo /path/to/your/project
+```
+
+El actualizador descarga la última versión publicada de GitHub que no sea una versión preliminar y la instala para ambos CLI de agentes. Las carpetas existentes se conservan como copias de seguridad con marca de tiempo. Guarda en los metadatos de Git la hora de la última comprobación correcta y la versión; si la instalación coincide con esa versión, omite las consultas a GitHub durante 24 horas. Usa `--force-check` para comprobar de nuevo de inmediato. Usa `--agents codex` o `--agents claude` para actualizar uno, `--link-instructions` para añadir los enlaces opcionales a las instrucciones o `--dry-run` para previsualizar los cambios. Si no hay una versión estable publicada, termina sin modificar el proyecto ni registrar una comprobación correcta.
+
 ## Estructura del repositorio
 
 ```text
 SKILL.md                  Flujo principal y reglas de seguridad
 references/               Guías detalladas de configuración y operación
-scripts/                  Instalador, sondeo del repositorio y tablero opcional
+scripts/                  Instalador, actualizador de versiones, sondeo y tablero
 assets/                   Fragmento de instrucciones reutilizable e icono
 agents/openai.yaml        Metadatos de la skill
 ```

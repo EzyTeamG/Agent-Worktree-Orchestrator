@@ -9,6 +9,7 @@ A reusable agent skill for coordinating parallel coding work across Git worktree
 - A portable skill in `SKILL.md` with a practical workflow for planning, dispatching, supervising, and integrating parallel agent work.
 - Guides in `references/` for Herdr CLI operations, worktree capacity, QA and group supervision, Codex and Claude setup, Git safety, and project installation.
 - `scripts/install_project.py` to copy the skill into a Git project for Codex, Claude, or both.
+- `scripts/update_skill.py` to download the latest stable GitHub release and update an installed copy, with a 24-hour check log.
 - `scripts/repo_probe.py` for a read-only inspection of a repository and its local agent tooling.
 - `scripts/state_board.py` for an optional local task status board.
 
@@ -35,12 +36,23 @@ By default, the installer copies the skill into both `.agents/skills/` (Codex) a
 
 After installation, start a new Codex or Claude session if needed, then ask the agent to use `herdr-worktree-orchestrator` for the task. To use Herdr controls, run that agent from a Herdr TUI pane.
 
+## Update from the latest stable release
+
+Run the updater with internet access and point `--repo` to the Git project where the skill is installed:
+
+```bash
+python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+  --repo /path/to/your/project
+```
+
+The updater fetches GitHub's latest published, non-prerelease release and installs it for both agent CLIs. Existing skill folders are kept as timestamped backups. It stores the last successful check and release tag in Git metadata, then skips GitHub checks for 24 hours while the installed release matches. Use `--force-check` to bypass that interval. Use `--agents codex` or `--agents claude` to update one CLI, `--link-instructions` to add the optional instruction links, or `--dry-run` to preview the installer changes. If no stable release has been published, the updater exits without changing the project or recording a successful check.
+
 ## Repository layout
 
 ```text
 SKILL.md                  Main workflow and safety rules
 references/               Detailed setup and operating guides
-scripts/                  Installer, repository probe, and optional state board
+scripts/                  Installer, release updater, repository probe, and state board
 assets/                   Reusable instruction snippet and icon
 agents/openai.yaml        Skill metadata
 ```
