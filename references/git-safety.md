@@ -1,0 +1,23 @@
+# Git, storage, and security controls
+
+## Storage reality
+
+Git worktrees share the repository object store but **each checkout materializes its own tracked working files**. Ignored/untracked dependencies, build folders, logs, caches and research datasets are generally not copied by Git worktree itself, but may grow independently when commands run. Do not multiply total current directory size as if it were all tracked, and do not promise a zero-cost checkout. For huge repositories do a read-only footprint audit, inspect `git ls-files`, `git count-objects -vH`, disk free and representative checkout before scaling. Avoid expensive recursive scans by default on multi-hundred-thousand-file projects.
+
+Do not delete old data/evidence, training outputs, large artifact folders, caches, local Docker volumes, or Git worktrees without identifying owners, retention requirements, backup and exact user authorization. No `git clean -fdx`, worktree `remove --force`, aggressive Git pruning or shared cache wiping as routine recovery.
+
+## Worktree identity / branch rules
+
+- One task = one owned branch + worktree where beneficial. Branch names and base SHA must be captured accurately. Use `git worktree list --porcelain` for paths; `git status --short`, `git log -1` for candidate inspections when performance permits.
+- A checkout can have dirty files or a detached HEAD; do not silently modify it. Match worktree path, HEAD, branch, pending changes and live processes before assigning new work.
+- `herdr worktree open` groups an **existing** checkout in the Herdr UI. `herdr worktree create` may check out an existing branch or create it; pre-inspect naming collisions.
+- Do not mutate primary/main baseline just because the lead agent is in that workspace. Integrate into a designated integration branch/worktree and move to main only when policy/user authorizes.
+- A Git worktree is not an OS sandbox. Use least-privilege tools and credential exposure. A worker with full host permissions can still access other directories and shared Docker.
+
+## Merge gate
+
+For each reviewed branch: record base SHA, changed files, diff summary, dependency changes, test evidence, approval (where required); integrate one branch at a time, validate contracts and focused checks after each batch. Run the complete relevant acceptance set on a fixed final candidate SHA. Separate verified facts from claimed success.
+
+## Side-effect isolation
+
+Avoid concurrent mutations to a single test database, Prisma migration schema, generated client, package lockfile, queue namespace, Redis keyspace, cloud bucket, artifact directory, or project-wide progress file. Use unique per-worker temporary directories, test schemas, ports, local env files, and namespaced fixtures. Protect real accounts, secrets, production resources and research evidence. Do not confuse mock/simulation evidence with live acceptance.

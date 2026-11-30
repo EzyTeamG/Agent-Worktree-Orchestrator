@@ -1,0 +1,15 @@
+interface:
+  display_name: Herdr Worktree Orchestrator
+  short_description: Run Codex and Claude in up to 50 Herdr worktrees
+  default_prompt: Use $herdr-worktree-orchestrator to finish this project faster in
+    Herdr by keeping ready tasks moving, running QA alongside implementation, and
+    using up to 50 worktrees.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true
