@@ -1,6 +1,6 @@
 # Herdr TUI CLI: verified operations
 
-> Source: https://herdr.dev/tui/docs/cli-reference/ and https://herdr.dev/tui/docs/agent-automation/ (reviewed 2026-11-29). **Installed `herdr --help` and `herdr --skill` take precedence**. Do not apply these commands to separate Herdr App/herdr-core sessions.
+> Sources: [CLI reference](https://herdr.dev/tui/docs/cli-reference/) and [Agent automation](https://herdr.dev/tui/docs/agent-automation/) (reviewed 2026-11-30). **Installed `herdr --help` and `herdr --skill` take precedence**. Do not apply these commands to separate Herdr App/herdr-core sessions.
 
 ## Inside a Herdr pane
 

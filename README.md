@@ -1,5 +1,7 @@
 # Herdr Worktree Orchestrator
 
+[![skills.sh](https://skills.sh/b/EzyTeamG/herdr-worktree-orchestrator)](https://skills.sh/EzyTeamG/herdr-worktree-orchestrator)
+
 A reusable agent skill for coordinating parallel coding work across Git worktrees with Herdr TUI, Codex CLI, Claude Code, or a mix of both. It helps a lead agent plan independent tasks, keep implementation and QA moving, connect existing worktrees, and integrate results safely.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)

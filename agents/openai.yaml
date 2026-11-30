@@ -1,9 +1,10 @@
 interface:
   display_name: Herdr Worktree Orchestrator
-  short_description: Run Codex and Claude in up to 50 Herdr worktrees
-  default_prompt: Use $herdr-worktree-orchestrator to finish this project faster in
-    Herdr by keeping ready tasks moving, running QA alongside implementation, and
-    using up to 50 worktrees.
+  short_description: Orchestrate agents, repair rules, manage up to 50 worktrees
+  default_prompt: Use $herdr-worktree-orchestrator to finish faster in Herdr by
+    keeping tasks moving, running QA alongside implementation, and managing up to
+    50 worktrees. When requested, repair AGENTS.md and related rules/protocol files
+    with focused changes that preserve project-specific requirements.
   icon_small: assets/icon.svg
   icon_large: assets/icon.svg
 policy:

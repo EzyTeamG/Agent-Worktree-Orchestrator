@@ -1,6 +1,6 @@
 ---
 name: herdr-worktree-orchestrator
-description: Set up, attach, operate, and recover up to 50 concurrent Git worktrees in Herdr TUI using Codex CLI, Claude Code CLI, or both. Use for any repository when asked to enable Herdr, make AGENTS.md/CLAUDE.md multi-agent ready, discover or link existing worktrees, run several coding agents, delegate independent tasks, manage resource limits and integration, or troubleshoot agents missing from Herdr. Preserve project-specific rules and existing work; never assume creating a worktree is required.
+description: Set up, attach, operate, and recover up to 50 concurrent Git worktrees in Herdr TUI using Codex CLI, Claude Code CLI, or both. Use for any repository when asked to enable Herdr, make or repair AGENTS.md/CLAUDE.md and related project rules or protocols, discover or link existing worktrees, run several coding agents, delegate independent tasks, manage resource limits and integration, or troubleshoot agents missing from Herdr. Preserve project-specific rules and existing work; never assume creating a worktree is required.
 ---
 
 # Herdr Worktree Orchestrator
@@ -15,7 +15,8 @@ Build a **project-independent** supervisory workflow: one lead agent in the main
 2. **Audit or troubleshoot:** run `scripts/repo_probe.py --repo PATH` (read-only). Inspect the actual repository and installed CLI. Do not confuse Git worktree checkout with a Herdr workspace or an agent session.
 3. **Connect existing worktrees:** follow [Herdr commands](references/herdr-cli.md). Prefer `herdr worktree open` over `create`.
 4. **Parallelize a goal:** apply [Planning and execution](references/orchestration.md) and [Git / security](references/git-safety.md). Create no worktrees for simple or tightly coupled work.
-5. **Choose Codex/Claude:** follow [Agent specifics](references/agent-adapters.md), including instruction-file loading and integration hooks.
+5. **Repair AGENTS.md and related rules/protocol files:** follow [Instruction repair](#repair-agentsmd-and-related-rules-and-protocol-files). Preserve repository-specific requirements and make the smallest complete correction.
+6. **Choose Codex/Claude:** follow [Agent specifics](references/agent-adapters.md), including instruction-file loading and integration hooks.
 
 ## Non-negotiable operating rules
 
@@ -27,6 +28,22 @@ Build a **project-independent** supervisory workflow: one lead agent in the main
 - **Do not erase/recreate existing worktrees**, overwrite other agents, abandon unmerged diffs, re-prompt on timeout without checking, `git reset --hard`, use force push, or delete caches/data/evidence merely to save disk. A worktree is **not** a security boundary.
 - Never require `--yolo`, `--dangerously-bypass-approvals-and-sandbox`, or `--dangerously-skip-permissions`. Use the user's approved sandbox/permission mode; do not widen permissions silently. Avoid automatic purchases, production changes, customer contact, deployment, and real-money operations without precise authorization.
 - **No workspace-only evidence:** `done`/`idle` means ready for input, not tests passed. Verify diffs, test exit codes, integration and acceptance evidence before closing work.
+
+## Repair AGENTS.md and related rules and protocol files
+
+Treat **“Repair AGENTS.md and related rules/protocol files”** as a named operation. Inspect the effective instruction chain before editing: `AGENTS.md`, `CLAUDE.md`, `.claude/rules/`, agent-specific instruction files, and any policy or protocol documents they reference. Check the applicable parent and nested instruction files, existing repository conventions, and the current Git diff. Preserve project-specific architecture, security requirements, review gates, and ownership rules. Correct only verified conflicts, stale instructions, missing links, or other root causes; do not replace whole files or introduce unrelated policies.
+
+Apply these change rules:
+
+### Keep changes focused and simple
+
+- Fix the root cause with the simplest complete change that follows the repository's existing conventions.
+- Reuse the existing code path, types, and utilities when they fit the task. Keep one-off logic near its caller when that makes it easier to understand.
+- Add a file, helper, class, interface, or configuration option only when a current requirement or a repository convention calls for it.
+- Introduce a shared abstraction when existing callers need the same behavior or when a real boundary requires it. Design for the requirements in scope.
+- Keep unrelated refactors, renames, formatting, and documentation changes outside the diff.
+- Run the relevant existing checks. Add a test when the repository requires one or when existing tests would miss a specific regression.
+- Before finishing, review the diff. Remove changes that do not contribute to the requested outcome. Briefly explain why each new file or abstraction that remains was needed.
 
 ## Preflight: discover reality, then plan
 
@@ -46,7 +63,7 @@ Use [Worktree capacity](references/worktree-capacity.md) to reserve each assigne
 
 1. Inside the **lead Herdr pane**, check `HERDR_ENV`, `herdr status`, `herdr workspace list`, `herdr worktree list --cwd "$ROOT"`, `herdr agent list`, and `git worktree list --porcelain`. Check the repository's reservation registry before assigning work.
 2. For each **existing Git worktree not yet open in Herdr**, run `herdr worktree open --cwd "$ROOT" --path "$WT_PATH" --no-focus` (or `--workspace "$PARENT_ID"` instead of `--cwd`, not both); verify the returned workspace and root pane. **Opening does not clone or recreate the checkout**.
-3. Create a new checkout only with an authorized independent task and a measured resource budget: `herdr worktree create --cwd "$ROOT" --branch "$TASK_BRANCH" --base "$BASE_SHA" --no-focus`. A matching existing branch can be checked out; inspect that branch before calling create. Use the returned `.result.root_pane.pane_id` after checking the command succeeded.
+3. Create a new checkout only with an authorized independent task and a measured resource budget: `herdr worktree create --cwd "$ROOT" --branch "$TASK_BRANCH" --base "$BASE_SHA" --path "$WT_PATH" --no-focus`. A matching existing branch can be checked out; inspect that branch before calling create. Use the returned `.result.root_pane.pane_id` after checking the command succeeded.
 4. Reuse running Herdr agents; `herdr agent start NAME --kind codex|claude --pane "$PANE"` only when the target pane has an **available interactive shell**. `agent start` never creates a pane. Agents already launched manually inside Herdr are detectable by pane ID and may be renamed. An agent running outside Herdr cannot be retroactively moved into Herdr by simply opening its checkout; start/resume a new session safely after checking existing work.
 5. Give each worker one bounded task with path ownership, base SHA, dependencies, acceptance checks, test commands, and report format. Dispatch independent work as a rolling queue. With parallel prompt waiters, use one per assigned agent and cap them with the same reservations. With a single controller, submit each prompt once without `--wait`, then poll live status and verify task evidence. Submission alone does not confirm execution. Inspect state and evidence before retrying an ambiguous prompt.
 6. Reconcile agent reports with Git state and the local status ledger. Review, integrate one branch at a time in the authorized integration worktree, run focused checks after each integration, and run the full relevant gate on one final candidate SHA. Keep unmerged worktrees until verified.
@@ -68,9 +85,15 @@ Report repository/branch, Herdr runtime and supported CLI versions, existing vs 
 ## Reference quick map
 
 - [Herdr commands](references/herdr-cli.md): tested documented CLI syntax, open/create/start/prompt, JSON, troubleshooting.
+- [Agent automation](references/herdr-agent-automation.md): use only for agent lifecycle, prompts, output reads, or blocked/stalled behavior.
+- [Worktree operations](references/herdr-worktrees.md): use only for create/open/remove behavior, checkout grouping, or worktree errors.
+- [Codex slash commands](references/codex-slash-commands.md): load only for Codex TUI slash-command workflows, such as `/plan`, `/worktree`, `/init`, or `/review`.
+- [Codex CLI reference](references/codex-cli-reference.md): load only for Codex terminal commands, flags, config overrides, `exec`, or CLI troubleshooting.
 - [Worktree capacity](references/worktree-capacity.md) for reservations, QA, and a rolling queue.
 - [Group supervision](references/group-supervision.md) for delegating monitoring and checking every worktree is covered.
 - [Planning and execution](references/orchestration.md): splitting decisions, ownership, concurrency, retries, completion.
 - [Agent specifics](references/agent-adapters.md): Codex/Claude commands, hooks and instruction files.
 - [Git / security](references/git-safety.md): checkout footprint, cleanup, baseline, branch integration, secrets, CI.
 - [Project installation](references/project-bootstrap.md): two skill directories, optional AGENTS/CLAUDE link, update/rollback.
+
+Load only the reference needed by the current task. If an operation fails or local guidance is unclear, check the installed CLI version and its command help first, then consult the official source linked from the relevant reference. Do not preload specialist references for unrelated work.
