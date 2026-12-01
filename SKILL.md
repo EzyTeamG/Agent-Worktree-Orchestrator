@@ -1,6 +1,6 @@
 ---
 name: herdr-worktree-orchestrator
-description: Orchestrate a 50-role Product Studio and up to 50 concurrent Git worktrees in Herdr TUI using Codex CLI, Claude Code, or both. Use for CEO-led cross-team plans, parallel implementation and QA, bundled department skills, enabling Herdr, connecting worktrees, repairing AGENTS.md/CLAUDE.md and related rules, or troubleshooting agent sessions. Preserve project requirements and existing work.
+description: Orchestrate a 50-role Product Studio and up to 50 concurrent Git worktrees in Herdr TUI using Codex CLI, Claude Code, or both. Use for CEO-led cross-team plans, parallel implementation and risk-based QA, bundled department skills, enabling Herdr, connecting worktrees, repairing AGENTS.md/CLAUDE.md and related rules, or troubleshooting agent sessions. Preserve project requirements and existing work.
 ---
 
 # Herdr Worktree Orchestrator
@@ -12,6 +12,8 @@ Build a **project-independent** supervisory workflow: one lead agent in the main
 ## Start here: select the operation
 
 For a CEO objective or cross-team run, act as CTO and use [Studio operations](references/studio-operations.md). Load the 50-seat roster and each department skill needed for the work. Use the plan checker for ownership, dependencies, and QA coverage, then use the shared reservation registry before assigning worktrees. Install the orchestrator and seven department skills for Codex and Claude Code with `scripts/install_team.py` when requested.
+
+When planning or assigning QA, load the [bundled QA instructions](assets/team-skills/studio-quality-assurance.md) from this installation. Include the candidate SHA and shared evidence ledger path in QA assignments. Use the bundled instructions for test selection, reruns, and the final QA recommendation.
 
 1. **Install into a project:** use `scripts/install_project.py`; see [Project installation](references/project-bootstrap.md). Respect pre-existing `AGENTS.md` and `CLAUDE.md`.
 2. **Audit or troubleshoot:** run `scripts/repo_probe.py --repo PATH` (read-only). Inspect the actual repository and installed CLI. Do not confuse Git worktree checkout with a Herdr workspace or an agent session.
