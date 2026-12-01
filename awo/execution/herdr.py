@@ -133,6 +133,10 @@ def _matches_checkout(value, checkout):
     return isinstance(value, str) and Path(value).is_absolute() and Path(value).resolve() == checkout
 
 
+def _safe_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value)
+
+
 def _same_agent(agent, state):
     return all(agent.get(key) == state[field] for key, field in (
         ("name", "name"), ("agent", "provider"), ("workspace_id", "workspace_id"),
@@ -198,18 +202,18 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     worktree = _object(opened.get("worktree"))
     pane = _object(opened.get("root_pane"))
     workspace_id = workspace.get("workspace_id")
+    tab_id = pane.get("tab_id")
     pane_id = pane.get("pane_id")
     terminal_id = pane.get("terminal_id")
     if (opened.get("already_open") is not False
             or not _matches_checkout(worktree.get("path"), checkout)
-            or not all(isinstance(item, str) and item and not item.startswith("-")
-                       for item in (workspace_id, pane_id, terminal_id))
+            or not all(map(_safe_id, (workspace_id, tab_id, pane_id, terminal_id)))
             or pane.get("workspace_id") != workspace_id
             or not _matches_checkout(pane.get("cwd"), checkout)):
         raise HerdrError("Herdr did not verify a newly opened job pane in the expected checkout.")
 
     state.update(stage="starting", pane_id=pane_id, terminal_id=terminal_id,
-                 workspace_id=workspace_id)
+                 workspace_id=workspace_id, tab_id=tab_id, checkout=str(checkout))
     _save(path, state)
     startup_timeout = min(startup_timeout, timeout)
     started = _result(
@@ -257,6 +261,8 @@ def poll(job: Path, *, binary: str | None = None) -> dict:
         completion = _sequence(agent.get("completion_seq"))
         if (agent_status in {"idle", "done"} and completion > state["baseline"]
                 and completion == _sequence(agent.get("state_change_seq"))):
+            if type(agent.get("revision")) is int and agent["revision"] >= 0:
+                evidence["revision"] = agent["revision"]
             return {"status": "succeeded", "completion_seq": completion, **evidence}
         if agent_status == "blocked":
             raise HerdrError("The Herdr job agent is waiting for input.")
@@ -274,3 +280,108 @@ def poll(job: Path, *, binary: str | None = None) -> dict:
 def stop(job: Path) -> bool:
     """Herdr 0.9.5 has no verified stop operation for the original agent."""
     return False
+
+
+def _inventory(binary, result_type, field, entity):
+    values = _result(binary, result_type, entity, "list").get(field)
+    if not isinstance(values, list):
+        raise HerdrError("Herdr returned an invalid workspace inventory.")
+    objects = list(map(_object, values))
+    if any(not _safe_id(value.get("workspace_id")) for value in objects):
+        raise HerdrError("Herdr returned an invalid workspace inventory.")
+    return objects
+
+
+def _check_other_users(workspaces, panes, checkout, *, own_workspace=None):
+    for workspace in workspaces:
+        if workspace.get("workspace_id") == own_workspace:
+            continue
+        worktree = workspace.get("worktree")
+        if worktree is not None and _matches_checkout(_object(worktree).get("checkout_path"), checkout):
+            raise HerdrError("Another Herdr workspace refers to the checkout.")
+    for pane in panes:
+        if pane.get("workspace_id") == own_workspace:
+            continue
+        for field in ("cwd", "foreground_cwd"):
+            here = pane.get(field)
+            if isinstance(here, str) and Path(here).is_absolute() and Path(here).resolve().is_relative_to(checkout):
+                raise HerdrError("Another Herdr pane is using the checkout.")
+
+
+def ensure_checkout_closed(checkout, *, binary):
+    """Refuse to remove a checkout still visible in this local Herdr session."""
+    context = _context()
+    executable = _executable(binary)
+    workspaces = _inventory(executable, "workspace_list", "workspaces", "workspace")
+    panes = _inventory(executable, "pane_list", "panes", "pane")
+    if _context() != context:
+        raise HerdrError("The Herdr session changed during the checkout check.")
+    _check_other_users(workspaces, panes, Path(checkout).resolve())
+
+
+def _finished_workspace(binary, state, receipt, checkout):
+    workspace_id = state["workspace_id"]
+    workspaces = _inventory(binary, "workspace_list", "workspaces", "workspace")
+    panes = _inventory(binary, "pane_list", "panes", "pane")
+    _check_other_users(workspaces, panes, checkout, own_workspace=workspace_id)
+    matching = [workspace for workspace in workspaces if workspace.get("workspace_id") == workspace_id]
+    own_panes = [pane for pane in panes if pane.get("workspace_id") == workspace_id]
+    if not matching and not own_panes:
+        return None
+    if len(matching) != 1 or len(own_panes) != 1:
+        raise HerdrError("The original Herdr workspace or pane layout changed.")
+    workspace, = matching
+    pane, = own_panes
+    worktree = _object(workspace.get("worktree"))
+    if (workspace.get("label") != state["name"] or workspace.get("active_tab_id") != state["tab_id"]
+            or workspace.get("focused") is not False or pane.get("focused") is not False
+            or workspace.get("pane_count") != 1 or workspace.get("tab_count") != 1
+            or worktree.get("is_linked_worktree") is not True
+            or not _matches_checkout(worktree.get("checkout_path"), checkout)
+            or not _matches_checkout(pane.get("cwd"), checkout)
+            or (pane.get("foreground_cwd") is not None and not _matches_checkout(pane["foreground_cwd"], checkout))
+            or any(pane.get(field) != state[field] for field in ("tab_id", "pane_id", "terminal_id"))):
+        raise HerdrError("The original Herdr workspace no longer matches the idle job checkout.")
+    result = _result(binary, "agent_info", "agent", "get", state["name"])
+    agent = _object(result.get("agent"))
+    if (not _same_agent(agent, state) or agent.get("tab_id") != state["tab_id"]
+            or not _matches_checkout(agent.get("cwd"), checkout)
+            or (agent.get("foreground_cwd") is not None and not _matches_checkout(agent["foreground_cwd"], checkout))
+            or agent.get("agent_status") not in {"idle", "done"}
+            or agent.get("interactive_ready") is not True or agent.get("launch_pending") is True
+            or agent.get("focused") is not False or agent.get("revision") != receipt["revision"]
+            or _sequence(agent.get("completion_seq")) != receipt["completion_seq"]
+            or _sequence(agent.get("state_change_seq")) != receipt["completion_seq"]):
+        raise HerdrError("The Herdr worker has changed or become active since the verified turn.")
+    return workspace_id
+
+
+def close_finished(job, receipt, *, binary, checkout, dry_run=False):
+    """Close only the exact Herdr workspace opened for an unchanged finished turn."""
+    try:
+        state = _object(json.loads((Path(job) / _METADATA).read_text(encoding="utf-8")))
+        receipt = _object(receipt)
+        context = _context()
+        executable = _executable(binary)
+        checkout = Path(checkout).resolve()
+        if (state.get("stage") != "dispatched" or state.get("context") != context
+                or state.get("binary") != executable or state.get("checkout") != str(checkout)
+                or not re.fullmatch(r"awo-[a-f0-9]{28}", state["name"])
+                or not all(_safe_id(state.get(field)) for field in ("workspace_id", "tab_id", "pane_id", "terminal_id"))
+                or receipt.get("status") != "succeeded"
+                or any(state[field] != receipt.get(field) for field in ("name", "pane_id", "workspace_id"))
+                or _sequence(receipt.get("completion_seq")) <= _sequence(state.get("baseline"))
+                or type(receipt.get("revision")) is not int or receipt["revision"] < 0):
+            raise HerdrError("The original Herdr workspace and completion could not be verified.")
+        workspace = _finished_workspace(executable, state, receipt, checkout)
+        if _context() != context:
+            raise HerdrError("The Herdr session changed during workspace verification.")
+        if workspace is not None and not dry_run:
+            _result(executable, "ok", "workspace", "close", workspace)
+            ensure_checkout_closed(checkout, binary=executable)
+            if _context() != context:
+                raise HerdrError("The Herdr session changed during workspace cleanup.")
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        if isinstance(exc, HerdrError):
+            raise
+        raise HerdrError("The original Herdr workspace and completion could not be verified.") from None

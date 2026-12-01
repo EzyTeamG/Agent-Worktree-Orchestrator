@@ -13,7 +13,8 @@ import time
 
 from scripts import studio_plan
 
-from . import agents, git
+from . import agents, git, lifecycle
+from .provider_policy import validate_providers
 from .store import RunStore, public_report, timestamp
 
 
@@ -58,7 +59,15 @@ def _gate_requirements(plan):
     return required
 
 
-def validate_plan(repo, plan, config, *, runnable=False):
+def _require_full_lead(lead_provider):
+    from .worker_permissions import verified_full_access
+
+    if not verified_full_access(lead_provider):
+        raise ValueError("Full worker access requires a verifiably full-access CTO session.")
+
+
+def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, allow_mixed_providers=False,
+                  inherit_full_access=False):
     if not isinstance(plan, dict):
         raise ValueError("A plan must be a JSON object.")
     root, common = git.layout(repo)
@@ -70,6 +79,16 @@ def validate_plan(repo, plan, config, *, runnable=False):
     run_id = name(plan["run"])
     preview["base_sha"] = git.commit_id(root, plan.get("base_sha", "HEAD"))
     preview["backend"] = config["execution"]["backend"]
+    if type(inherit_full_access) is not bool:
+        raise ValueError("Full worker access requires explicit run authorization.")
+    if inherit_full_access:
+        if preview["backend"] != "native":
+            raise ValueError("Full worker access requires the Native backend.")
+        _require_full_lead(lead_provider)
+    providers = validate_providers(plan, roster, config["agents"]["default"], lead_provider=lead_provider,
+                                   allow_mixed_providers=allow_mixed_providers)
+    preview.update(providers=providers, lead_provider=lead_provider, allow_mixed_providers=allow_mixed_providers,
+                   worker_access="full" if inherit_full_access else "scoped")
     preview["worktree_limit"] = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
     gate_requirements = _gate_requirements(plan)
@@ -99,9 +118,7 @@ def validate_plan(repo, plan, config, *, runnable=False):
                 entry = git.output(root, "ls-tree", preview["base_sha"], "--", f":(literal){path}")
                 if not entry.startswith(("100644 blob ", "100755 blob ")):
                     raise ValueError(f"{task_id}: contract {path} must be a tracked regular file on the base SHA.")
-        provider = task.get("provider", config["agents"]["default"])
-        if provider not in {"codex", "claude"}:
-            raise ValueError(f"{task_id}: select Codex or Claude Code.")
+        provider = providers[task_id]
         role = roster[task["seat"]]
         model = config["agents"].get(f"{provider}_engineering_model")
         if (model and task["mode"] == "worktree" and role["department"] == "software-engineering"
@@ -176,7 +193,7 @@ def _new_state(root, plan, config, preview, models):
             "id": item["id"], "seat": item["seat"], "monitor": item["monitor"],
             "role": roster[item["seat"]]["title"], "skill": roster[item["seat"]]["skill"],
             "status": "queued", "qa": studio_plan.is_qa(item, roster),
-            "mode": item["mode"], "provider": item.get("provider", config["agents"]["default"]),
+            "mode": item["mode"], "provider": preview["providers"][item["id"]],
             "attempts": [],
         }
         for item in plan["tasks"]
@@ -192,6 +209,8 @@ def _new_state(root, plan, config, preview, models):
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
         "worktree_limit": preview["worktree_limit"], "checkouts": preview["checkout_directory"],
         "tasks": tasks, "plan": plan, "config": config, "checks": {}, "history": [],
+        "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
+        "worker_access": preview["worker_access"], "checkout_identities": {},
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
     }
@@ -218,6 +237,17 @@ def _release(state, repo, task_id):
     key = f"{state['run']}/{task_id}"
     if any(slot["task"] == key for slot in git.reservation(repo, "list")["slots"]):
         git.reservation(repo, "release", key, "--verified-inactive")
+
+
+def _owned_checkout(state, repo, task_id, path, sha, branch=None):
+    created = git.ensure_checkout(repo, path, sha, branch)
+    if "checkout_identities" not in state:
+        return
+    identities = state["checkout_identities"]
+    if task_id in identities and identities[task_id] != git.checkout_identity(path):
+        raise RuntimeError("The recorded worktree identity changed.")
+    if created and task_id not in identities:
+        identities[task_id] = git.checkout_identity(path)
 
 
 def _check(store, state, key, checkout, sha, commands, *, wait=True):
@@ -332,7 +362,7 @@ def _qa_checkout(state, repo, sha):
     path = Path(state["checkouts"]) / "qa-checkout"
     if not _reservation(state, repo, "qa-checkout", path, "qa"):
         return None
-    git.ensure_checkout(repo, path, sha)
+    _owned_checkout(state, repo, "qa-checkout", path, sha)
     git.checkout_candidate(path, sha)
     return path
 
@@ -449,7 +479,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence):
                 start_sha = git.candidate_commit(repo, start_sha, item["sha"], f"{upstream} for {task_id}")
         store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha,
                              dependency_evidence=evidence)
-        git.ensure_checkout(repo, path, start_sha, branch)
+        _owned_checkout(state, repo, task_id, path, start_sha, branch)
         if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
             raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -489,7 +519,8 @@ def _launch(store, state, repo, task, spec, adapter, evidence):
     try:
         if state["backend"] == "native":
             session = previous.get("session_id") if previous.get("status") == "cancelled" else None
-            argv = agents.command(provider, state["executables"][provider], prompt, session, model=model)
+            argv = agents.command(provider, state["executables"][provider], prompt, session, model=model,
+                                  full_access=state.get("worker_access") == "full")
             adapter.start(job, path, argv, timeout, provider)
         else:
             herdr = config["herdr"]
@@ -784,6 +815,110 @@ def _drive(store, state, repo):
         time.sleep(config["supervision"]["poll_seconds"])
 
 
+def _cleanup_candidates(state):
+    for task in state["tasks"].values():
+        if task["status"] == "integrated" and task.get("worktree"):
+            yield task["id"], Path(task["worktree"]), task.get("result_sha"), task
+    final = state["checks"].get(f"final/{state['candidate_sha']}", {})
+    if final.get("checkout"):
+        yield "qa-checkout", Path(final["checkout"]), state["candidate_sha"], None
+
+
+def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
+    result = {"path": str(path), "status": "retained"}
+    candidate = state["candidate_sha"]
+    root, common = git.layout(repo)
+    if path != git.checkout_parent(root, common) / state["run"] / task_id:
+        return {**result, "reason": "Path is outside the recorded run assignment."}
+    identity = state.get("checkout_identities", {}).get(task_id)
+    if not identity:
+        return {**result, "reason": "The run did not record a verified checkout identity."}
+    if (
+        git.ref_value(repo, state["candidate_branch"]) != candidate or not sha
+        or git.execute(repo, "merge-base", "--is-ancestor", sha, candidate, check=False).returncode != 0
+    ):
+        return {**result, "reason": "The checkout result is not pinned in the accepted candidate."}
+
+    branch = task.get("branch") if task else None
+    receipt = task["attempts"][-1].get("receipt", {}) if task and task["attempts"] else {}
+    if task and (receipt.get("status") != "succeeded" or branch != f"awo/{state['run']}/{task_id}"):
+        return {**result, "reason": "The run cannot prove that the recorded worker completed."}
+    cleanup_id = f"cleanup/{task_id}"
+    role = "qa" if task is None else "implementation"
+    if not path.exists() and not path.is_symlink():
+        if lifecycle.retirement_started(path, identity):
+            if dry_run:
+                return {**result, "status": "eligible", "reason": "A previous checkout closure can be reconciled."}
+            if not _reservation(state, repo, cleanup_id, path, role):
+                return {**result, "reason": "No reservation slot is available for safe cleanup."}
+            retained = lifecycle.retire_checkout(repo, path, identity)
+            return {**result, "status": "removed", "retained_path": str(retained)}
+        if path not in git.worktrees(repo):
+            return {**result, "status": "absent"}
+
+    if reason := lifecycle.safe_checkout(repo, path, identity, sha, branch):
+        return {**result, "reason": reason}
+    backend = state["backend"]
+    if backend == "native" and lifecycle.checkout_in_use(path):
+        return {**result, "reason": "A local process is using this checkout."}
+
+    if not dry_run:
+        if not _reservation(state, repo, cleanup_id, path, role):
+            return {**result, "reason": "No reservation slot is available for safe cleanup."}
+        if reason := lifecycle.safe_checkout(repo, path, identity, sha, branch):
+            return {**result, "reason": reason}
+    if backend == "herdr":
+        from .execution import herdr
+
+        binary = state["config"]["herdr"]["binary"]
+        if task:
+            herdr.close_finished(Path(task["attempts"][-1]["job"]), receipt, binary=binary,
+                                 checkout=path, dry_run=dry_run)
+        else:
+            herdr.ensure_checkout_closed(path, binary=binary)
+    if dry_run:
+        return {**result, "status": "eligible"}
+    if reason := lifecycle.safe_checkout(repo, path, identity, sha, branch):
+        return {**result, "reason": reason}
+    if lifecycle.checkout_in_use(path):
+        return {**result, "reason": "A local process is using this checkout."}
+    retained = lifecycle.retire_checkout(repo, path, identity)
+    return {**result, "status": "removed", "retained_path": str(retained)}
+
+
+def _after_acceptance(store, state, repo, *, dry_run=False):
+    final = state["checks"].get(f"final/{state['candidate_sha']}", {})
+    if state["status"] != "accepted" or final.get("status") != "passed" or final.get("sha") != state["candidate_sha"]:
+        raise ValueError("Worktree cleanup requires an accepted run and its passing final QA receipt.")
+    previous = state.get("cleanup", {})
+    entries = {}
+    for task_id, path, sha, task in _cleanup_candidates(state):
+        recorded = previous.get(task_id, {})
+        if (recorded.get("status") == "removed" and not recorded.get("reservation_warning")
+                and not path.exists() and not path.is_symlink()):
+            entries[task_id] = recorded
+            continue
+        try:
+            result = _cleanup_checkout(state, repo, task_id, path, sha, task, dry_run=dry_run)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            result = {"path": str(path), "status": "retained", "reason": str(exc)}
+        if not dry_run and task_id in state.get("checkout_identities", {}):
+            # Recover our own cleanup reservation after interruption, even if the checkout must now be retained.
+            try:
+                git.reservation(repo, "release", f"{state['run']}/cleanup/{task_id}", "--verified-inactive",
+                                "--expected-path", str(path), "--expected-role",
+                                "qa" if task is None else "implementation")
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                result["reservation_warning"] = str(exc)
+        entries[task_id] = result
+    if dry_run:
+        return {"run": state["run"], "status": state["status"], "dry_run": True, "cleanup": entries}
+    if entries != previous:
+        state["cleanup"] = entries
+        store.record(state, "worktree-cleanup")
+    return public_report(state)
+
+
 def _supervise(store, state, root):
     state["status"] = "running"
     store.record(state, "supervising")
@@ -800,11 +935,14 @@ def _supervise(store, state, root):
         state["status"] = "blocked"
         state["reason"] = str(exc)
     store.record(state, "run", status=state["status"])
+    if state["status"] == "accepted":
+        return _after_acceptance(store, state, root)
     return public_report(state)
 
 
-def run(repo, plan, config):
-    preview = validate_plan(repo, plan, config, runnable=True)
+def run(repo, plan, config, *, lead_provider=None, allow_mixed_providers=False, inherit_full_access=False):
+    preview = validate_plan(repo, plan, config, runnable=True, lead_provider=lead_provider,
+                            allow_mixed_providers=allow_mixed_providers, inherit_full_access=inherit_full_access)
     root, common = git.layout(repo)
     store = RunStore(common, plan["run"])
     with store.supervisor(create=True):
@@ -841,7 +979,9 @@ def resume(repo, run_id):
     with store.supervisor():
         state = store.load()
         if state["status"] == "accepted":
-            return public_report(state)
+            return _after_acceptance(store, state, root)
+        if state.get("worker_access") == "full" and state["status"] != "failed":
+            _require_full_lead(state.get("lead_provider"))
         if state["status"] == "stopped":
             for task in state["tasks"].values():
                 if task["status"] == "cancelled":
@@ -850,6 +990,15 @@ def resume(repo, run_id):
         if state["status"] in {"failed"}:
             return public_report(state)
         return _supervise(store, state, root)
+
+
+def cleanup(repo, run_id, *, dry_run=False):
+    root, common = git.layout(repo)
+    store = RunStore(common, name(run_id))
+    if dry_run:
+        return _after_acceptance(store, store.load(), root, dry_run=True)
+    with store.supervisor():
+        return _after_acceptance(store, store.load(), root)
 
 
 def stop(repo, run_id):

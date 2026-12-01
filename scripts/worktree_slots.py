@@ -77,9 +77,13 @@ def run(args, database, common):
             "INSERT INTO slots VALUES (?, ?, ?)", (args.task, path, args.role)
         )
     if args.action == "release":
-        removed = database.execute("DELETE FROM slots WHERE task = ?", (args.task,))
-        if not removed.rowcount:
-            raise ValueError("No reservation found for this task. Reconcile using list.")
+        if args.expected_path is None:
+            removed = database.execute("DELETE FROM slots WHERE task = ?", (args.task,))
+            if not removed.rowcount:
+                raise ValueError("No reservation found for this task. Reconcile using list.")
+        else:
+            database.execute("DELETE FROM slots WHERE task = ? AND path = ? AND role = ?",
+                             (args.task, str(args.expected_path), args.expected_role))
     slots = database.execute("SELECT task, path, role FROM slots ORDER BY task").fetchall()
     if args.action == "coverage":
         return check_coverage(slots, args.run, args.groups)
@@ -100,6 +104,8 @@ def main():
     release.add_argument("task")
     release.add_argument("--verified-inactive", action="store_true", required=True,
                          help="Confirm no worker or command can still run under this assignment")
+    release.add_argument("--expected-path", type=Path, help="Only release a matching canonical path and role.")
+    release.add_argument("--expected-role", choices=("implementation", "qa", "integration"))
     commands.add_parser("list")
     coverage = commands.add_parser("coverage", help="Check monitor coverage for one run.")
     coverage.add_argument("--run", required=True, help="Prefix before the slash in each task ID")
@@ -107,6 +113,8 @@ def main():
     args = parser.parse_args()
     if args.action == "reserve" and not 1 <= args.limit <= MAX_WORKTREES:
         parser.error(f"--limit must be between 1 and {MAX_WORKTREES}")
+    if args.action == "release" and (args.expected_path is None) != (args.expected_role is None):
+        parser.error("--expected-path and --expected-role must be used together")
     try:
         common_path = git_output(args.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         common = Path(common_path.rstrip("\n")).resolve()

@@ -38,7 +38,16 @@ class HerdrAdapterTests(unittest.TestCase):
         self.agent = {
             **self.identity, "agent": "codex", "agent_status": "idle",
             "completion_seq": None, "state_change_seq": 4, "interactive_ready": True,
+            "tab_id": "wAB:t1", "cwd": str(self.cwd), "focused": False, "revision": 1,
         }
+        self.workspace = {
+            "workspace_id": "wAB", "active_tab_id": "wAB:t1", "pane_count": 1, "tab_count": 1,
+            "focused": False, "worktree": {"is_linked_worktree": True, "checkout_path": str(self.cwd)},
+        }
+        self.root_pane = {**self.identity, "tab_id": "wAB:t1", "cwd": str(self.cwd), "focused": False}
+        self.workspaces = []
+        self.panes = []
+        self.reopen_after_close = False
         self.prompt_timeout = False
         self.preexisting_workspace = False
         self.open_race = False
@@ -61,11 +70,14 @@ class HerdrAdapterTests(unittest.TestCase):
         elif args[:2] == ["worktree", "open"]:
             self.assertEqual(args[2:7], ["--cwd", str(self.repo), "--path", str(self.cwd), "--label"])
             self.assertEqual(args[8:], ["--no-focus"])
+            self.workspace["label"] = args[7]
+            self.workspaces = [self.workspace]
+            self.panes = [self.root_pane]
             response = {"result": {
                 "type": "worktree_opened", "already_open": self.open_race,
-                "workspace": {"workspace_id": "wAB"},
+                "workspace": self.workspace,
                 "worktree": {"path": str(self.cwd)},
-                "root_pane": {**self.identity, "cwd": str(self.cwd)},
+                "root_pane": self.root_pane,
             }}
         elif args[:2] == ["agent", "start"]:
             self.assertEqual(args[3:], ["--kind", "codex", "--pane", "wAB:p9", "--timeout", "20000"])
@@ -79,12 +91,31 @@ class HerdrAdapterTests(unittest.TestCase):
         elif args[:2] == ["agent", "get"]:
             self.assertEqual(args[2:], [self.agent["name"]])
             response = {"result": {"type": "agent_info", "agent": self.agent}}
+        elif args == ["workspace", "list"]:
+            response = {"result": {"type": "workspace_list", "workspaces": self.workspaces}}
+        elif args == ["pane", "list"]:
+            response = {"result": {"type": "pane_list", "panes": self.panes}}
+        elif args == ["workspace", "close", "wAB"]:
+            self.workspaces = []
+            self.panes = [{"workspace_id": "wOther", "cwd": str(self.cwd)}] if self.reopen_after_close else []
+            response = {"result": {"type": "ok"}}
         else:
             self.fail(f"Unexpected Herdr arguments {args!r}")
         return subprocess.CompletedProcess(argv, 0, json.dumps(response), "")
 
     def start(self):
         herdr.start(self.job, self.cwd, "codex", "One\nTwo; $()", "herdr", self.repo, timeout=20)
+
+    def finish(self):
+        self.start()
+        self.agent.update(agent_status="done", completion_seq=6, state_change_seq=6, revision=10)
+        return herdr.poll(self.job)
+
+    def close(self, receipt, **kwargs):
+        return herdr.close_finished(self.job, receipt, binary="herdr", checkout=self.cwd, **kwargs)
+
+    def close_calls(self):
+        return [call.args[0][1:] for call in self.cli.call_args_list if call.args[0][1:3] == ["workspace", "close"]]
 
     def test_doctor_requires_real_socket_and_supported_server(self):
         self.assertTrue(herdr.doctor("herdr")["available"])
@@ -156,6 +187,56 @@ class HerdrAdapterTests(unittest.TestCase):
             self.start()
         prompts = [call for call in self.cli.call_args_list if call.args[0][1:3] == ["agent", "prompt"]]
         self.assertEqual(len(prompts), 1)
+
+    def test_close_exact_finished_workspace_in_dry_run_and_retry(self):
+        receipt = self.finish()
+        self.assertEqual(receipt["revision"], 10)
+        self.close(receipt, dry_run=True)
+        self.assertEqual(self.close_calls(), [])
+        self.close(receipt)
+        self.close(receipt)
+        self.assertEqual(self.close_calls(), [["workspace", "close", "wAB"]])
+        self.assertTrue(self.cwd.is_dir())
+
+    def test_cleanup_refuses_other_panes_focus_and_ambiguous_layout(self):
+        receipt = self.finish()
+        self.workspace["tab_count"] = 2
+        with self.assertRaisesRegex(herdr.HerdrError, "no longer matches"):
+            self.close(receipt)
+        self.workspace.update(tab_count=1, focused=True)
+        with self.assertRaisesRegex(herdr.HerdrError, "no longer matches"):
+            self.close(receipt)
+        self.workspace["focused"] = False
+        self.panes.append({**self.root_pane, "pane_id": "wAB:p10"})
+        with self.assertRaisesRegex(herdr.HerdrError, "layout changed"):
+            self.close(receipt)
+        self.assertEqual(self.close_calls(), [])
+
+    def test_cleanup_refuses_a_revised_worker_and_an_unbound_receipt(self):
+        receipt = self.finish()
+        for update in ({"agent_status": "working"}, {"revision": 11}, {"completion_seq": 7, "state_change_seq": 7},
+                       {"terminal_id": "term-other"}, {"focused": True}):
+            with self.subTest(update=update), patch.dict(self.agent, update):
+                with self.assertRaisesRegex(herdr.HerdrError, "changed or become active"):
+                    self.close(receipt)
+        with self.assertRaisesRegex(herdr.HerdrError, "could not be verified"):
+            self.close({**receipt, "pane_id": "wOther:p3"})
+        self.assertEqual(self.close_calls(), [])
+
+    def test_checkout_users_in_other_panes_prevent_git_removal(self):
+        receipt = self.finish()
+        self.panes.append({"workspace_id": "wOther", "cwd": "/", "foreground_cwd": str(self.cwd / "subdir")})
+        with self.assertRaisesRegex(herdr.HerdrError, "Another Herdr pane"):
+            self.close(receipt)
+        self.assertEqual(self.close_calls(), [])
+
+        self.panes.pop()
+        self.reopen_after_close = True
+        with self.assertRaisesRegex(herdr.HerdrError, "Another Herdr pane"):
+            self.close(receipt)
+        with self.assertRaisesRegex(herdr.HerdrError, "Another Herdr pane"):
+            herdr.ensure_checkout_closed(self.cwd, binary="herdr")
+        self.assertEqual(self.close_calls(), [["workspace", "close", "wAB"]])
 
 
 @unittest.skipUnless(shutil.which("git"), "requires Git")

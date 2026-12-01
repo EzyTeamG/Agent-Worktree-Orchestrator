@@ -7,7 +7,8 @@
 3. Choose one worker per independent bounded task (not one per arbitrary folder or documentation section). A task is parallel-ready only if scope is disjoint, required contracts are stable, and test side effects can be isolated.
 4. Start with one pilot checkout on unfamiliar large repos. Measure checkout size, dependency install cost, RAM and disk while tests run; increase concurrency only with evidence.
 5. Use the capacity registry before every assignment. Include the dedicated QA worktree and any separate integration worktree in the limit of 50. Start only task tickets with ready dependencies and confirmed capacity. Refill available slots after reviewing completed work.
-6. Reuse idle workers and their existing worktrees when task scope allows. Queue additional tasks. Do not create a fresh checkout solely because a worker finished a subtask.
+6. Within the run, reuse idle workers and their owned worktrees when task scope allows. Queue additional tasks. Do not create a fresh checkout solely because a worker finished a subtask.
+7. Assign workers to the CTO session's provider. Enable a mixed run only after the user requests both Codex and Claude Code. Use the authorized run options from the provider and permission policy. [Provider and permission policy](cli-and-configuration.md#choose-worker-providers)
 
 ## Schedule for elapsed time
 
@@ -23,7 +24,7 @@ For example, if a shared API contract unlocks frontend and backend work, start t
 
 ```yaml
 task_id: TASK-007
-worker_kind: claude  # or codex
+worker_kind: codex  # inherit the CTO session's provider
 objective: concise desired behavior
 base_sha: <verified-commit>
 owned_paths: [src/module/**, tests/module/**]
@@ -46,6 +47,7 @@ Ownership restrictions should cover shared manifest/lockfile, schema/migrations,
 - Reuse the same checkout on context exhaustion or process crash after confirming the old process has exited and no active equivalent agent exists. Provide a compact handoff, not an exhaustive transcript.
 - On repeated identical failures: at most two targeted repair attempts; after a third failing verification, change the hypothesis with evidence, reduce scope or record a blocker. Keep a retry ledger.
 - On merge conflicts, pause integration and inspect base/ours/theirs. Never discard unrelated edits to clear conflicts. If a conflict requires contract decisions, return to responsible owner or user.
+- After final acceptance, verify the cleanup report. The runner closes eligible worktrees it created and preserves their contents at the reported recovery paths. Review remaining checkouts and their reasons, including dirty files, active sessions, and unverifiable ownership. [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run)
 
 ## State and status board
 

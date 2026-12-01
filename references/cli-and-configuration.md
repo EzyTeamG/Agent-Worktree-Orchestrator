@@ -50,11 +50,28 @@ request_timeout_seconds = 5
 ```
 
 - `native` is the default and works outside Herdr. Explicit `herdr` requires a compatible, reachable Herdr TUI session. Opt-in `auto` selects Herdr only when its capability check passes and uses native otherwise. The selected backend is fixed for an existing run. [Herdr CLI](herdr-cli.md)
-- Use `default = "claude"` for Claude Code by default, or set each implementation task's `provider` for a mixed run. Bare executable names resolve through `PATH`. Configure binary overrides in the user file. Relative paths resolve from that file's directory.
+- `agents.default` selects the default worker provider from a standalone shell. Active CTO sessions follow the [worker provider policy](#choose-worker-providers). Bare executable names resolve through `PATH`. Configure binary overrides in the user file. Relative paths resolve from that file's directory.
 - `initial_parallelism` limits simultaneous worker launches. The effective worktree budget is the lower of the plan and configuration caps and includes QA and integration. Set capacity within actual disk, host, and service limits. [Worktree capacity](worktree-capacity.md)
 - `min_free_memory_mib` and `max_checkout_disk_gib` enable optional admission thresholds. Zero disables the corresponding threshold. Memory uses Linux `MemAvailable`. The checkout cap counts allocated files under this run's checkout directory. Shared Git objects and provider caches are outside that measurement.
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Retries use bounded backoff with jitter and respect numeric delay hints exposed by the provider. A delay beyond the configured timeout requires review.
 - The optional `[herdr]` settings bound agent startup and prompt acknowledgement in seconds. An ambiguous acknowledgement holds the original assignment for reconciliation. The adapter opens background workspaces and uses inherited Herdr context. Configure Herdr itself separately. [Herdr configuration](https://herdr.dev/tui/docs/configuration/)
+
+### Choose worker providers
+
+Worker assignments inherit a recognizable CTO session's provider. `--lead-provider codex` and `--lead-provider claude` can identify the lead when the session is ambiguous or when a separate terminal runs AWO on the lead's behalf. Validation rejects a choice that conflicts with a recognized session. In a standalone shell with no lead, tasks with no `provider` use `agents.default`. Explicitly authorize both providers, or assignments to a provider other than the known lead, with `--allow-mixed-providers`.
+
+```bash
+awo plan validate --repo . --file /path/to/plan.json --lead-provider codex
+awo run --repo . --plan /path/to/plan.json --lead-provider codex --dry-run
+```
+
+For a user-authorized mixed run, add `--allow-mixed-providers` to validation and launch, and set `provider` on tasks that need the other CLI. Unspecified assignments continue to inherit the lead or the standalone default. QA check commands and manual coordination tasks do not count as autonomous provider assignments. Keep the same run-level choices from preview through launch. A plan field cannot authorize either switching providers or granting greater access.
+
+### Inherit verified lead permissions
+
+Native workers use scoped permissions by default. For a user-authorized run, `--inherit-full-access` checks the real CTO process and its full-access session before dispatch and again before resuming. Verification supports noninteractive Codex and Claude Code leads on Linux when the installed binary matches the running process and the lead explicitly started in bypass mode. AWO also checks the active session permissions. If it cannot verify the lead or the run uses Herdr, this option is rejected. A verified run passes YOLO mode to Codex workers and bypass-permissions mode to Claude Code workers as applicable. The option preserves project scope and ownership checks. [Codex CLI permissions](https://learn.chatgpt.com/docs/agent-approvals-security) · [Claude Code permission modes](https://code.claude.com/docs/en/permissions)
+
+Full-access verification currently requires a local Linux CTO process. For Claude Code, AWO requires a headless lead whose launch options and session record agree on bypass permissions. Use scoped workers from an interactive Claude Code session.
 
 ### Select engineering models
 
@@ -75,7 +92,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 | Field | Use |
 | --- | --- |
-| `run` | Unique run ID. Use it with `status`, `report`, `resume`, and `stop`. |
+| `run` | Unique run ID. Use it with `status`, `report`, `resume`, `stop`, and `cleanup`. |
 | `worktree_limit` | Plan capacity between 1 and 50, further limited by the runner configuration and open reservations. |
 | `parallel_implementation` | Enables parallel implementation and requires a dedicated QA assignment. |
 | `base_sha` | Optional starting commit. Review the selected Git base before launch. |
@@ -116,3 +133,14 @@ Without `--run`, `status` and `report` list recorded runs. A report shows the ca
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
+
+## Clean up an accepted run
+
+After final QA accepts the candidate, AWO closes eligible worktrees it created. It verifies the checkout's recorded identity, exact Git state, the worker's completion, and the integrated candidate. It leaves checkouts in place when it finds untracked or ignored files, ambiguous ownership or activity, or failed work. Existing runs without recorded checkout ownership are retained. To protect data written during cleanup, AWO moves eligible checkout contents to a private recovery location before removing their Git registration. The report links the recovery path, and the retained contents still use disk space. Git branches and run evidence remain available. [Git worktree](https://git-scm.com/docs/git-worktree)
+
+```bash
+awo cleanup --repo . --run my-run --dry-run
+awo cleanup --repo . --run my-run
+```
+
+The preview shows the current candidates for closure. The second command retries cleanup for that accepted run and validates the candidates again. In Herdr, the original supported session is needed to close an eligible AWO-created workspace. Avoid interacting with that workspace during cleanup because Herdr closes it by ID after the liveness check. AWO retains the checkout when it cannot establish that its Herdr workspace has closed safely. [Herdr cleanup](herdr-cli.md#use-the-backend)

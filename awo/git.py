@@ -4,6 +4,7 @@ from hashlib import sha256
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 
@@ -78,6 +79,7 @@ def worktrees(repo):
 
 
 def ensure_checkout(repo, path, sha, branch=None):
+    """Ensure the expected checkout exists and report a new registration."""
     entry = worktrees(repo).get(path.resolve())
     if entry:
         if branch is not None and entry.get("branch") != f"refs/heads/{branch}":
@@ -86,7 +88,7 @@ def ensure_checkout(repo, path, sha, branch=None):
             raise RuntimeError(f"Expected a dedicated detached QA checkout: {path}")
         if not path.is_dir():
             raise RuntimeError(f"Registered checkout is unavailable: {path}")
-        return
+        return False
     if path.exists() or path.is_symlink():
         raise RuntimeError(f"Checkout path already exists: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +102,36 @@ def ensure_checkout(repo, path, sha, branch=None):
             output(repo, "worktree", "add", str(path), branch)
         else:
             output(repo, "worktree", "add", "-b", branch, str(path), sha)
+    return True
+
+
+def checkout_identity(path):
+    """Capture the identity of a canonical linked checkout and its Git metadata."""
+    path = Path(path)
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise RuntimeError("The checkout path is not canonical.")
+    if not stat.S_ISREG((path / ".git").lstat().st_mode):
+        raise RuntimeError("The checkout does not have a linked Git metadata file.")
+    root, common = layout(path)
+    admin = Path(output(path, "rev-parse", "--absolute-git-dir"))
+    if root != path or admin.parent != common / "worktrees" or admin.resolve(strict=True) != admin:
+        raise RuntimeError("Git did not return the expected linked checkout metadata.")
+    folder_stat = path.stat()
+    admin_stat = admin.stat()
+    return {
+        "device": folder_stat.st_dev, "inode": folder_stat.st_ino, "git_dir": str(admin),
+        "git_device": admin_stat.st_dev, "git_inode": admin_stat.st_ino,
+    }
+
+
+def remove_checkout(repo, path):
+    """Remove a checked linked checkout without forcing Git or deleting its branch."""
+    output(repo, "worktree", "remove", "--", str(path))
+
+
+def move_checkout(repo, path, target):
+    """Move a linked checkout and update its Git registration."""
+    output(repo, "worktree", "move", "--", str(path), str(target))
 
 
 def status(repo):

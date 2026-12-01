@@ -20,7 +20,10 @@ class CliTests(unittest.TestCase):
         self.user_config = base / "config" / "awo" / "config.toml"
         self.user_config.parent.mkdir(parents=True)
         self.local_config = self.repo / "awo.toml"
-        self.enterContext(patch.dict("os.environ", {"XDG_CONFIG_HOME": str(self.user_config.parents[1])}))
+        self.enterContext(patch.dict("os.environ", {
+            "XDG_CONFIG_HOME": str(self.user_config.parents[1]),
+            "CODEX_SESSION_ID": "", "CODEX_THREAD_ID": "", "CLAUDECODE": "",
+        }))
         self.git("init", "-q")
         self.git("-c", "user.name=AWO Tests", "-c", "user.email=awo@example.test",
                  "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Initial commit")
@@ -122,7 +125,9 @@ class CliTests(unittest.TestCase):
         call = engine.validate_plan.call_args
         self.assertEqual(call.args[:2], (self.repo, {"run": "example"}))
         self.assertEqual(call.args[2]["execution"]["backend"], "native")
-        self.assertEqual(call.kwargs, {"runnable": True})
+        self.assertEqual(call.kwargs, {
+            "runnable": True, "lead_provider": None, "allow_mixed_providers": False, "inherit_full_access": False,
+        })
         engine.run.assert_not_called()
 
     def test_plan_validate_does_not_probe_herdr(self):
@@ -137,8 +142,91 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual((code, errors), (0, ""))
         self.assertEqual(json.loads(output), {"run": "example"})
-        self.assertEqual(engine.validate_plan.call_args.kwargs, {})
+        self.assertEqual(engine.validate_plan.call_args.kwargs, {
+            "lead_provider": None, "allow_mixed_providers": False, "inherit_full_access": False,
+        })
         herdr.assert_not_called()
+
+    def test_validate_infers_the_lead_provider_and_ignores_plan_authorization(self):
+        path = self.repo / "plan.json"
+        path.write_text('{"run": "example", "allow_mixed_providers": true, "inherit_full_access": true}',
+                        encoding="utf-8")
+        engine = Mock()
+        engine.validate_plan.return_value = {"run": "example"}
+        with (patch("awo.engine", engine, create=True),
+              patch.dict("os.environ", {"CODEX_THREAD_ID": "codex-session"})):
+            code, output, errors = self.invoke("plan", "validate", "--file", str(path))
+
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(json.loads(output), {"run": "example"})
+        self.assertEqual(engine.validate_plan.call_args.kwargs, {
+            "lead_provider": "codex", "allow_mixed_providers": False, "inherit_full_access": False,
+        })
+
+    def test_real_validation_inherits_claude_and_requires_an_explicit_mixed_run(self):
+        path = self.repo / "plan.json"
+        tasks = [
+            {"id": task, "seat": seat, "product": "demo", "monitor": "EMP-001",
+             "mode": "worktree", "status": "queued", "needs": [], "writes": [f"{task}.txt"]}
+            for task, seat in (("api", "EMP-008"), ("ui", "EMP-017"))
+        ]
+        plan = {"run": "example", "worktree_limit": 2, "parallel_implementation": False, "tasks": tasks}
+        path.write_text(json.dumps(plan), encoding="utf-8")
+
+        with patch.dict("os.environ", {"CLAUDECODE": "1"}):
+            code, output, errors = self.invoke("plan", "validate", "--file", str(path))
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["providers"], {"api": "claude", "ui": "claude"})
+
+            code, output, errors = self.invoke(
+                "plan", "validate", "--file", str(path), "--lead-provider", "codex", "--allow-mixed-providers",
+            )
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("conflicts with the detected claude session", json.loads(errors)["error"])
+
+            tasks[1]["provider"] = "codex"
+            path.write_text(json.dumps(plan), encoding="utf-8")
+            code, output, errors = self.invoke("plan", "validate", "--file", str(path))
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("--allow-mixed-providers", json.loads(errors)["error"])
+
+            code, output, errors = self.invoke("plan", "validate", "--file", str(path), "--allow-mixed-providers")
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["providers"], {"api": "claude", "ui": "codex"})
+
+    def test_run_requires_an_explicit_lead_when_both_client_markers_are_set(self):
+        path = self.repo / "plan.json"
+        path.write_text('{"run": "example"}', encoding="utf-8")
+        engine = Mock()
+        engine.run.return_value = {"status": "accepted"}
+        with (patch("awo.engine", engine, create=True),
+              patch.dict("os.environ", {"CODEX_SESSION_ID": "codex-session", "CLAUDECODE": "1"})):
+            code, output, errors = self.invoke("run", "--plan", str(path), "--backend", "native")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("--lead-provider", json.loads(errors)["error"])
+            engine.run.assert_not_called()
+
+            code, output, errors = self.invoke(
+                "run", "--plan", str(path), "--backend", "native",
+                "--lead-provider", "claude", "--allow-mixed-providers", "--inherit-full-access",
+            )
+
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(json.loads(output), {"status": "accepted"})
+        self.assertEqual(engine.run.call_args.kwargs, {
+            "lead_provider": "claude", "allow_mixed_providers": True, "inherit_full_access": True,
+        })
+
+    def test_cleanup_dispatches_without_requiring_current_agent_configuration(self):
+        self.local_config.write_text("[malformed", encoding="utf-8")
+        engine = Mock()
+        engine.cleanup.return_value = {"status": "accepted", "dry_run": True}
+        with patch("awo.engine", engine, create=True):
+            code, output, errors = self.invoke("cleanup", "--run", "example", "--dry-run")
+
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(json.loads(output), {"status": "accepted", "dry_run": True})
+        engine.cleanup.assert_called_once_with(self.repo, "example", dry_run=True)
 
     def test_status_and_report_do_not_require_current_config(self):
         self.local_config.write_text("[malformed", encoding="utf-8")
