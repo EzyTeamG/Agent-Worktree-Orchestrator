@@ -90,6 +90,8 @@ def _terminal(job: Path) -> dict:
         sanitized["session_id"] = result["session_id"]
     if usage := _usage(result.get("usage")):
         sanitized["usage"] = usage
+    if (delay := result.get("retry_after_seconds")) is not None and _delay(delay):
+        sanitized["retry_after_seconds"] = delay
     if (cost := result.get("reported_cost_usd")) is not None and type(cost) in (int, float) and 0 <= cost <= 1_000_000:
         sanitized["reported_cost_usd"] = cost
     if sanitized["status"] == "succeeded" and (
@@ -247,6 +249,10 @@ def _usage(value):
     return {key: value[key] for key in _USAGE_KEYS if type(value.get(key)) is int and 0 <= value[key] < 2**53}
 
 
+def _delay(value):
+    return type(value) in (int, float) and 0 <= value < float("inf")
+
+
 class _Observation:
     """Reduce provider output to lifecycle events and a fixed set of error categories."""
 
@@ -258,6 +264,7 @@ class _Observation:
         self.failure_hint = None
         self.usage = {}
         self.reported_cost = None
+        self.retry_after = None
 
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
@@ -274,6 +281,13 @@ class _Observation:
         if not isinstance(event, dict):
             return
         event_type = event.get("type")
+        if event_type in {"turn.failed", "error", "result"}:
+            details = event.get("error")
+            values = (details, event) if isinstance(details, dict) else (event,)
+            for value in values:
+                delay = value.get("retry_after_seconds", value.get("retry_after"))
+                if _delay(delay):
+                    self.retry_after = max(self.retry_after or 0, delay)
         if self.provider == "codex":
             if event_type == "thread.started" and valid_session_id(event.get("thread_id")):
                 self.session_id = event["thread_id"]
@@ -450,6 +464,8 @@ def _worker() -> None:
         result["session_id"] = observation.session_id
     if observation is not None and observation.usage:
         result["usage"] = observation.usage
+    if observation is not None and observation.retry_after is not None:
+        result["retry_after_seconds"] = observation.retry_after
     if observation is not None and type(observation.reported_cost) in (int, float) and 0 <= observation.reported_cost <= 1_000_000:
         result["reported_cost_usd"] = observation.reported_cost
     _write(job, "receipt.json", result)

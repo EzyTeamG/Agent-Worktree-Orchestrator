@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+from random import uniform
 import shutil
 import subprocess
 import time
@@ -365,7 +366,10 @@ def _launch(store, state, repo, task, spec, adapter):
             argv = agents.command(provider, state["executables"][provider], prompt, session)
             adapter.start(job, path, argv, timeout, provider)
         else:
-            adapter.start(job, path, provider, prompt, config["herdr"]["binary"], repo, timeout=timeout)
+            herdr = config["herdr"]
+            adapter.start(job, path, provider, prompt, herdr["binary"], repo, timeout=timeout,
+                          startup_timeout=herdr.get("startup_timeout_seconds", 30),
+                          request_timeout=herdr.get("request_timeout_seconds", 5))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         # A failure may arrive after dispatch. Leave the reservation until poll proves otherwise.
         store.write_progress(state, task, "unknown", reason=str(exc))
@@ -429,8 +433,11 @@ def _observe(store, state, repo, task, spec, adapter, stopping):
             and len(task["attempts"]) <= max_retries and not git.status(path)
             and git.head(path) == task["start_sha"]
         )
-        if retry:
-            delay = state["config"]["supervision"]["retry_backoff_seconds"] * 2 ** (len(task["attempts"]) - 1)
+        settings = state["config"]["supervision"]
+        background_delay = min(300, settings["retry_backoff_seconds"] * 2 ** (len(task["attempts"]) - 1))
+        delay = max(background_delay, receipt.get("retry_after_seconds", 0))
+        if retry and delay <= settings["timeout_seconds"]:
+            delay += uniform(0, min(10, delay * 0.2, settings["timeout_seconds"] - delay))
             store.write_progress(state, task, "retry_wait", retry_after=time.time() + delay)
         else:
             store.write_progress(state, task, "failed", reason=receipt.get("failure_kind", phase))

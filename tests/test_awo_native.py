@@ -101,11 +101,11 @@ class NativeExecutionTests(unittest.TestCase):
 
     def test_codex_structured_rate_limit_preserves_session_and_classifies_error(self):
         start = json.dumps({"type": "thread.started", "thread_id": SESSION_ID})
-        failed = json.dumps({"type": "turn.failed", "error": {"message": "rate limit for secret credential"}})
+        failed = json.dumps({"type": "turn.failed", "error": {"message": "rate limit for secret credential", "retry_after_seconds": 12}})
         fixture = f"print({start!r}); print({failed!r}); raise SystemExit(1)"
         native.start(self.job, self.root, [sys.executable, "-c", fixture], 5, "codex")
         self.assertEqual(self.result(), {
-            "status": "failed", "exit_code": 1, "failure_kind": "rate_limit", "session_id": SESSION_ID,
+            "status": "failed", "exit_code": 1, "failure_kind": "rate_limit", "session_id": SESSION_ID, "retry_after_seconds": 12,
         })
         self.assertNotIn("secret credential", (self.job / "observation.json").read_text())
 

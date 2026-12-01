@@ -26,7 +26,7 @@ DEFAULTS = {
         "max_transient_retries": 0,
         "retry_backoff_seconds": 10,
     },
-    "herdr": {"binary": "herdr"},
+    "herdr": {"binary": "herdr", "startup_timeout_seconds": 30, "request_timeout_seconds": 5},
 }
 
 

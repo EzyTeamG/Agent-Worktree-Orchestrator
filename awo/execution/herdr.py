@@ -143,10 +143,10 @@ def _sequence(value):
 
 
 def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
-          repo: Path, *, timeout: float) -> None:
+          repo: Path, *, timeout: float, startup_timeout: float = 30, request_timeout: float = 5) -> None:
     """Open a dedicated workspace for an existing checkout and submit one turn."""
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise HerdrError("The Herdr job timeout must be positive and finite.")
+    if not all(math.isfinite(value) and value > 0 for value in (timeout, startup_timeout, request_timeout)):
+        raise HerdrError("Herdr timeouts must be positive and finite.")
     if provider not in {"codex", "claude"}:
         raise HerdrError("The Herdr adapter supports Codex and Claude.")
     if not prompt.strip() or "\0" in prompt:
@@ -207,7 +207,7 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     state.update(stage="starting", pane_id=pane_id, terminal_id=terminal_id,
                  workspace_id=workspace_id)
     _save(path, state)
-    startup_timeout = min(30, max(3.001, timeout))
+    startup_timeout = min(startup_timeout, timeout)
     started = _result(
         binary, "agent_started", "agent", "start", name, "--kind", provider,
         "--pane", pane_id, "--timeout", str(math.ceil(startup_timeout * 1000)),
@@ -222,7 +222,7 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     state.update(stage="submitting", baseline=baseline)
     _save(path, state)
     # Address the unique live agent instead of the raw pane. Never retry a prompt on timeout.
-    submitted = _result(binary, "agent_prompted", "agent", "prompt", name, prompt)
+    submitted = _result(binary, "agent_prompted", "agent", "prompt", name, prompt, timeout=min(request_timeout, timeout))
     if not _same_agent(_object(submitted.get("agent")), state):
         raise HerdrError("Herdr did not verify prompt acknowledgement from the job agent.")
     state["stage"] = "dispatched"
