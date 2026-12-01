@@ -383,6 +383,43 @@ Keep this local line inside the block.
         self.assertEqual({path: path.read_bytes() for path in departments_before}, departments_before)
         self.assertEqual({name: (project / name).read_text() for name in instructions}, instructions)
 
+    def test_migration_archives_edit_made_immediately_before_retirement(self):
+        project, _ = self.project_with_existing_instructions()
+        old = project / ".agents" / "skills" / LEGACY_NAME
+        old.mkdir(parents=True)
+        (old / "SKILL.md").write_text("# legacy\n")
+        (old / "custom.md").write_text("Before staging\n")
+        original_inode = old.stat().st_ino
+        edit = dedent("""
+            import runpy
+            import sys
+            from pathlib import Path
+
+            script, old = sys.argv[1:3]
+            sys.path.insert(0, str(Path(script).parent))
+            sys.argv = [script, *sys.argv[3:]]
+            rename = Path.rename
+
+            def edit_then_retire(source, destination):
+                if source == Path(old):
+                    (source / "custom.md").write_text("Edited immediately before retirement\\n")
+                return rename(source, destination)
+
+            Path.rename = edit_then_retire
+            runpy.run_path(script, run_name="__main__")
+        """)
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", edit, str(self.source / "scripts/migrate_skill.py"), str(old),
+             "--repo", str(project), "--agents", "codex"],
+            cwd=self.source, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(old.exists())
+        backup, = (project / ".git" / LEGACY_NAME / "backups").glob("rename-*")
+        archived = backup / "originals" / old.relative_to(project)
+        self.assertEqual(archived.stat().st_ino, original_inode)
+        self.assertEqual((archived / "custom.md").read_text(), "Edited immediately before retirement\n")
+
     def test_migration_failure_rolls_back_all_changed_paths(self):
         project, _ = self.project_with_existing_instructions()
         for agent in (".agents", ".claude"):

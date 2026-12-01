@@ -98,47 +98,64 @@ def migration_plan(target_root, agents, instructions):
     return retire, install, verify + verify_unselected
 
 
+def same_filesystem_storage(parent):
+    return parent.parent if parent.stat().st_dev == parent.parent.stat().st_dev else parent
+
+
 def backup_migration(backup_base, target_root, retire, install, instructions):
     backup_base.mkdir(parents=True, exist_ok=True)
     backup = Path(mkdtemp(prefix="rename-", dir=backup_base))
-    originals = [*retire, *instructions]
+    retired = {}
+    local_backups = {}
     try:
-        for path in originals:
+        for path in retire:
+            destination = backup / "originals" / path.relative_to(target_root)
+            parent = path.parent
+            if parent.stat().st_dev != backup.stat().st_dev:
+                if parent not in local_backups:
+                    local_backups[parent] = Path(mkdtemp(
+                        prefix=".skill-migration-backup-", dir=same_filesystem_storage(parent),
+                    ))
+                destination = local_backups[parent] / path.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            retired[path] = destination
+        for path in instructions:
             destination = backup / "originals" / path.relative_to(target_root)
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if path.is_dir() and not path.is_symlink():
-                shutil.copytree(path, destination, symlinks=True)
-            else:
-                shutil.copy2(path, destination, follow_symlinks=False)
+            shutil.copy2(path, destination, follow_symlinks=False)
         (backup / "migration-manifest.json").write_text(json.dumps({
             "target_root": str(target_root),
             "retired_skills": [str(path.relative_to(target_root)) for path in retire],
+            "retired_skill_backups": {str(path.relative_to(target_root)): str(destination)
+                                      for path, destination in retired.items()},
             "installed_skills": [str(path.relative_to(target_root)) for path in install],
             "updated_instructions": [str(path.relative_to(target_root)) for path in instructions],
         }, indent=2) + "\n", encoding="utf-8")
     except (OSError, KeyboardInterrupt):
+        for directory in local_backups.values():
+            directory.rmdir()
         shutil.rmtree(backup, ignore_errors=True)
         raise
-    return backup
+    return backup, retired
 
 
 def apply_migration(backup_base, target_root, retire, install, verify, instructions):
     with ExitStack() as cleanup:
         staging = {}
-        for path in [*retire, *install]:
+        for path in install:
             parent = path.parent
             if parent not in staging:
-                directory = parent.parent if parent.stat().st_dev == parent.parent.stat().st_dev else parent
-                staging[parent] = Path(cleanup.enter_context(TemporaryDirectory(prefix=".skill-migration-", dir=directory)))
-        retired = {path: staging[path.parent] / path.name for path in retire}
+                staging[parent] = Path(cleanup.enter_context(TemporaryDirectory(
+                    prefix=".skill-migration-", dir=same_filesystem_storage(parent),
+                )))
         incoming = {path: staging[path.parent] / path.name for path in install}
         for staged in incoming.values():
             stage_copy(SKILL_ROOT, staged)
             if not canonical_skill(staged):
                 raise ValueError(f"The staged distribution is missing the renamed skill: {staged}")
-        before = {path: file_identity(path) for path in retired}
+        before = {path: file_identity(path) for path in retire}
         staged_identities = {path: file_identity(staged) for path, staged in incoming.items()}
-        backup = backup_migration(backup_base, target_root, retire, install, instructions)
+        backup, retired = backup_migration(backup_base, target_root, retire, install, instructions)
         print(f"Backup: {backup}")
         try:
             for path, (original, _) in instructions.items():
@@ -147,6 +164,7 @@ def apply_migration(backup_base, target_root, retire, install, verify, instructi
             for path, original in retired.items():
                 if file_identity(path) != before[path]:
                     raise ValueError(f"The legacy skill changed during migration: {path}")
+                # Keep the exact tree removed from discovery, including edits made during staging.
                 path.rename(original)
             for path, staged in incoming.items():
                 if present(path):
