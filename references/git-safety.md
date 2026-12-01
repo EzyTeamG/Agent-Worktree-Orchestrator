@@ -8,16 +8,18 @@ Do not delete old data/evidence, training outputs, large artifact folders, cache
 
 ## Worktree identity / branch rules
 
-- One task = one owned branch + worktree where beneficial. Branch names and base SHA must be captured accurately. Use `git worktree list --porcelain` for paths; `git status --short`, `git log -1` for candidate inspections when performance permits.
+- Use one owned branch and Git worktree for each task that needs a separate checkout. Branch names and base SHA must be captured accurately. Use `git worktree list --porcelain` for paths; `git status --short`, `git log -1` for candidate inspections when performance permits.
 - A checkout can have dirty files or a detached HEAD; do not silently modify it. Match worktree path, HEAD, branch, pending changes and live processes before assigning new work.
 - `herdr worktree open` groups an **existing** checkout in the Herdr UI. `herdr worktree create` may check out an existing branch or create it; pre-inspect naming collisions.
-- Do not mutate primary/main baseline just because the lead agent is in that workspace. Integrate into a designated integration branch/worktree and move to main only when policy/user authorizes.
-- A Git worktree is not an OS sandbox. Use least-privilege tools and credential exposure. A worker with full host permissions can still access other directories and shared Docker.
+- Do not mutate primary/main baseline just because the lead agent is in that workspace. Integrate into a designated integration branch/worktree and move to main only when project policy and user authorization allow it.
+- Git worktrees share the host and Git metadata. Use scoped provider permissions and credential access. A worker with full host permissions can still access other directories and shared Docker.
 
 ## Merge gate
 
-For each reviewed branch: record base SHA, changed files, diff summary, dependency changes, test evidence, approval (where required); integrate one branch at a time, validate contracts and focused checks after each batch. Run the complete relevant acceptance set on a fixed final candidate SHA. Separate verified facts from claimed success.
+For each reviewed branch, record the base SHA, changed files, diff summary, dependency changes, test evidence, and any required approval. Integrate one branch at a time into the candidate. Confirm contracts and run focused checks after each integration. Run the complete relevant acceptance set on a fixed final candidate SHA. Separate verified facts from claimed success.
 
 ## Side-effect isolation
 
 Avoid concurrent mutations to a single test database, Prisma migration schema, generated client, package lockfile, queue namespace, Redis keyspace, cloud bucket, artifact directory, or project-wide progress file. Use unique per-worker temporary directories, test schemas, ports, local env files, and namespaced fixtures. Protect real accounts, secrets, production resources and research evidence. Do not confuse mock/simulation evidence with live acceptance.
+
+See the [Git worktree reference](https://git-scm.com/docs/git-worktree) and [Git cherry-pick reference](https://git-scm.com/docs/git-cherry-pick) for exact command syntax and conflict recovery.

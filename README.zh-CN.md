@@ -1,6 +1,6 @@
-# Herdr Worktree Orchestrator
+# Agent Worktree Orchestrator
 
-这是一个可复用的智能体技能，用于通过 Herdr TUI、Codex CLI、Claude Code 或它们的组合，在多个 Git worktree 中协调并行编码工作。它帮助主智能体规划彼此独立的任务、同步推进实现与 QA、连接已有 worktree，并安全地整合结果。
+Agent Worktree Orchestrator 通过独立的 Git worktree 协调 Codex CLI、Claude Code 或两者。默认的原生运行方式可在普通终端中使用，Herdr TUI 为可选项。项目包含可复用的技能、设有 50 个岗位的 Product Studio 名册，以及七个部门技能。
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -15,41 +15,50 @@
 
 该流程支持每个代码库最多 50 个同时分配的 worktree，实际数量仍受项目和机器资源限制。Worktree 不是安全隔离边界。
 
-## 环境要求
+## 从终端运行
 
-- Git 和 Python 3。辅助脚本仅使用 Python 标准库。
-- Herdr TUI，用于控制 Herdr 工作区和智能体。
-- Codex CLI、Claude Code CLI，或两者，取决于计划使用的智能体。
+原生运行需要 Linux、Git 和 Python 3.11 或更高版本。安装并登录计划使用的智能体 CLI。从可信的本地检出版本进入 Python 虚拟环境，执行以下命令。
 
-Herdr 控制命令必须在 `HERDR_ENV=1` 的 Herdr TUI 面板中运行。本技能不会替你安装 Herdr 或启动智能体会话。
+```bash
+python3 -m pip install .
+python3 -m awo doctor --repo .
+python3 -m awo plan validate --repo . --file examples/plan.json
+python3 -m awo run --repo . --plan examples/plan.json --dry-run
+```
+
+请参阅 [CLI 和配置指南](references/cli-and-configuration.md)，为自己的项目制定计划并检查候选分支和测试结果。使用 Herdr TUI 时，请在 Herdr 管理的面板中启动主智能体并检查继承的环境变量。 [Herdr 指南](references/herdr-cli.md)
 
 ## 安装到项目
 
 克隆本仓库，然后运行安装脚本，并将 `--repo` 指向要使用该技能的项目。请从可信的本地克隆运行；不要下载发行包后直接执行其中的安装脚本。
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
+python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
 
 默认情况下，脚本会把技能分别复制到 `.agents/skills/`（Codex）和 `.claude/skills/`（Claude Code）。可用 `--agents codex` 或 `--agents claude` 只选择一个 CLI。添加 `--link-instructions` 可在保留现有内容的前提下，将可选的简短说明追加到 `AGENTS.md`，并让 `CLAUDE.md` 导入该文件。使用 `--dry-run` 可预览变更。
 
-安装后，如有需要，请重新启动 Codex 或 Claude 会话，然后让智能体在任务中使用 `herdr-worktree-orchestrator`。要使用 Herdr 控制功能，请从 Herdr TUI 面板启动该智能体。
+安装后，可按需启动新的 Codex 或 Claude 会话，再让智能体使用 `agent-worktree-orchestrator`。
+
+## 迁移旧版安装
+
+如果现有技能使用旧标识 `herdr-worktree-orchestrator`，请按 [迁移指南](references/project-bootstrap.md#migrate-from-the-herdr-skill-id) 切换到当前标识并保留备份。
 
 ## 检查更新并确认安装
 
 使用技能时，它最多每 24 小时检查一次 GitHub。检查会显示已安装版本（或 `unrecorded`）、最新稳定版和发行说明，不会修改文件。手动检查：
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --check-only
 ```
 
 查看变更后，批准要安装的确切版本：
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
-  --repo /path/to/your/project --scope project --approved-version 0.0.4
+python3 /path/to/checkout/scripts/update_skill.py \
+  --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
 批准后，脚本会把现有技能目录备份到 Git 元数据中，并调用 [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)，固定安装已批准的发行标签。它不会运行从发行包下载的 `install_project.py`。使用 `--scope global` 更新用户级技能，使用 `--agents codex` 或 `--agents claude` 只更新一个 CLI，使用 `--force-check` 忽略 24 小时缓存。如果最新版本在确认前发生变化，脚本会停止并要求重新批准。Skills CLI 失败时会恢复之前的目录，并保留备份。

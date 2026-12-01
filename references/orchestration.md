@@ -41,7 +41,7 @@ Ownership restrictions should cover shared manifest/lockfile, schema/migrations,
 ## Agent lifecycle
 
 - Before prompting, inspect state and recent output to avoid duplicate assignments. `working`: observe; `idle/done`: verify prior output; `blocked`: inspect prompt/question and request human intervention when appropriate; `unknown`: probe once and avoid destructive input.
-- Use bounded `agent prompt --wait` for individual supervision or independent parallel waiters. For a single dispatcher, submit ready prompts without waiting inside the dispatch loop and reconcile activity afterward. On timeout inspect state and diff before any retry.
+- Use `awo status` and `awo report` to inspect a native run. When supervising Herdr manually, use bounded `herdr agent prompt --wait` for a single assignment or independent parallel waiters. Submit ready prompts once and reconcile activity afterward. On timeout inspect state and diff before any retry.
 - When a worker reports completion, review diff, changed paths, tests and evidence; compare acceptance criteria. If incomplete, send **one narrow follow-up** with exact remaining criteria.
 - Reuse the same checkout on context exhaustion or process crash after confirming the old process has exited and no active equivalent agent exists. Provide a compact handoff, not an exhaustive transcript.
 - On repeated identical failures: at most two targeted repair attempts; after a third failing verification, change the hypothesis with evidence, reduce scope or record a blocker. Keep a retry ledger.
@@ -49,9 +49,9 @@ Ownership restrictions should cover shared manifest/lockfile, schema/migrations,
 
 ## State and status board
 
-Keep one local JSON ledger with task IDs, owner, agent kind, workspace and pane IDs, worktree path, branch, base SHA, status, acceptance matrix, tests, evidence, retries, blocked reason and last update. Prefer a location excluded from Git for machine-specific state; the optional `scripts/state_board.py` writes atomically.
+Keep one local JSON ledger with task IDs, owner, provider and session identity, worktree path, branch, base SHA, status, acceptance matrix, tests, evidence, retries, blocked reason and last update. Prefer a location excluded from Git for machine-specific state; the optional `scripts/state_board.py` writes atomically.
 
-On restart, reconcile (1) `git worktree list --porcelain`, (2) `herdr workspace list`/`agent list` inside Herdr, (3) live output/process, (4) Git diff/HEAD, (5) test artifacts. The ledger cannot prove an agent is alive or a test passed.
+On restart, reconcile `git worktree list --porcelain`, live process state, Git diffs and heads, and check logs. Compare those observations with the run record. If using Herdr TUI, also check `herdr workspace list` and `herdr agent list` from a Herdr pane.
 
 ## Completion report
 

@@ -1,6 +1,6 @@
-# Herdr Worktree Orchestrator
+# Agent Worktree Orchestrator
 
-مهارة قابلة لإعادة الاستخدام لتنسيق أعمال البرمجة المتوازية عبر عدة Git worktrees باستخدام Herdr TUI أو Codex CLI أو Claude Code أو مزيج منها. تساعد الوكيل القائد على تخطيط المهام المستقلة، ومواصلة التنفيذ وضمان الجودة بالتوازي، وربط worktrees الموجودة، ودمج النتائج بأمان.
+ينسّق Agent Worktree Orchestrator عمل Codex CLI أو Claude Code أو كليهما عبر مساحات عمل Git مستقلة. يعمل المشغّل مباشرةً من الطرفية افتراضيًا، ويمكن استخدام Herdr TUI اختياريًا. يتضمن المشروع مهارة قابلة لإعادة الاستخدام وهيكل فريق Product Studio من 50 دورًا وسبع مهارات للأقسام.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -15,48 +15,57 @@
 
 يدعم سير العمل ما يصل إلى 50 worktree مخصصاً لمهام جارية في كل مستودع، مع مراعاة حدود المشروع وموارد الجهاز. لا يشكّل worktree حاجزاً أمنياً.
 
-## المتطلبات
+## التشغيل من الطرفية
 
-- Git وPython 3 لتشغيل السكربتات المساعدة. تستخدم السكربتات مكتبة Python القياسية فقط.
-- Herdr TUI للتحكم في مساحات عمل Herdr ووكلائه.
-- Codex CLI أو Claude Code CLI أو كلاهما، حسب الوكلاء الذين تريد تشغيلهم.
+يتطلّب التشغيل المباشر Linux وGit وPython 3.11 أو أحدث. ثبّت واجهة الوكيل التي تريد استخدامها وسجّل الدخول إليها. من نسخة محلية موثوقة، نفّذ الأوامر التالية داخل بيئة Python افتراضية:
 
-يجب تشغيل أوامر التحكم في Herdr من داخل لوحة Herdr TUI مع ضبط `HERDR_ENV=1`. لا تثبّت هذه المهارة Herdr ولا تبدأ جلسات الوكلاء.
+```bash
+python3 -m pip install .
+python3 -m awo doctor --repo .
+python3 -m awo plan validate --repo . --file examples/plan.json
+python3 -m awo run --repo . --plan examples/plan.json --dry-run
+```
+
+اطّلع على [دليل الأوامر والإعدادات](references/cli-and-configuration.md) لإعداد خطة لمشروعك وفحص فرع الدمج ونتائج الاختبارات. لاستخدام Herdr TUI، ابدأ من لوحة تديرها Herdr وتحقّق من البيئة الموروثة. راجع [دليل Herdr](references/herdr-cli.md).
 
 ## التثبيت في مشروع
 
 استنسخ هذا المستودع أو استخدم نسخة محلية موثوقة منه. من طرفية عادية، عاين أولًا مسارات التثبيت المقترحة داخل مشروع Git الذي تريد استخدام المهارة فيه.
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
+python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project --dry-run
 ```
 
 بعد مراجعة المعاينة، شغّل أمر التثبيت من النسخة المحلية الموثوقة.
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
+python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
 
 افتراضياً، تنسخ الأداة المهارة إلى `.agents/skills/` (Codex) و`.claude/skills/` (Claude Code). اختر أداة واحدة باستخدام `--agents codex` أو `--agents claude`. أضف `--link-instructions` لإلحاق توجيه مختصر اختياري بملف `AGENTS.md` واستيراده من `CLAUDE.md` مع الحفاظ على المحتوى الموجود.
 
-بعد التثبيت، ابدأ جلسة Codex أو Claude جديدة عند الحاجة، ثم اطلب من الوكيل استخدام `herdr-worktree-orchestrator` للمهمة. لاستخدام أوامر Herdr، شغّل الوكيل من لوحة Herdr TUI.
+بعد التثبيت، ابدأ جلسة Codex أو Claude جديدة عند الحاجة، ثم اطلب من الوكيل استخدام `agent-worktree-orchestrator` للمهمة.
+
+## ترحيل تثبيت سابق
+
+إذا ثبّتّ المهارة بالمعرّف السابق `herdr-worktree-orchestrator`، فاتّبع [دليل الترحيل](references/project-bootstrap.md#migrate-from-the-herdr-skill-id) لاستبداله بالمعرّف الحالي مع الاحتفاظ بنسخ احتياطية.
 
 ## التحقق من التحديث والموافقة عليه
 
-عند استخدام المهارة، تتحقق من GitHub بحد أقصى مرة كل 24 ساعة. تعرض النسخة المثبتة (أو `unrecorded`)، وأحدث إصدار مستقر، وملاحظات الإصدار. لا تغيّر هذه الخطوة أي ملفات. للتحقق يدوياً:
+عند استخدام المهارة، تتحقق من GitHub بحد أقصى مرة كل 24 ساعة. تعرض النسخة المثبتة (أو `unrecorded`)، وأحدث إصدار مستقر، وملاحظات الإصدار. لا تعدّل هذه الخطوة ملفات المهارة المثبّتة. للتحقق يدوياً:
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --check-only
 ```
 
 بعد مراجعة التغييرات المعروضة، وافق على الإصدار المحدد لتثبيته:
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
-  --repo /path/to/your/project --scope project --approved-version 0.0.4
+python3 /path/to/checkout/scripts/update_skill.py \
+  --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
 بعد الموافقة، تحفظ الأداة نسخة احتياطية من مجلدات المهارة ضمن بيانات Git، ثم تستخدم [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) وتثبّت الوسم الموافق عليه. لا تشغّل `install_project.py` من محتوى إصدار تم تنزيله. استخدم `--scope global` للتثبيت على مستوى المستخدم، أو `--agents codex` و`--agents claude` لتحديث واجهة واحدة، و`--force-check` لتجاوز مهلة 24 ساعة. إذا تغيّر الإصدار الأحدث قبل الموافقة، تتوقف الأداة وتطلب موافقة جديدة. وإذا فشل Skills CLI، تستعيد النسخة السابقة وتُبقي النسخة الاحتياطية.

@@ -1,6 +1,21 @@
-# Herdr TUI CLI: verified operations
+# Optional Herdr TUI backend and manual operations
 
-> Sources: [CLI reference](https://herdr.dev/tui/docs/cli-reference/) and [Agent automation](https://herdr.dev/tui/docs/agent-automation/) (reviewed 2026-11-30). **Installed `herdr --help` and `herdr --skill` take precedence**. Do not apply these commands to separate Herdr App/herdr-core sessions.
+> Sources: [CLI reference](https://herdr.dev/tui/docs/cli-reference/) and [Agent automation](https://herdr.dev/tui/docs/agent-automation/) (reviewed 2026-12-02). **Installed `herdr --help` and `herdr --skill` take precedence**. Do not apply these commands to separate Herdr App/herdr-core sessions.
+
+## Use the backend
+
+The native backend is the default. Choose Herdr explicitly for interactive agents in an existing Herdr TUI session:
+
+```bash
+awo doctor --repo . --backend herdr
+awo run --repo . --plan /path/to/plan.json --backend herdr --dry-run
+```
+
+The adapter checks for an inherited `HERDR_ENV=1`, a responsive inherited local socket, and a compatible Herdr TUI client and server at version 0.9.5 or newer. Start the lead from an actual Herdr pane. Never set `HERDR_ENV` yourself. Use `herdr --version`, `herdr --skill`, and the installed command help for your version. Herdr App/herdr-core has its own runtime.
+
+The runner creates and reserves the Git checkout. The adapter opens the checkout in Herdr without focusing it and starts a named interactive agent. Review trust or permission requests in the pane under the project's rules. The runner verifies Git and QA evidence after the agent settles.
+
+Herdr TUI 0.9.5 does not provide a verified worker stop through this adapter. If `awo stop` cannot confirm cancellation, inspect the agent, pane, and checkout in Herdr before deciding how to continue. Preserve the checkout and any unmerged changes. See [Local Herdr plugin](local-plugins.md) for optional Herdr workspace diagnostics and run status.
 
 ## Inside a Herdr pane
 

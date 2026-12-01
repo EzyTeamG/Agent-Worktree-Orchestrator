@@ -1,6 +1,6 @@
-# Herdr Worktree Orchestrator
+# Agent Worktree Orchestrator
 
-Une compétence réutilisable pour coordonner des tâches de programmation en parallèle dans plusieurs worktrees Git avec Herdr TUI, Codex CLI, Claude Code ou une combinaison de ces outils. Elle aide l’agent principal à planifier des tâches indépendantes, à faire avancer l’implémentation et l’assurance qualité en parallèle, à rattacher des worktrees existants et à intégrer les résultats en toute sécurité.
+Agent Worktree Orchestrator coordonne Codex CLI, Claude Code ou les deux dans des worktrees Git distincts. Le mode natif fonctionne depuis un terminal standard. Herdr TUI est facultatif. Le projet comprend une compétence réutilisable, un organigramme Product Studio de 50 postes et sept compétences départementales.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -15,41 +15,50 @@ Une compétence réutilisable pour coordonner des tâches de programmation en pa
 
 Le processus prend en charge jusqu’à 50 worktrees affectés simultanément par dépôt, dans les limites du projet et des ressources de la machine. Un worktree ne constitue pas une frontière de sécurité.
 
-## Prérequis
+## Exécution depuis un terminal
 
-- Git et Python 3 pour les scripts auxiliaires. Ils utilisent uniquement la bibliothèque standard de Python.
-- Herdr TUI pour contrôler les espaces de travail et les agents Herdr.
-- Codex CLI, Claude Code CLI ou les deux, selon les agents à utiliser.
+Le mode natif nécessite Linux, Git et Python 3.11 ou une version ultérieure. Installez le CLI de chaque agent utilisé et authentifiez-vous. Depuis un clone local de confiance, exécutez ces commandes dans un environnement virtuel Python :
 
-Les commandes de contrôle Herdr doivent être exécutées dans un panneau Herdr TUI avec `HERDR_ENV=1`. Cette compétence n’installe pas Herdr et ne démarre pas de session d’agent.
+```bash
+python3 -m pip install .
+python3 -m awo doctor --repo .
+python3 -m awo plan validate --repo . --file examples/plan.json
+python3 -m awo run --repo . --plan examples/plan.json --dry-run
+```
+
+Consultez le [guide des commandes et de la configuration](references/cli-and-configuration.md) pour préparer le plan de votre projet, puis contrôler la branche candidate et les résultats des tests. Pour Herdr TUI, lancez l’agent principal dans un panneau géré par Herdr et vérifiez l’environnement hérité. [Guide de Herdr](references/herdr-cli.md)
 
 ## Installation dans un projet
 
 Clonez ce dépôt, puis lancez l’installateur en indiquant avec `--repo` le chemin du projet où vous souhaitez utiliser la compétence. Utilisez un clone local de confiance ; ne téléchargez pas l’installateur depuis une archive de version pour l’exécuter directement.
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
+python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
 
 Par défaut, l’installateur copie la compétence dans `.agents/skills/` (Codex) et `.claude/skills/` (Claude Code). Utilisez `--agents codex` ou `--agents claude` pour n’en choisir qu’un. Ajoutez `--link-instructions` pour ajouter la courte directive facultative à `AGENTS.md` et importer ce fichier depuis `CLAUDE.md`, tout en conservant le contenu existant. Utilisez `--dry-run` pour prévisualiser les changements.
 
-Après l’installation, démarrez une nouvelle session Codex ou Claude si nécessaire, puis demandez à l’agent d’utiliser `herdr-worktree-orchestrator` pour la tâche. Pour utiliser les commandes Herdr, démarrez l’agent depuis un panneau Herdr TUI.
+Après l’installation, démarrez une nouvelle session Codex ou Claude si nécessaire et demandez à l’agent d’utiliser `agent-worktree-orchestrator`.
+
+## Migrer une installation existante
+
+Si votre compétence utilise encore l’identifiant `herdr-worktree-orchestrator`, suivez le [guide de migration](references/project-bootstrap.md#migrate-from-the-herdr-skill-id) pour passer à l’identifiant actuel en conservant une sauvegarde.
 
 ## Vérifier et approuver une mise à jour
 
-Lorsqu’elle est utilisée, la compétence vérifie GitHub au maximum une fois toutes les 24 heures. Elle affiche la version installée (ou `unrecorded`), la dernière version stable et ses notes ; cette vérification ne modifie aucun fichier. Pour vérifier manuellement :
+Lorsqu’elle est utilisée, la compétence vérifie GitHub au maximum une fois toutes les 24 heures. Elle affiche la version installée (ou `unrecorded`), la dernière version stable et ses notes ; cette vérification conserve les fichiers de la compétence installée. Pour vérifier manuellement :
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --check-only
 ```
 
 Après avoir consulté les changements, approuvez la version exacte à installer :
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
-  --repo /path/to/your/project --scope project --approved-version 0.0.4
+python3 /path/to/checkout/scripts/update_skill.py \
+  --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
 Après approbation, le programme sauvegarde les dossiers existants dans les métadonnées Git et utilise [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) pour installer la version approuvée. Il n’exécute jamais `install_project.py` téléchargé depuis l’archive. Utilisez `--scope global` pour une installation utilisateur, `--agents codex` ou `--agents claude` pour n’en mettre à jour qu’une, et `--force-check` pour ignorer l’attente de 24 heures. Si la dernière version change avant l’approbation, le programme s’arrête et demande un nouvel accord. En cas d’échec de Skills CLI, il restaure les dossiers précédents et conserve la sauvegarde.

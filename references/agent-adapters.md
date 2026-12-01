@@ -1,30 +1,19 @@
 # Codex CLI and Claude Code adapters
 
-These are **alternative agent kinds** inside the same Herdr TUI workflow. Choose available executables; `--kind` tells Herdr which interactive agent to launch. Verify installed CLI flags before passing options after `--`.
+The native backend launches the selected provider in its assigned Git worktree. Use the same outcome, scope, acceptance checks, and evidence requirements for both providers. Check provider availability and authenticate using that provider's CLI before running a plan. A Git worktree shares the host and Git metadata. Apply least-privilege settings to each provider and isolate mutable test resources.
 
-## Codex
+## Codex CLI
 
-- Check `codex --version`, `codex --help`, and configuration relevant to the repository.
-- Codex discovers reusable project skills under `.agents/skills/<name>/SKILL.md` and project rules from `AGENTS.md`.
-- Install Herdr hooks when desired: `herdr integration install codex` (modifies Codex's home hook configuration; inspect first).
-- Start via `herdr agent start worker_codex --kind codex --pane "$PANE"`. For safer noninteractive command approvals, use installed CLI-supported sandbox flags; **never default to sandbox bypass**. Some sandbox modes restrict `.git` write operations; use a separate authorized Git-capable integration operator if required.
-- Codex-specific session resume commands may vary; check `codex --help` and saved session identity, and never guess or trample an already live process.
+The native adapter uses `codex exec` with JSON events and workspace-scoped writes. It uses non-interactive approval behavior and checks for a completed turn in provider output. Some sandbox modes restrict writes to Git metadata. The orchestrator manages integration separately. Check the installed command syntax using `codex --version`, `codex --help`, and `codex exec --help`. [Codex CLI reference](https://learn.chatgpt.com/docs/cli/reference), [non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode), [configuration](https://learn.chatgpt.com/docs/config-file/config-basic)
+
+Codex uses project instructions from `AGENTS.md` and discovers reusable skills in `.agents/skills/`. See [Codex CLI reference notes](codex-cli-reference.md) and [TUI slash commands](codex-slash-commands.md) for interactive use.
 
 ## Claude Code
 
-- Check `claude --version`, `claude --help` and existing hooks/settings before installing `herdr integration install claude`.
-- Install the skill under `.claude/skills/<name>/SKILL.md` for Claude Code. For shared project rules, use `AGENTS.md` with a compatible Claude version, or let `CLAUDE.md` import `@AGENTS.md` when present.
-- Official documentation (2026-11-22): Claude Code directly reads `AGENTS.md` from v2.1.277 onward **in supported sessions**, generally when no project-path `CLAUDE.md` / `CLAUDE.local.md` takes precedence. Existing `CLAUDE.md` is not discarded; adding `@AGENTS.md` explicitly imports it. Verify via `/memory` or the installed documentation. Do not create duplicate contradictory rules.
-- Start via `herdr agent start worker_claude --kind claude --pane "$PANE"`. Default to scoped, approved permissions. Avoid `--dangerously-skip-permissions` on the host.
-- Claude's own subagent/worktree features are not the same as Herdr workspaces. Prefer **Herdr-managed Git worktrees** when the user requires each worker to appear in Herdr. Do not create nested or extra checkouts accidentally.
+The native adapter uses Claude Code print mode with stream JSON, non-interactive permission prompts, and the `acceptEdits` permission mode. It checks the provider result for a successful session. Review existing managed, user, and project settings before dispatch. Check the installed syntax using `claude --version` and `claude --help`. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [programmatic runs](https://code.claude.com/docs/en/headless), [settings precedence](https://code.claude.com/docs/en/settings)
 
-## Mixed-worker principles
+Claude Code discovers project skills in `.claude/skills/`. Check the installed version and active session to see which instruction files load. A `CLAUDE.md` file can import shared guidance with `@AGENTS.md`. Use `/memory` to verify the active instructions in an interactive session. [Claude Code project memory](https://code.claude.com/docs/en/memory)
 
-- Use the same task contract for both kinds: ID, base SHA, file ownership, acceptance checks, tests, evidence location, and next step.
-- A worker must follow repository rules regardless of CLI; no worker may weaken an architecture or security gate to simplify implementation.
-- Verify whether approval and config settings inherited from the parent environment match the worker's expected needs. Integration hooks aid session identity; they are not extra OS security controls.
+## Optional Herdr TUI sessions
 
-Sources:
-- https://herdr.dev/tui/docs/integrations/
-- https://herdr.dev/tui/docs/agent-automation/
-- https://code.claude.com/docs/en/memory
+The Herdr backend uses Herdr's interactive provider launch, so verify the provider and local settings that Herdr will use. For manual launch, use `herdr agent start NAME --kind codex|claude --pane PANE_ID` with the intended kind in a verified shell pane. Check existing settings before installing provider integration hooks. [Herdr CLI guide](herdr-cli.md), [Herdr agent automation](https://herdr.dev/tui/docs/agent-automation/)
