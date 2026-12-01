@@ -4,9 +4,11 @@
 
 The user is CEO. Treat the current conversation's human direction as the source of business goals and company-level authorization. The lead coding agent plays CTO (EMP-001) and owns technical decisions, staffing, dispatch, integration, and reporting. The roster covers 50 seats including the CTO. Bring in each seat when a task or oversight responsibility justifies it. A seat maps to at most one live Herdr session during a run and can take a succession of assignments.
 
-Load [the roster](../assets/roster.json) and each assigned department's skill. The TPM (EMP-002) keeps the dependency board, monitors cross-team progress, and consolidates status. The architect (EMP-003) owns shared technical contracts and architecture decisions. Department leads supervise their functions. In software engineering, manager EMP-005 covers A and B, manager EMP-006 covers C, and the three tech leads own technical execution. CTO assigns clear product or feature ownership to A, B, and C by current priorities. Support specialists can serve multiple teams while holding one active assignment at a time.
+When handling a CEO objective or a material technical decision, the lead loads the bundled [CTO Office skill](../assets/team-skills/studio-cto-office.md) before shaping the technical outcome or assigning work. Load [the roster](../assets/roster.json) and each assigned department's skill. The TPM (EMP-002) keeps the dependency board, monitors cross-team progress, and consolidates status. The architect (EMP-003) owns shared technical contracts and architecture decisions. Department leads supervise their functions. In software engineering, manager EMP-005 covers A and B, manager EMP-006 covers C, and the three tech leads own technical execution. CTO assigns clear product or feature ownership to A, B, and C by current priorities. Support specialists can serve multiple teams while holding one active assignment at a time.
 
 The CEO controls priorities, budget authorization and external commitments. CTO owns architecture, internal scope tradeoffs and the technical release recommendation with Product, QA and Security evidence. Follow the repository's release policy and any applicable authorization before deployment. Route routine engineering and defect fixes to the owning lead and reserve escalations for material budget, scope, launch, or unresolved tradeoffs.
+
+For material decisions, capture the CTO decision card and its evidence in the task ledger. Link the architecture decision record when applicable.
 
 ## Department skills
 
