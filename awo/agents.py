@@ -4,14 +4,28 @@ import re
 
 
 _SESSION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}")
 
 
 def valid_session_id(value):
     return isinstance(value, str) and _SESSION_ID.fullmatch(value) is not None
 
 
+def valid_model_id(value):
+    return isinstance(value, str) and _MODEL_ID.fullmatch(value) is not None
+
+
+def model_options(model):
+    if model is None:
+        return []
+    if not valid_model_id(model):
+        raise ValueError("Expected a provider model name or alias.")
+    return ["--model", model]
+
+
 def command(
-    provider: str, binary: str, prompt: str, session_id: str | None = None, *, read_only: bool = False,
+    provider: str, binary: str, prompt: str, session_id: str | None = None, *,
+    read_only: bool = False, model: str | None = None,
 ) -> list[str]:
     """Return an argv that can run directly or be sent to the native supervisor."""
     if session_id is not None and not valid_session_id(session_id):
@@ -23,7 +37,7 @@ def command(
             argv += ["resume", "-c", f'sandbox_mode="{sandbox}"']
         else:
             argv += ["--sandbox", sandbox]
-        argv += ["-c", 'approval_policy="never"', "--json", "--"]
+        argv += [*model_options(model), "-c", 'approval_policy="never"', "--json", "--"]
         return argv + ([session_id] if session_id else []) + [prompt]
     if provider == "claude":
         argv = [
@@ -32,7 +46,7 @@ def command(
         ]
         if session_id:
             argv += ["--resume", session_id]
-        return argv + ["--", prompt]
+        return argv + model_options(model) + ["--", prompt]
     raise ValueError("unsupported agent provider")
 
 

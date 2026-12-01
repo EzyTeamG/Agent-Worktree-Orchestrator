@@ -27,6 +27,8 @@ backend = "native"
 default = "codex"
 codex_bin = "codex"
 claude_bin = "claude"
+codex_engineering_model = "latest-luna"
+claude_engineering_model = "sonnet"
 
 [capacity]
 max_worktrees = 50
@@ -53,6 +55,19 @@ request_timeout_seconds = 5
 - `min_free_memory_mib` and `max_checkout_disk_gib` enable optional admission thresholds. Zero disables the corresponding threshold. Memory uses Linux `MemAvailable`. The checkout cap counts allocated files under this run's checkout directory. Shared Git objects and provider caches are outside that measurement.
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Retries use bounded backoff with jitter and respect numeric delay hints exposed by the provider. A delay beyond the configured timeout requires review.
 - The optional `[herdr]` settings bound agent startup and prompt acknowledgement in seconds. An ambiguous acknowledgement holds the original assignment for reconciliation. The adapter opens background workspaces and uses inherited Herdr context. Configure Herdr itself separately. [Herdr configuration](https://herdr.dev/tui/docs/configuration/)
+
+### Select engineering models
+
+The engineering model settings apply to `worktree` assignments for the Backend Engineer, Frontend Engineer, and Full Stack Engineer seats. Each assignment uses the policy for its own provider, including mixed runs. The other seats use their normal provider settings.
+
+| Setting | Default behavior |
+| --- | --- |
+| `agents.codex_engineering_model` | `latest-luna` selects the newest supported Luna ID visible in the installed Codex CLI's model catalog. AWO looks up the model once for a new run that needs it and records the concrete ID on the task for dispatch and resume. A lookup without an available Luna returns an error before dispatch. [Codex models](https://learn.chatgpt.com/docs/models) · [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| `agents.claude_engineering_model` | `sonnet` requests the current Sonnet selection from Claude Code. The client resolves the alias under its account and administrator settings. AWO retains the requested alias in the run. [Claude Code model configuration](https://code.claude.com/docs/en/model-config) |
+
+Set a concrete model ID in `${XDG_CONFIG_HOME:-~/.config}/awo/config.toml` to pin it or use `""` to defer to that provider's settings. Repository configuration can restate the defaults. Model overrides belong in the trusted user configuration. The native and optional Herdr backends pass the selected model to the provider. [Agent adapters](agent-adapters.md)
+
+Plan validation and dry runs show the configured `engineering_models` selectors. Starting a run resolves `latest-luna` and saves the selected ID in its task records. A native attempt includes `reported_model` in its receipt when the provider identifies the model in its startup event.
 
 ## Write a run plan
 
@@ -96,7 +111,7 @@ awo resume --repo . --run my-run
 awo stop --repo . --run my-run
 ```
 
-Without `--run`, `status` and `report` list recorded runs. A report shows the candidate SHA, dependency pins, gate receipts, check exit status and duration, and whether QA accepted the run. Use recorded worker overlap, estimated critical path, observed wait from worker settlement to integration, and gate counts to compare pilots with equivalent work and checks. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
+Without `--run`, `status` and `report` list recorded runs. A report shows the candidate SHA, dependency pins, gate receipts, check exit status and duration, and whether QA accepted the run. A configured engineering assignment reports the model ID or provider alias passed to the CLI. Use recorded worker overlap, estimated critical path, observed wait from worker settlement to integration, and gate counts to compare pilots with equivalent work and checks. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
 
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 

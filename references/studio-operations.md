@@ -32,6 +32,8 @@ Before preparing engineering assignments, read the bundled [Software Engineering
 4. Validate the plan before dispatch. For manual worktree assignments, reserve each worktree using the shared registry. Load the role skill directly from the installed bundle in each task prompt. Include the task contract, seat ID, monitor, verified base, and project paths. Reconcile live provider sessions, Git, check results, and reservations when monitoring and on resume. As a worker finishes, preserve its handoff and refill the available slot while review continues.
 5. Integrate ready changes in commits with one owner, and send pinned candidates to QA while remaining work runs. Product accepts business behavior, UX reviews changed flows, AI Evaluation verifies AI changes, and Security reviews relevant defensive controls. QA runs independent checks against the final SHA before the CTO reports completion or requests a release decision. Missing evidence stays pending or blocked with a reason.
 
+For backend, frontend, and full-stack implementation, choose the provider for each worktree assignment. The engineering policy defaults to the latest available Luna for Codex and the `sonnet` alias for Claude Code. Check `awo report` for the selection used to start the assignment. Use the same policy for a manually dispatched engineer and record the model in the ledger. [Engineering model settings](cli-and-configuration.md#select-engineering-models) · [Manual provider launch](agent-adapters.md)
+
 ## Plan input and reports
 
 Validate the JSON task plan for the target project. See [CLI and configuration](cli-and-configuration.md) for runtime fields and provider selection.

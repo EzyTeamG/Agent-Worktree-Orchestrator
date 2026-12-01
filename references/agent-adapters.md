@@ -8,12 +8,16 @@ The native adapter uses `codex exec` with JSON events and workspace-scoped write
 
 Codex uses project instructions from `AGENTS.md` and discovers reusable skills in `.agents/skills/`. See [Codex CLI reference notes](codex-cli-reference.md) and [TUI slash commands](codex-slash-commands.md) for interactive use.
 
+For engineering workers, AWO resolves `latest-luna` from Codex App Server's `model/list` and supplies the selected ID with `--model` on launch and native resume. When launching manually, check `/model` in Codex for the newest Luna available to the account. For example, use `codex --model gpt-6-luna` when the catalog shows GPT-6 Luna as the latest available Luna. [Codex models](https://learn.chatgpt.com/docs/models) · [Codex App Server](https://learn.chatgpt.com/docs/app-server)
+
 ## Claude Code
 
 The native adapter uses Claude Code print mode with stream JSON, non-interactive permission prompts, and the `acceptEdits` permission mode. It checks the provider result for a successful session. Review existing managed, user, and project settings before dispatch. Check the installed syntax using `claude --version` and `claude --help`. [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference), [programmatic runs](https://code.claude.com/docs/en/headless), [settings precedence](https://code.claude.com/docs/en/settings)
 
 Claude Code discovers project skills in `.claude/skills/`. Check the installed version and active session to see which instruction files load. A `CLAUDE.md` file can import shared guidance with `@AGENTS.md`. Use `/memory` to verify the active instructions in an interactive session. [Claude Code project memory](https://code.claude.com/docs/en/memory)
 
+For engineering workers, AWO defaults to `--model sonnet` on launch and native resume. Use `claude --model sonnet` for manual launch under the same policy. Claude Code resolves the alias and honors model settings applied by the provider or administrator. [Claude Code model configuration](https://code.claude.com/docs/en/model-config)
+
 ## Optional Herdr TUI sessions
 
-The Herdr backend uses Herdr's interactive provider launch, so verify the provider and local settings that Herdr will use. For manual launch, use `herdr agent start NAME --kind codex|claude --pane PANE_ID` with the intended kind in a verified shell pane. Check existing settings before installing provider integration hooks. [Herdr CLI guide](herdr-cli.md), [Herdr agent automation](https://herdr.dev/tui/docs/agent-automation/)
+The Herdr backend uses Herdr's interactive provider launch, so verify the provider and local settings that Herdr will use. AWO appends `-- --model MODEL` to `herdr agent start` for a configured engineering assignment. For manual launch, select one provider kind and use a verified shell pane. For example, `herdr agent start NAME --kind claude --pane PANE_ID -- --model sonnet`. Check existing settings before installing provider integration hooks. [Herdr CLI guide](herdr-cli.md) · [Herdr agent automation](https://herdr.dev/tui/docs/agent-automation/)

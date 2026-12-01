@@ -8,14 +8,20 @@ import re
 import stat
 import tomllib
 
+from .agents import valid_model_id
+
 
 BACKENDS = ("native", "herdr", "auto")
 PROVIDERS = ("codex", "claude")
 EXECUTABLE_FIELDS = ("agents.codex_bin", "agents.claude_bin", "herdr.binary")
+ENGINEERING_MODEL_FIELDS = ("agents.codex_engineering_model", "agents.claude_engineering_model")
 DEFAULTS = {
     "schema_version": 1,
     "execution": {"backend": "native"},
-    "agents": {"default": "codex", "codex_bin": "codex", "claude_bin": "claude"},
+    "agents": {
+        "default": "codex", "codex_bin": "codex", "claude_bin": "claude",
+        "codex_engineering_model": "latest-luna", "claude_engineering_model": "sonnet",
+    },
     "capacity": {
         "max_worktrees": 50, "initial_parallelism": 2, "min_free_disk_gib": 5,
         "min_free_memory_mib": 0, "max_checkout_disk_gib": 0,
@@ -94,6 +100,12 @@ def _validated(field, value, directory):
         return _choice(value, PROVIDERS)
     if field in ("agents.codex_bin", "agents.claude_bin", "herdr.binary"):
         return _binary(value, directory)
+    if field in ENGINEERING_MODEL_FIELDS:
+        if value == "latest-luna" and field != "agents.codex_engineering_model":
+            raise ValueError("latest-luna is only a Codex selector")
+        if value == "" or valid_model_id(value):
+            return value
+        raise ValueError("must be a provider model name, alias, or empty string")
     if field in ("capacity.max_worktrees", "capacity.initial_parallelism"):
         return _integer(value, 1, 50)
     if field == "supervision.max_transient_retries":
@@ -123,7 +135,7 @@ def _merge(config: dict, values: dict, source: Path, *, project=False):
             for key, value in table.items():
                 _known_key(key, config[section])
                 field = f"{section}.{key}"
-                if project and field in EXECUTABLE_FIELDS:
+                if project and field in (*EXECUTABLE_FIELDS, *ENGINEERING_MODEL_FIELDS):
                     if value != DEFAULTS[section][key]:
                         raise ValueError(f"{field} overrides belong in the user configuration")
                     continue

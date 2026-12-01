@@ -12,6 +12,8 @@ import time
 import uuid
 from pathlib import Path
 
+from awo.agents import model_options
+
 _MIN_VERSION = (0, 9, 5)
 _PROBE_TIMEOUT = 5
 _METADATA = "herdr.json"
@@ -143,12 +145,14 @@ def _sequence(value):
 
 
 def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
-          repo: Path, *, timeout: float, startup_timeout: float = 30, request_timeout: float = 5) -> None:
+          repo: Path, *, timeout: float, startup_timeout: float = 30, request_timeout: float = 5,
+          model: str | None = None) -> None:
     """Open a dedicated workspace for an existing checkout and submit one turn."""
     if not all(math.isfinite(value) and value > 0 for value in (timeout, startup_timeout, request_timeout)):
         raise HerdrError("Herdr timeouts must be positive and finite.")
     if provider not in {"codex", "claude"}:
         raise HerdrError("The Herdr adapter supports Codex and Claude.")
+    agent_args = ["--", *model_options(model)] if model is not None else []
     if not prompt.strip() or "\0" in prompt:
         raise HerdrError("A nonempty Herdr prompt without NUL characters is required.")
     capability = doctor(binary)
@@ -210,7 +214,7 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     startup_timeout = min(startup_timeout, timeout)
     started = _result(
         binary, "agent_started", "agent", "start", name, "--kind", provider,
-        "--pane", pane_id, "--timeout", str(math.ceil(startup_timeout * 1000)),
+        "--pane", pane_id, "--timeout", str(math.ceil(startup_timeout * 1000)), *agent_args,
         timeout=startup_timeout + 2,
     )
     agent = _object(started.get("agent"))

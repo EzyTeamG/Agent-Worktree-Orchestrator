@@ -20,6 +20,7 @@ from .store import RunStore, public_report, timestamp
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
 OWNING = ACTIVE | {"reserved", "settling"}
+ENGINEERING_ROLES = {"Backend Engineer", "Frontend Engineer", "Full Stack Engineer"}
 GATE_COMMANDS = {
     "contract_verified": "contract_checks",
     "handoff_verified": "handoff_checks",
@@ -74,6 +75,7 @@ def validate_plan(repo, plan, config, *, runnable=False):
     gate_requirements = _gate_requirements(plan)
     writes = [studio_plan.relative_path(path) for task in plan["tasks"] for path in task["writes"]]
     executables = {}
+    engineering_models = {}
     for phase in ("baseline_checks", "final_checks"):
         check_commands(plan.get(phase, []))
     for task in plan["tasks"]:
@@ -100,6 +102,11 @@ def validate_plan(repo, plan, config, *, runnable=False):
         provider = task.get("provider", config["agents"]["default"])
         if provider not in {"codex", "claude"}:
             raise ValueError(f"{task_id}: select Codex or Claude Code.")
+        role = roster[task["seat"]]
+        model = config["agents"].get(f"{provider}_engineering_model")
+        if (model and task["mode"] == "worktree" and role["department"] == "software-engineering"
+                and role["title"] in ENGINEERING_ROLES):
+            engineering_models[task_id] = model
         if runnable:
             if task["status"] != "queued":
                 raise ValueError(f"{task_id}: start new runs with queued tasks. Use resume for an existing run.")
@@ -139,14 +146,29 @@ def validate_plan(repo, plan, config, *, runnable=False):
         if not plan["tasks"] or not plan.get("final_checks"):
             raise ValueError("Supply at least one task and the final candidate checks.")
         preview["executables"] = executables
+    preview["engineering_models"] = engineering_models
     return preview
+
+
+def _pin_models(repo, preview):
+    models = preview["engineering_models"]
+    if "latest-luna" not in models.values():
+        return models
+    from .model_catalog import latest_codex_luna
+
+    # Herdr's codex kind uses the canonical local Codex CLI instead of AWO's native binary override.
+    binary = preview["executables"].get("codex") if preview["backend"] == "native" else shutil.which("codex")
+    if not binary or Path(binary).resolve().is_relative_to(repo):
+        raise ValueError("Resolving Luna requires a trusted Codex executable outside the target checkout.")
+    luna = latest_codex_luna(str(Path(binary).resolve()))
+    return {task: luna if model == "latest-luna" else model for task, model in models.items()}
 
 
 def _backend(state):
     return importlib.import_module(f"awo.execution.{state['backend']}")
 
 
-def _new_state(root, plan, config, preview):
+def _new_state(root, plan, config, preview, models):
     roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
     branch = f"awo/{plan['run']}/integration"
     tasks = {
@@ -162,6 +184,8 @@ def _new_state(root, plan, config, preview):
     for item in plan["tasks"]:
         if "reviewer" in item:
             tasks[item["id"]]["reviewer"] = item["reviewer"]
+        if item["id"] in models:
+            tasks[item["id"]]["model"] = models[item["id"]]
     return {
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
@@ -460,17 +484,18 @@ def _launch(store, state, repo, task, spec, adapter, evidence):
     store.write_progress(state, task, "starting")
     config = state["config"]
     provider = task["provider"]
+    model = task.get("model")
     timeout = config["supervision"]["timeout_seconds"]
     try:
         if state["backend"] == "native":
             session = previous.get("session_id") if previous.get("status") == "cancelled" else None
-            argv = agents.command(provider, state["executables"][provider], prompt, session)
+            argv = agents.command(provider, state["executables"][provider], prompt, session, model=model)
             adapter.start(job, path, argv, timeout, provider)
         else:
             herdr = config["herdr"]
             adapter.start(job, path, provider, prompt, herdr["binary"], repo, timeout=timeout,
                           startup_timeout=herdr.get("startup_timeout_seconds", 30),
-                          request_timeout=herdr.get("request_timeout_seconds", 5))
+                          request_timeout=herdr.get("request_timeout_seconds", 5), model=model)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         # A failure may arrive after dispatch. Leave the reservation until poll proves otherwise.
         store.write_progress(state, task, "unknown", reason=str(exc))
@@ -790,7 +815,7 @@ def run(repo, plan, config):
         branches.append(f"awo/{plan['run']}/integration")
         if checkout.exists() or checkout.is_symlink() or any(git.ref_value(root, branch) for branch in branches):
             raise ValueError("A planned checkout or branch already exists. Choose a fresh run ID.")
-        state = _new_state(root, plan, config, preview)
+        state = _new_state(root, plan, config, preview, _pin_models(root, preview))
         store.save(state)
         return _supervise(store, state, root)
 
