@@ -12,6 +12,8 @@ Contributions to the skill instructions, CLI references, helper scripts, tests, 
 
 Fork the repository and work on a branch based on `main`. Keep related changes together. Preserve behavior that existing users depend on, including local project instructions and installation paths.
 
+Keep local research and working notes in `docs/`. Place guidance needed by the installed skill in `SKILL.md`, `references/`, or the relevant file under `assets/team-skills/`.
+
 Use Git and a maintained Python 3 version. The helper scripts and their tests use the Python standard library. Run the test suite from the repository root.
 
 ```bash

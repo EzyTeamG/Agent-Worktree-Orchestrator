@@ -93,19 +93,42 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
         if dry_run:
             return f"WOULD INSTALL {dest}"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup = dest.parent / f"{NAME}.backup-{stamp}"
-        i = 1
-        while backup.exists():
-            i += 1
-            backup = dest.parent / f"{NAME}.backup-{stamp}-{i}"
-        dest.rename(backup)
-        backup_note = f" (backup: {backup})"
-    else:
-        backup_note = ""
-    # No example artifacts, no .pyc, no redundant caches in generated skill.
-    shutil.copytree(SKILL_ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    backup = None
+    with tempfile.TemporaryDirectory(prefix=".herdr-install-", dir=dest.parent) as staging:
+        staging_root = Path(staging)
+        staged = staging_root / dest.name
+        ignore_generated = shutil.ignore_patterns(".git", "__pycache__", "*.pyc", staging_root.name)
+
+        def ignore_local_files(directory, names):
+            folder = Path(directory)
+            ignored = ignore_generated(directory, names)
+            ignored.update(name for name in names if (folder / name).is_symlink())
+            if folder == SKILL_ROOT:
+                ignored.update({"docs", ".agents", ".claude", ".codex"}.intersection(names))
+            if folder == dest.parent and dest.name in names:
+                ignored.add(dest.name)
+            return ignored
+
+        # Finish copying before moving the currently installed directory.
+        shutil.copytree(SKILL_ROOT, staged, symlinks=True, ignore=ignore_local_files)
+        if dest.exists():
+            if not force:
+                return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)"
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = dest.parent / f"{NAME}.backup-{stamp}"
+            i = 1
+            while backup.exists():
+                i += 1
+                backup = dest.parent / f"{NAME}.backup-{stamp}-{i}"
+        try:
+            if backup is not None:
+                dest.rename(backup)
+            staged.rename(dest)
+        except (OSError, KeyboardInterrupt):
+            if backup is not None and backup.exists() and not dest.exists():
+                backup.rename(dest)
+            raise
+    backup_note = f" (backup: {backup})" if backup is not None else ""
     return f"INSTALLED {dest}{backup_note}"
 
 
@@ -119,6 +142,11 @@ def main() -> int:
     args = ap.parse_args()
     try:
         root = git_root(args.repo.expanduser().resolve())
+        if args.link_instructions:
+            snippet_file = SKILL_ROOT / "assets" / "AGENTS_ORCHESTRATION_SNIPPET.md"
+            if snippet_file.resolve() != snippet_file:
+                raise ValueError("The instruction snippet must be part of the local distribution.")
+            snippet = snippet_file.read_text(encoding="utf-8")
         print(f"REPOSITORY {root}")
         targets = []
         if args.agents in ("both", "codex"):
@@ -128,12 +156,14 @@ def main() -> int:
         for target in targets:
             print(install_directory(target, force=args.force, dry_run=args.dry_run))
         if args.link_instructions:
-            snippet = (SKILL_ROOT / "assets" / "AGENTS_ORCHESTRATION_SNIPPET.md").read_text(encoding="utf-8")
             print(append_block(root / "AGENTS.md", snippet, dry_run=args.dry_run))
             if args.agents in ("both", "claude"):
                 print(add_claude_import(root / "CLAUDE.md", dry_run=args.dry_run))
         print("No Herdr worktrees or sessions created. New agent sessions may be needed to load skills.")
         return 0
+    except KeyboardInterrupt:
+        print("Installation interrupted.", file=sys.stderr)
+        return 130
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 1
