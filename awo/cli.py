@@ -100,6 +100,7 @@ def _selected_backend(config: dict) -> tuple[str, dict | None]:
 
 def _doctor(repo: Path, config: dict) -> dict:
     from . import git
+    from .execution import native
 
     backend, herdr = _selected_backend(config)
     try:
@@ -116,10 +117,11 @@ def _doctor(repo: Path, config: dict) -> dict:
         "git": {"available": True, "version": ".".join(map(str, git_version)), "head": head, "ok": git_ok},
         "disk": {"free_gib": round(free, 2), "required_gib": required_free, "ok": disk_ok},
     }
+    platform_supported = native.supported()
+    checks["supervision"] = {"available": platform_supported}
+    if not platform_supported:
+        checks["supervision"]["reason"] = "The run supervisor requires Linux with /proc, pidfd and memfd support"
     if backend == "native":
-        from .execution import native
-
-        platform_supported = native.supported()
         checks["native"] = {"available": platform_supported}
         if not platform_supported:
             checks["native"]["reason"] = "Native execution requires Linux with /proc, pidfd and memfd support"
@@ -131,7 +133,7 @@ def _doctor(repo: Path, config: dict) -> dict:
         backend_ok = platform_supported and bool(provider_path)
     else:
         checks["provider"] = {"name": provider, "managed_by": "herdr"}
-        backend_ok = herdr["available"]
+        backend_ok = herdr["available"] and platform_supported
     if herdr is not None:
         checks["herdr"] = herdr
     return {

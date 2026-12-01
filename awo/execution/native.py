@@ -23,6 +23,7 @@ _FAILURE_KINDS = (
 )
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _MAX_LINE = 1024 * 1024
+_USAGE_KEYS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 _STOP_GRACE = 0.5
 _LAUNCHER = (
     "import sys; sys.path.insert(0, sys.argv[1]); "
@@ -87,6 +88,10 @@ def _terminal(job: Path) -> dict:
         sanitized["exit_code"] = result["exit_code"]
     if valid_session_id(result.get("session_id")):
         sanitized["session_id"] = result["session_id"]
+    if usage := _usage(result.get("usage")):
+        sanitized["usage"] = usage
+    if (cost := result.get("reported_cost_usd")) is not None and type(cost) in (int, float) and 0 <= cost <= 1_000_000:
+        sanitized["reported_cost_usd"] = cost
     if sanitized["status"] == "succeeded" and (
         sanitized.get("exit_code") != 0 or "completion_event" not in sanitized
     ):
@@ -236,6 +241,12 @@ def _error_text(event: dict) -> str:
     return " ".join(value for value in values if isinstance(value, str))
 
 
+def _usage(value):
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in _USAGE_KEYS if type(value.get(key)) is int and 0 <= value[key] < 2**53}
+
+
 class _Observation:
     """Reduce provider output to lifecycle events and a fixed set of error categories."""
 
@@ -245,6 +256,8 @@ class _Observation:
         self.completion = None
         self.failure = None
         self.failure_hint = None
+        self.usage = {}
+        self.reported_cost = None
 
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
@@ -266,6 +279,7 @@ class _Observation:
                 self.session_id = event["thread_id"]
             if event_type == "turn.completed":
                 self.completion = "turn.completed"
+                self.usage = _usage(event.get("usage"))
             if event_type == "turn.failed":
                 self.failure = _failure_kind(_error_text(event))
             if event_type == "error":
@@ -277,6 +291,8 @@ class _Observation:
                 if valid_session_id(event.get("session_id")):
                     self.session_id = event["session_id"]
             if event_type == "result":
+                self.usage = _usage(event.get("usage"))
+                self.reported_cost = event.get("total_cost_usd")
                 if event.get("subtype") == "success" and event.get("is_error") is False:
                     self.completion = "result.success"
                 else:
@@ -432,4 +448,8 @@ def _worker() -> None:
         result = {"status": "failed", "failure_kind": "supervisor_error"}
     if observation is not None and observation.session_id:
         result["session_id"] = observation.session_id
+    if observation is not None and observation.usage:
+        result["usage"] = observation.usage
+    if observation is not None and type(observation.reported_cost) in (int, float) and 0 <= observation.reported_cost <= 1_000_000:
+        result["reported_cost_usd"] = observation.reported_cost
     _write(job, "receipt.json", result)

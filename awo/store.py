@@ -76,4 +76,20 @@ class RunStore:
 
 def public_report(state):
     """Return evidence and identities without serializing prompts or config into reports."""
-    return {key: value for key, value in state.items() if key not in {"plan", "config"}}
+    report = {key: value for key, value in state.items() if key not in {"plan", "config"}}
+    tasks = list(state["tasks"].values())
+    attempts = [attempt.get("receipt", {}) for task in tasks for attempt in task["attempts"]]
+    usage = {}
+    for attempt in attempts:
+        for key, value in attempt.get("usage", {}).items():
+            usage[key] = usage.get(key, 0) + value
+    start = datetime.fromisoformat(state["created_at"])
+    end = datetime.fromisoformat(state["updated_at"])
+    report["metrics"] = {
+        "elapsed_seconds": round((end - start).total_seconds(), 3),
+        "worker_attempts": len(attempts), "failed_tasks": sum(task["status"] == "failed" for task in tasks),
+        "reported_usage": usage or None,
+        "reported_cost_usd": sum(attempt["reported_cost_usd"] for attempt in attempts)
+        if attempts and all("reported_cost_usd" in attempt for attempt in attempts) else None,
+    }
+    return report
