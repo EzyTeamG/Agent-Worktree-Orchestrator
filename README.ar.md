@@ -25,14 +25,21 @@
 
 ## التثبيت في مشروع
 
-استنسخ هذا المستودع، ثم شغّل أداة التثبيت مع تحديد مسار المشروع الذي تريد استخدام المهارة فيه. استخدمها من نسخة محلية موثوقة؛ لا تنزّل ملفها من أرشيف إصدار وتشغّله.
+استنسخ هذا المستودع أو استخدم نسخة محلية موثوقة منه. من طرفية عادية، عاين أولًا مسارات التثبيت المقترحة داخل مشروع Git الذي تريد استخدام المهارة فيه.
+
+```bash
+python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
+  --repo /path/to/your/project --dry-run
+```
+
+بعد مراجعة المعاينة، شغّل أمر التثبيت من النسخة المحلية الموثوقة.
 
 ```bash
 python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
   --repo /path/to/your/project
 ```
 
-افتراضياً، تنسخ الأداة المهارة إلى `.agents/skills/` (Codex) و`.claude/skills/` (Claude Code). اختر أداة واحدة باستخدام `--agents codex` أو `--agents claude`. أضف `--link-instructions` لإلحاق توجيه مختصر اختياري بملف `AGENTS.md` واستيراده من `CLAUDE.md` مع الحفاظ على المحتوى الموجود. استخدم `--dry-run` لمعاينة التغييرات.
+افتراضياً، تنسخ الأداة المهارة إلى `.agents/skills/` (Codex) و`.claude/skills/` (Claude Code). اختر أداة واحدة باستخدام `--agents codex` أو `--agents claude`. أضف `--link-instructions` لإلحاق توجيه مختصر اختياري بملف `AGENTS.md` واستيراده من `CLAUDE.md` مع الحفاظ على المحتوى الموجود.
 
 بعد التثبيت، ابدأ جلسة Codex أو Claude جديدة عند الحاجة، ثم اطلب من الوكيل استخدام `herdr-worktree-orchestrator` للمهمة. لاستخدام أوامر Herdr، شغّل الوكيل من لوحة Herdr TUI.
 
