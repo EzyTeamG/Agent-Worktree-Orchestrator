@@ -47,7 +47,7 @@ python3 /path/to/checkout/scripts/install_project.py \
 
 ## 检查更新并确认安装
 
-使用技能时，它最多每 24 小时检查一次 GitHub。检查会显示已安装版本（或 `unrecorded`）、最新稳定版和发行说明，不会修改文件。手动检查：
+更新工具会将 GitHub 检查结果缓存 24 小时。它会显示已安装版本（或 `unrecorded`）、最新稳定版本和发行说明。检查会保留已安装的技能文件。手动检查命令如下。
 
 ```bash
 python3 /path/to/checkout/scripts/update_skill.py \

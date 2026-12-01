@@ -47,7 +47,7 @@ Si votre compétence utilise encore l’identifiant `herdr-worktree-orchestrator
 
 ## Vérifier et approuver une mise à jour
 
-Lorsqu’elle est utilisée, la compétence vérifie GitHub au maximum une fois toutes les 24 heures. Elle affiche la version installée (ou `unrecorded`), la dernière version stable et ses notes ; cette vérification conserve les fichiers de la compétence installée. Pour vérifier manuellement :
+Le programme de mise à jour conserve le résultat de la vérification GitHub pendant 24 heures. Il affiche la version installée (ou `unrecorded`), la dernière version stable et ses notes. Utilisez la commande suivante pour effectuer la vérification.
 
 ```bash
 python3 /path/to/checkout/scripts/update_skill.py \

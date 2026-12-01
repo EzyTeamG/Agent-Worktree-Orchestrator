@@ -47,7 +47,7 @@ Si tienes instalada la skill con el identificador anterior, `herdr-worktree-orch
 
 ## Comprobar y aprobar una actualización
 
-Al usar la skill, comprueba GitHub como máximo una vez cada 24 horas. Muestra la versión instalada (o `unrecorded`), la última versión estable y sus notas; la comprobación no modifica archivos. Para comprobar manualmente:
+El actualizador conserva durante 24 horas el resultado de la comprobación en GitHub. Muestra la versión instalada (o `unrecorded`), la última versión estable y sus notas. Usa el siguiente comando para comprobarlo manualmente.
 
 ```bash
 python3 /path/to/checkout/scripts/update_skill.py \
