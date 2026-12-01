@@ -36,10 +36,10 @@ class CliTests(unittest.TestCase):
 
     def test_config_precedence_and_relative_executable_paths(self):
         self.user_config.write_text(
-            '[execution]\nbackend = "herdr"\n[agents]\nclaude_bin = "bin/claude"\n', encoding="utf-8",
+            '[execution]\nbackend = "herdr"\n[agents]\nclaude_bin = "bin/claude"\ncodex_bin = "bin/codex"\n', encoding="utf-8",
         )
         self.local_config.write_text(
-            '[execution]\nbackend = "auto"\n[agents]\ncodex_bin = "bin/codex"\n', encoding="utf-8",
+            '[execution]\nbackend = "auto"\n[agents]\ncodex_bin = "codex"\n', encoding="utf-8",
         )
 
         code, output, errors = self.invoke("config", "show")
@@ -47,10 +47,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         config = json.loads(output)
         self.assertEqual(config["execution"]["backend"], "auto")
-        self.assertEqual(config["agents"]["codex_bin"], str(self.repo / "bin/codex"))
+        self.assertEqual(config["agents"]["codex_bin"], str(self.user_config.parent / "bin/codex"))
         self.assertEqual(config["agents"]["claude_bin"], str(self.user_config.parent / "bin/claude"))
         self.assertEqual(config["capacity"]["max_worktrees"], 50)
         self.assertEqual(load_config(self.repo, backend="native")["execution"]["backend"], "native")
+        with patch.dict("os.environ", {"AWO_BACKEND": "herdr"}):
+            self.assertEqual(load_config(self.repo)["execution"]["backend"], "herdr")
+            self.assertEqual(load_config(self.repo, backend="native")["execution"]["backend"], "native")
+        self.local_config.write_text('[herdr]\nbinary = "./unexpected-tool"\n', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "overrides belong in the user configuration"):
+            load_config(self.repo)
 
     def test_invalid_config_is_reported_without_its_values(self):
         for config, message in (

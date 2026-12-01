@@ -1,0 +1,435 @@
+"""Launch and reconcile a supervised Linux process without a terminal backend."""
+
+import json
+import math
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from awo.agents import stdin_command, valid_session_id
+
+
+_TERMINAL = ("succeeded", "failed", "cancelled")
+_COMPLETION_EVENTS = ("result.success", "turn.completed", "check.exit")
+_FAILURE_KINDS = (
+    "auth", "check_failed", "launch_error", "missing_receipt", "permission", "provider_error",
+    "rate_limit", "supervisor_error", "timeout",
+)
+_BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+_MAX_LINE = 1024 * 1024
+_STOP_GRACE = 0.5
+_LAUNCHER = (
+    "import sys; sys.path.insert(0, sys.argv[1]); "
+    "from awo.execution.native import _worker; _worker()"
+)
+
+
+def _read(job: Path, name: str) -> dict:
+    try:
+        value = json.loads((job / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _write(job: Path, name: str, value: dict) -> None:
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=job, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            json.dump(value, output, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+            temporary.replace(job / name)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _launcher_command(job: Path) -> list[str]:
+    return [sys.executable, "-I", "-c", _LAUNCHER, str(Path(__file__).resolve().parents[2]), str(job.resolve())]
+
+
+def _identity(job: Path, pid: int) -> dict:
+    if type(pid) is not int or pid < 2:
+        return {}
+    try:
+        proc = Path(f"/proc/{pid}")
+        if proc.stat().st_uid != os.geteuid():
+            return {}
+        argv = proc.joinpath("cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        if argv != [os.fsencode(argument) for argument in _launcher_command(job)]:
+            return {}
+        fields = proc.joinpath("stat").read_text().rsplit(") ", 1)[1].split()
+        state, group, session, start_time = fields[0], int(fields[2]), int(fields[3]), int(fields[19])
+        boot = _BOOT_ID.read_text().strip()
+    except (OSError, IndexError, ValueError):
+        return {}
+    if state in {"Z", "X", "x"} or group != pid or session != pid or not boot:
+        return {}
+    return {"pid": pid, "boot_id": boot, "start_time": start_time}
+
+
+def _terminal(job: Path) -> dict:
+    result = _read(job, "receipt.json")
+    if result.get("status") not in _TERMINAL:
+        return {}
+    sanitized = {"status": result["status"]}
+    for key, allowed in (("completion_event", _COMPLETION_EVENTS), ("failure_kind", _FAILURE_KINDS)):
+        if result.get(key) in allowed:
+            sanitized[key] = result[key]
+    if type(result.get("exit_code")) is int:
+        sanitized["exit_code"] = result["exit_code"]
+    if valid_session_id(result.get("session_id")):
+        sanitized["session_id"] = result["session_id"]
+    if sanitized["status"] == "succeeded" and (
+        sanitized.get("exit_code") != 0 or "completion_event" not in sanitized
+    ):
+        return {}
+    if sanitized["status"] == "failed" and "failure_kind" not in sanitized:
+        return {}
+    return sanitized
+
+
+def _session(job: Path) -> dict:
+    value = _read(job, "observation.json").get("session_id")
+    return {"session_id": value} if valid_session_id(value) else {}
+
+
+def supported() -> bool:
+    """Check the kernel features required by native execution."""
+    if (
+        sys.platform != "linux"
+        or not hasattr(os, "pidfd_open")
+        or not hasattr(signal, "pidfd_send_signal")
+        or not hasattr(os, "memfd_create")
+        or not _BOOT_ID.is_file()
+    ):
+        return False
+    try:
+        os.close(os.pidfd_open(os.getpid()))
+        os.close(os.memfd_create("awo-capability-check"))
+    except OSError:
+        return False
+    return True
+
+
+def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str) -> None:
+    """Reserve a fresh attempt directory and start its independent supervisor.
+
+    Existing launch claims are never recycled. An ambiguous attempt must be
+    reconciled by the caller before it schedules another directory.
+    """
+    if provider not in {"codex", "claude", "check"} or not argv or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("invalid native execution parameters")
+    if not supported():
+        raise RuntimeError("native execution requires Linux /proc, pidfds, and memfd support")
+    job = job.resolve()
+    request = json.dumps({"cwd": str(cwd.resolve()), "argv": argv, "timeout": timeout, "provider": provider})
+    job.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if (job / "identity.json").exists() or (job / "receipt.json").exists():
+        raise FileExistsError("native attempt already has execution state")
+    with (job / "launch.claim").open("x", encoding="utf-8"):
+        pass
+
+    env = {key: value for key, value in os.environ.items() if not key.startswith("HERDR_")}
+    try:
+        worker = subprocess.Popen(
+            _launcher_command(job),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        )
+    except OSError:
+        _write(job, "receipt.json", {"status": "failed", "failure_kind": "launch_error"})
+        return
+
+    threading.Thread(target=worker.wait, daemon=True).start()
+    try:
+        with worker.stdin:
+            worker.stdin.write(request.encode())
+    except BrokenPipeError:
+        return
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and worker.returncode is None:
+        if (job / "identity.json").exists() or (job / "receipt.json").exists():
+            break
+        time.sleep(0.01)
+
+
+def poll(job: Path) -> dict:
+    """Read a semantic receipt or establish that the original worker is alive."""
+    if result := _terminal(job):
+        return result
+    expected = _read(job, "identity.json")
+    actual = _identity(job, expected.get("pid"))
+    if actual and actual == expected:
+        return {"status": "running", **_session(job)}
+    return _terminal(job) or {"status": "unknown", **_session(job)}
+
+
+def stop(job: Path) -> bool:
+    """Request cancellation only from a verified worker and await its receipt."""
+    if not supported() or _terminal(job):
+        return False
+    expected = _read(job, "identity.json")
+    pid = expected.get("pid")
+    if type(pid) is not int or pid < 2:
+        return False
+    try:
+        descriptor = os.pidfd_open(pid)
+    except (OSError, OverflowError):
+        return False
+    try:
+        if _identity(job, pid) != expected or _terminal(job):
+            return False
+        signal.pidfd_send_signal(descriptor, signal.SIGTERM)
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if result := _terminal(job):
+            return result["status"] == "cancelled"
+        if _identity(job, pid) != expected:
+            return _terminal(job).get("status") == "cancelled"
+        time.sleep(0.025)
+    return False
+
+
+def _failure_kind(message: str) -> str:
+    message = message.lower()
+    if any(term in message for term in (
+        "rate_limit", "rate limit", "too many requests", "insufficient_quota", "usage limit", "status 429",
+    )):
+        return "rate_limit"
+    if any(term in message for term in (
+        "authentication", "unauthorized", "invalid api key", "invalid_api_key", "not logged in",
+        "please run /login", "status 401",
+    )):
+        return "auth"
+    if any(term in message for term in (
+        "permission denied", "permission_denied", "requires approval", "not trusted", "sandbox denied",
+    )):
+        return "permission"
+    return "provider_error"
+
+
+def _error_text(event: dict) -> str:
+    values = [event.get("message"), event.get("result")]
+    for key in ("error", "errors"):
+        error = event.get(key)
+        if isinstance(error, dict):
+            values.extend(error.get(field) for field in ("message", "code", "type"))
+        elif isinstance(error, list):
+            values.extend(error)
+        else:
+            values.append(error)
+    return " ".join(value for value in values if isinstance(value, str))
+
+
+class _Observation:
+    """Reduce provider output to lifecycle events and a fixed set of error categories."""
+
+    def __init__(self, provider: str):
+        self.provider = provider
+        self.session_id = None
+        self.completion = None
+        self.failure = None
+        self.failure_hint = None
+
+    def feed(self, line: bytes, stream: str) -> None:
+        if self.provider == "check":
+            return
+        if stream == "stderr":
+            kind = _failure_kind(line.decode(errors="replace"))
+            if kind != "provider_error":
+                self.failure_hint = kind
+            return
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            return
+        if not isinstance(event, dict):
+            return
+        event_type = event.get("type")
+        if self.provider == "codex":
+            if event_type == "thread.started" and valid_session_id(event.get("thread_id")):
+                self.session_id = event["thread_id"]
+            if event_type == "turn.completed":
+                self.completion = "turn.completed"
+            if event_type == "turn.failed":
+                self.failure = _failure_kind(_error_text(event))
+            if event_type == "error":
+                kind = _failure_kind(_error_text(event))
+                if kind != "provider_error":
+                    self.failure_hint = kind
+        if self.provider == "claude":
+            if (event_type == "result" or (event_type == "system" and event.get("subtype") == "init")):
+                if valid_session_id(event.get("session_id")):
+                    self.session_id = event["session_id"]
+            if event_type == "result":
+                if event.get("subtype") == "success" and event.get("is_error") is False:
+                    self.completion = "result.success"
+                else:
+                    self.failure = _failure_kind(_error_text(event))
+
+    def snapshot(self) -> dict:
+        return {
+            key: value for key, value in (
+                ("session_id", self.session_id),
+                ("completion_event", self.completion),
+                ("failure_kind", self.failure or self.failure_hint),
+            ) if value is not None
+        }
+
+    def result(self, exit_code: int) -> dict:
+        if self.provider == "check":
+            if exit_code == 0:
+                return {"status": "succeeded", "exit_code": exit_code, "completion_event": "check.exit"}
+            return {"status": "failed", "exit_code": exit_code, "failure_kind": "check_failed"}
+        if self.completion and not self.failure and exit_code == 0:
+            return {"status": "succeeded", "exit_code": exit_code, "completion_event": self.completion}
+        failure = self.failure or self.failure_hint
+        if failure in {None, "provider_error"} and self.failure_hint:
+            failure = self.failure_hint
+        if not failure:
+            failure = "provider_error" if exit_code else "missing_receipt"
+        return {"status": "failed", "exit_code": exit_code, "failure_kind": failure}
+
+
+class _Lines:
+    def __init__(self):
+        self.buffer = bytearray()
+        self.discarding = False
+
+    def feed(self, data: bytes):
+        parts = data.split(b"\n")
+        for index, part in enumerate(parts):
+            if len(self.buffer) + len(part) > _MAX_LINE:
+                self.discarding = True
+            if not self.discarding:
+                self.buffer.extend(part)
+            if index < len(parts) - 1:
+                if not self.discarding:
+                    yield bytes(self.buffer)
+                self.buffer.clear()
+                self.discarding = False
+
+    def finish(self):
+        if self.buffer and not self.discarding:
+            yield bytes(self.buffer)
+
+
+def _drain(selector: selectors.BaseSelector, observation: _Observation, delay: float) -> bool:
+    ready = selector.select(delay)
+    for key, _ in ready:
+        stream, lines = key.data
+        data = os.read(key.fd, 65536)
+        if not data:
+            selector.unregister(key.fileobj)
+        for line in lines.feed(data) if data else lines.finish():
+            observation.feed(line, stream)
+    return bool(ready)
+
+
+def _signal_group(pid: int, signum: signal.Signals) -> None:
+    try:
+        os.killpg(pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def _supervise(job: Path, child: subprocess.Popen, timeout: float, observation: _Observation, cancelled) -> dict:
+    deadline = time.monotonic() + timeout
+    reason = None
+    previous = {}
+    with selectors.DefaultSelector() as selector:
+        try:
+            for name in ("stdout", "stderr"):
+                selector.register(getattr(child, name), selectors.EVENT_READ, (name, _Lines()))
+            while True:
+                _drain(selector, observation, 0.05)
+                snapshot = observation.snapshot()
+                if snapshot != previous:
+                    _write(job, "observation.json", snapshot)
+                    previous = snapshot
+                if cancelled():
+                    reason = "cancelled"
+                    break
+                if os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG):
+                    break
+                if time.monotonic() >= deadline:
+                    reason = "timeout"
+                    break
+        finally:
+            # Retain the direct child until after signaling its group. Even if
+            # it exits first, its PID cannot be reused while it is unreaped.
+            try:
+                _signal_group(child.pid, signal.SIGTERM)
+                grace = time.monotonic() + _STOP_GRACE
+                while (selector.get_map() or reason) and time.monotonic() < grace:
+                    _drain(selector, observation, 0.05)
+            finally:
+                _signal_group(child.pid, signal.SIGKILL)
+                exit_code = child.wait()
+            for _ in range(32):
+                if not selector.get_map() or not _drain(selector, observation, 0):
+                    break
+    if reason == "cancelled":
+        return {"status": "cancelled", "exit_code": exit_code}
+    if reason == "timeout":
+        return {"status": "failed", "exit_code": exit_code, "failure_kind": "timeout"}
+    return observation.result(exit_code)
+
+
+def _worker() -> None:
+    job = Path(sys.argv[2])
+    cancelled = False
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        cancelled = True
+
+    signal.signal(signal.SIGTERM, cancel)
+    observation = None
+    try:
+        identity = _identity(job, os.getpid())
+        if not identity:
+            raise RuntimeError("could not establish supervisor identity")
+        _write(job, "identity.json", identity)
+        request = json.load(sys.stdin)
+        observation = _Observation(request["provider"])
+        argv, prompt = stdin_command(request["provider"], request["argv"])
+        # A seekable, memory-backed stdin avoids blocking output collection
+        # while a provider is still consuming a long prompt.
+        with os.fdopen(os.memfd_create("awo-prompt"), "w+b") as input_stream:
+            if prompt is not None:
+                input_stream.write(prompt)
+                input_stream.seek(0)
+            if cancelled:
+                _write(job, "receipt.json", {"status": "cancelled"})
+                return
+            try:
+                child = subprocess.Popen(
+                    argv, cwd=request["cwd"], stdin=input_stream, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, process_group=0,
+                )
+            except (OSError, ValueError):
+                _write(job, "receipt.json", {"status": "failed", "failure_kind": "launch_error"})
+                return
+            with child.stdout, child.stderr:
+                result = _supervise(job, child, request["timeout"], observation, lambda: cancelled)
+    except Exception:
+        result = {"status": "failed", "failure_kind": "supervisor_error"}
+    if observation is not None and observation.session_id:
+        result["session_id"] = observation.session_id
+    _write(job, "receipt.json", result)

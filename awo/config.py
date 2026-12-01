@@ -11,11 +11,15 @@ import tomllib
 
 BACKENDS = ("native", "herdr", "auto")
 PROVIDERS = ("codex", "claude")
+EXECUTABLE_FIELDS = ("agents.codex_bin", "agents.claude_bin", "herdr.binary")
 DEFAULTS = {
     "schema_version": 1,
     "execution": {"backend": "native"},
     "agents": {"default": "codex", "codex_bin": "codex", "claude_bin": "claude"},
-    "capacity": {"max_worktrees": 50, "initial_parallelism": 2, "min_free_disk_gib": 5},
+    "capacity": {
+        "max_worktrees": 50, "initial_parallelism": 2, "min_free_disk_gib": 5,
+        "min_free_memory_mib": 0, "max_checkout_disk_gib": 0,
+    },
     "supervision": {
         "poll_seconds": 1,
         "timeout_seconds": 900,
@@ -93,9 +97,10 @@ def _validated(field, value, directory):
     if field in ("capacity.max_worktrees", "capacity.initial_parallelism"):
         return _integer(value, 1, 50)
     if field == "supervision.max_transient_retries":
-        return _integer(value, 0)
+        return _integer(value, 0, 10)
     return _number(value, allow_zero=field in (
-        "capacity.min_free_disk_gib", "supervision.retry_backoff_seconds",
+        "capacity.min_free_disk_gib", "capacity.min_free_memory_mib",
+        "capacity.max_checkout_disk_gib", "supervision.retry_backoff_seconds",
     ))
 
 
@@ -105,7 +110,7 @@ def _known_key(key, allowed):
         raise ValueError(f"Unknown config key {label}")
 
 
-def _merge(config: dict, values: dict, source: Path):
+def _merge(config: dict, values: dict, source: Path, *, project=False):
     try:
         for section, table in values.items():
             _known_key(section, config)
@@ -118,6 +123,10 @@ def _merge(config: dict, values: dict, source: Path):
             for key, value in table.items():
                 _known_key(key, config[section])
                 field = f"{section}.{key}"
+                if project and field in EXECUTABLE_FIELDS:
+                    if value != DEFAULTS[section][key]:
+                        raise ValueError(f"{field} overrides belong in the user configuration")
+                    continue
                 try:
                     config[section][key] = _validated(field, value, source.parent)
                 except (ValueError, RuntimeError) as error:
@@ -129,8 +138,13 @@ def _merge(config: dict, values: dict, source: Path):
 def load_config(repo: Path, *, backend: str | None = None) -> dict:
     """Return a fresh config, applying user, project and explicit settings in order."""
     config = deepcopy(DEFAULTS)
-    for path in (user_config_path(), repo / "awo.toml"):
-        _merge(config, _read_config(path), path)
+    user = user_config_path()
+    project = repo / "awo.toml"
+    _merge(config, _read_config(user), user)
+    _merge(config, _read_config(project), project, project=True)
+    environment_backend = os.environ.get("AWO_BACKEND")
+    if environment_backend is not None and backend is None:
+        config["execution"]["backend"] = _choice(environment_backend, BACKENDS)
     if backend is not None:
         config["execution"]["backend"] = _choice(backend, BACKENDS)
     capacity = config["capacity"]

@@ -1,6 +1,6 @@
 # CLI and configuration
 
-Use `python3 -m awo` or its installed `awo` entry point. Native execution requires Python 3.11 or newer on Linux with `/proc`, pidfd, and memfd support. Install Git 2.38 or newer for candidate integration and install the provider CLI you plan to use. Authenticate and configure the provider under the same user that launches the runner. [Git merge-tree reference](https://git-scm.com/docs/git-merge-tree/2.38.0)
+Use `python3 -m awo` or its installed `awo` entry point. The runner requires Python 3.11 or newer on Linux with `/proc`, pidfd, and memfd support for native workers and supervised checks. Install Git 2.38 or newer for candidate integration and install the provider CLI you plan to use. Authenticate and configure the provider under the same user that launches the runner. [Git merge-tree reference](https://git-scm.com/docs/git-merge-tree/2.38.0)
 
 ## Inspect and validate
 
@@ -15,7 +15,7 @@ Set `--repo` to the project or an existing checkout of it. The validator checks 
 
 ## Configure execution
 
-The runner layers built-in defaults, `${XDG_CONFIG_HOME:-~/.config}/awo/config.toml`, and the Git project's root `awo.toml`. Command-line `--backend` on `doctor` and `run` overrides the configured backend. Use `awo config show` to see the effective configuration.
+The runner layers built-in defaults, `${XDG_CONFIG_HOME:-~/.config}/awo/config.toml`, and the Git project's root `awo.toml`. The allowed `AWO_BACKEND` environment variable overrides the project setting. An explicit `--backend` on `doctor` or `run` takes precedence. Use `awo config show` to see the effective configuration.
 
 ```toml
 schema_version = 1
@@ -32,6 +32,8 @@ claude_bin = "claude"
 max_worktrees = 50
 initial_parallelism = 2
 min_free_disk_gib = 5
+min_free_memory_mib = 0
+max_checkout_disk_gib = 0
 
 [supervision]
 poll_seconds = 1
@@ -44,8 +46,9 @@ binary = "herdr"
 ```
 
 - `native` is the default and works outside Herdr. Explicit `herdr` requires a compatible, reachable Herdr TUI session. Opt-in `auto` selects Herdr only when its capability check passes and uses native otherwise. The selected backend is fixed for an existing run. [Herdr CLI](herdr-cli.md)
-- Use `default = "claude"` for Claude Code by default, or set each implementation task's `provider` for a mixed run. Bare executable names resolve through `PATH`. Relative paths containing directories resolve from the configuration file that declares them.
+- Use `default = "claude"` for Claude Code by default, or set each implementation task's `provider` for a mixed run. Bare executable names resolve through `PATH`. Configure binary overrides in the user file. Relative paths resolve from that file's directory.
 - `initial_parallelism` limits simultaneous worker launches. The effective worktree budget is the lower of the plan and configuration caps and includes QA and integration. Set capacity within actual disk, host, and service limits. [Worktree capacity](worktree-capacity.md)
+- `min_free_memory_mib` and `max_checkout_disk_gib` enable optional admission thresholds. Zero disables the corresponding threshold. Memory uses Linux `MemAvailable`. The checkout cap counts allocated files under this run's checkout directory. Shared Git objects and provider caches are outside that measurement.
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Polling, timeouts, and retry backoff use seconds.
 
 ## Write a run plan
@@ -64,7 +67,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 A task specifies `id`, `product`, `seat`, `monitor`, `mode`, `status`, `needs`, and `writes`. Use literal repository-relative paths or directories for `writes`, and task IDs for `needs`. Start a new run with queued worktree tasks. Add a `prompt`, focused `checks`, and optional `provider` (`codex` or `claude`) to implementation tasks. The runner checks ownership before collecting worker changes on the assigned branch. Coordination tasks using `pane` mode require a human handoff. [Product Studio operations](studio-operations.md)
 
-A QA assignment uses a QA seat, an empty `writes` list, and explicit `checks`. The runner executes those commands and `final_checks` on the final candidate in the dedicated QA checkout. Reserve time for independent human or agent review when project policy or the task calls for it.
+A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. An assignment without its own commands references the required `final_checks` and becomes verified only when those checks pass. Reserve time for independent human or agent review when project policy or the task calls for it.
 
 ## Inspect and recover a run
 

@@ -1,0 +1,18 @@
+id = "awo"
+name = "Agent Worktree Orchestrator"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Read-only AWO diagnostics and run status for the active Git repository."
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "doctor"
+title = "AWO doctor"
+contexts = ["workspace"]
+command = ["python3", "-I", "awo_plugin.py", "doctor"]
+
+[[actions]]
+id = "status"
+title = "AWO run status"
+contexts = ["workspace"]
+command = ["python3", "-I", "awo_plugin.py", "status"]

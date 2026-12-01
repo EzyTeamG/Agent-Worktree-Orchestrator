@@ -12,6 +12,8 @@ claude_bin = "claude"
 max_worktrees = 4
 initial_parallelism = 2
 min_free_disk_gib = 5
+min_free_memory_mib = 0
+max_checkout_disk_gib = 0
 
 [supervision]
 poll_seconds = 1

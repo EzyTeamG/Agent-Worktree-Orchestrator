@@ -1,0 +1,651 @@
+"""Validate, dispatch, integrate, and verify a run without a runtime dependency on Herdr."""
+
+from graphlib import TopologicalSorter
+from hashlib import sha256
+import importlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from scripts import studio_plan
+
+from . import agents, git
+from .store import RunStore, public_report, timestamp
+
+
+MAX_ID_LENGTH = 64
+ACTIVE = {"starting", "running", "unknown"}
+GIB = 1024**3
+MIB = 1024**2
+
+
+class StopRequested(Exception):
+    """The caller requested that this run stop before another operation."""
+
+
+def name(value):
+    if not studio_plan.identifier(value) or len(value) > MAX_ID_LENGTH or ".." in value:
+        raise ValueError("Expected a run or task ID of at most 64 letters, numbers, dots, underscores or hyphens.")
+    return value
+
+
+def check_commands(commands):
+    if not isinstance(commands, list) or any(
+        not isinstance(argv, list) or not argv or not isinstance(argv[0], str)
+        or not argv[0] or argv[0].startswith("-")
+        or any(not isinstance(part, str) or "\0" in part for part in argv)
+        for argv in commands
+    ):
+        raise ValueError("Check commands must be arrays of argument arrays with a program first.")
+
+
+def validate_plan(repo, plan, config, *, runnable=False):
+    if not isinstance(plan, dict):
+        raise ValueError("A plan must be a JSON object.")
+    root, common = git.layout(repo)
+    roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
+    try:
+        preview = studio_plan.validate(plan, roster)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("A plan or task is missing required fields or uses invalid field types.") from exc
+    run_id = name(plan["run"])
+    preview["base_sha"] = git.commit_id(root, plan.get("base_sha", "HEAD"))
+    preview["backend"] = config["execution"]["backend"]
+    preview["worktree_limit"] = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
+    preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
+    executables = {}
+    for phase in ("baseline_checks", "final_checks"):
+        check_commands(plan.get(phase, []))
+    for task in plan["tasks"]:
+        task_id = name(task["id"])
+        check_commands(task.get("checks", []))
+        provider = task.get("provider", config["agents"]["default"])
+        if provider not in {"codex", "claude"}:
+            raise ValueError(f"{task_id}: select Codex or Claude Code.")
+        if runnable:
+            if task["status"] != "queued":
+                raise ValueError(f"{task_id}: start new runs with queued tasks. Use resume for an existing run.")
+            if task_id in {"qa-checkout", "integration"}:
+                raise ValueError(f"{task_id}: reserved internal ID.")
+            git.valid_branch(root, f"awo/{run_id}/{task_id}")
+            qa = studio_plan.is_qa(task, roster)
+            if qa and task["writes"]:
+                raise ValueError(f"{task_id}: independent QA must leave candidate files unchanged.")
+            if qa and task.get("prompt"):
+                raise ValueError(f"{task_id}: express automated QA as check commands and assign manual review separately.")
+            if not qa and task["mode"] == "worktree" and not isinstance(task.get("prompt"), str):
+                raise ValueError(f"{task_id}: supply an authorized implementation prompt.")
+            if task.get("prompt") is not None and not str(task["prompt"]).strip():
+                raise ValueError(f"{task_id}: prompt is empty.")
+            if task["mode"] == "worktree" and not qa and preview["backend"] == "native":
+                binary = config["agents"][f"{provider}_bin"]
+                found = shutil.which(binary)
+                if not found:
+                    raise ValueError(f"Unavailable coding CLI for {task_id}: {binary}")
+                executable = Path(found).resolve()
+                if executable.is_relative_to(root):
+                    raise ValueError(f"{task_id}: configure the coding CLI outside the target checkout.")
+                executables[provider] = str(executable)
+            if not qa and any(studio_plan.is_qa(other, roster) for other in plan["tasks"] if other["id"] in task["needs"]):
+                raise ValueError(f"{task_id}: use baseline checks for gates before implementation and QA tasks for candidate checks.")
+    if runnable:
+        from .execution import native
+
+        if not native.supported():
+            raise ValueError("Supervised test commands require Linux /proc, pidfd and memfd support.")
+        if git.version(root) < (2, 38):
+            raise ValueError("Candidate integration requires Git 2.38 or newer.")
+        git.valid_branch(root, f"awo/{run_id}/integration")
+        if preview["backend"] not in {"native", "herdr"}:
+            raise ValueError("Select the execution backend before dispatch.")
+        if not plan["tasks"] or not plan.get("final_checks"):
+            raise ValueError("Supply at least one task and the final candidate checks.")
+        preview["executables"] = executables
+    return preview
+
+
+def _backend(state):
+    return importlib.import_module(f"awo.execution.{state['backend']}")
+
+
+def _new_state(root, plan, config, preview):
+    roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
+    branch = f"awo/{plan['run']}/integration"
+    tasks = {
+        item["id"]: {
+            "id": item["id"], "seat": item["seat"], "monitor": item["monitor"],
+            "status": "queued", "qa": studio_plan.is_qa(item, roster),
+            "mode": item["mode"], "provider": item.get("provider", config["agents"]["default"]),
+            "attempts": [],
+        }
+        for item in plan["tasks"]
+    }
+    return {
+        "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
+        "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
+        "candidate_sha": preview["base_sha"], "candidate_branch": branch,
+        "worktree_limit": preview["worktree_limit"], "checkouts": preview["checkout_directory"],
+        "tasks": tasks, "plan": plan, "config": config, "checks": {}, "history": [],
+        "executables": preview["executables"],
+    }
+
+
+def _reservation(state, repo, task_id, path, role):
+    key = f"{state['run']}/{task_id}"
+    existing = git.reservation(repo, "list")["slots"]
+    for entry in existing:
+        if entry["task"] == key:
+            if (entry["path"], entry["role"]) != (str(path.resolve()), role):
+                raise RuntimeError(f"Invalid existing reservation for {key}.")
+            return True
+    try:
+        git.reservation(repo, "reserve", key, "--path", str(path), "--role", role, "--limit", str(state["worktree_limit"]))
+    except RuntimeError as exc:
+        if "capacity reached" in str(exc):
+            return False
+        raise
+    return True
+
+
+def _release(state, repo, task_id):
+    key = f"{state['run']}/{task_id}"
+    if any(slot["task"] == key for slot in git.reservation(repo, "list")["slots"]):
+        git.reservation(repo, "release", key, "--verified-inactive")
+
+
+def _check(store, state, key, checkout, sha, commands):
+    if store.stop_file.exists():
+        raise StopRequested
+    if not commands:
+        return True
+    identity = sha256(json.dumps(commands, ensure_ascii=False).encode()).hexdigest()
+    record = state["checks"].get(key)
+    if record is None:
+        record = {"sha": sha, "commands_sha256": identity, "checkout": str(checkout),
+                  "status": "running", "results": []}
+        state["checks"][key] = record
+        store.record(state, "check-starting", check=key)
+    elif (record["sha"], record["commands_sha256"], record["checkout"]) != (sha, identity, str(checkout)):
+        raise RuntimeError(f"Recorded inputs changed for {key}.")
+    elif record["status"] in {"passed", "failed"}:
+        return record["status"] == "passed"
+
+    from .execution import native
+
+    record["status"] = "running"
+    results = record["results"]
+    timeout = state["config"]["supervision"]["timeout_seconds"]
+    for index, argv in enumerate(commands):
+        if store.stop_file.exists():
+            raise StopRequested
+        current = results[index] if index < len(results) else None
+        if not current or current["status"] == "cancelled":
+            if not _clean_candidate(checkout, sha):
+                record["status"] = "failed"
+                record["reason"] = "The checkout changed before verification."
+                store.record(state, "check-completed", check=key, status=record["status"])
+                return False
+            if current:
+                record.setdefault("previous_results", []).append(current)
+            seq = 1 + sum(item["index"] == index for item in record.get("previous_results", []))
+            group = sha256(key.encode()).hexdigest()
+            job = store.path / "commands" / group / f"{index}-{seq}"
+            current = {"index": index, "status": "running", "job": str(job), "started_at": time.time()}
+            results[index:index + 1] = [current]
+            store.save(state)
+            native.start(job, checkout, argv, timeout, "check")
+        if current["status"] == "running":
+            while True:
+                receipt = native.poll(Path(current["job"]))
+                if store.stop_file.exists():
+                    raise StopRequested
+                if receipt["status"] == "unknown":
+                    raise RuntimeError(f"The prior check is ambiguous. Reconcile {key} before another execution.")
+                if receipt["status"] != "running":
+                    _apply_check_receipt(current, record, receipt)
+                    store.save(state)
+                    break
+                time.sleep(min(state["config"]["supervision"]["poll_seconds"], 0.2))
+        if current["status"] == "cancelled":
+            store.request_stop()
+            raise StopRequested
+        if current["status"] != "passed" or not _clean_candidate(checkout, sha):
+            record["status"] = "failed"
+            record["reason"] = "A verification command failed or changed the checkout."
+            store.record(state, "check-completed", check=key, status=record["status"])
+            return False
+    record["status"] = "passed"
+    store.record(state, "check-completed", check=key, status=record["status"])
+    return True
+
+
+def _clean_candidate(checkout, sha):
+    return git.head(checkout) == sha and not git.status(checkout)
+
+
+def _apply_check_receipt(current, record, receipt):
+    phase = receipt["status"]
+    current.update(
+        status="passed" if phase == "succeeded" else phase,
+        exit_code=receipt.get("exit_code"),
+        duration_seconds=round(time.time() - current["started_at"], 3),
+        receipt=receipt,
+    )
+    if phase == "succeeded" and not _clean_candidate(Path(record["checkout"]), record["sha"]):
+        current["status"] = "failed"
+
+
+def _stop_checks(store, state):
+    from .execution import native
+
+    for key, record in state["checks"].items():
+        if record["status"] != "running":
+            continue
+        for current in record["results"]:
+            if current["status"] != "running":
+                continue
+            job = Path(current["job"])
+            receipt = native.poll(job)
+            if receipt["status"] == "running":
+                native.stop(job)
+                receipt = native.poll(job)
+            if receipt["status"] not in {"running", "unknown"}:
+                _apply_check_receipt(current, record, receipt)
+        if not any(item["status"] == "running" for item in record["results"]):
+            record["status"] = "suspended"
+            store.record(state, "check-suspended", check=key)
+
+
+def _qa_checkout(state, repo, sha):
+    path = Path(state["checkouts"]) / "qa-checkout"
+    if not _reservation(state, repo, "qa-checkout", path, "qa"):
+        return None
+    git.ensure_checkout(repo, path, sha)
+    git.checkout_candidate(path, sha)
+    return path
+
+
+def _capacity_problem(state):
+    capacity = state["config"]["capacity"]
+    path = Path(state["checkouts"])
+    anchor = next(parent for parent in path.parents if parent.exists())
+    free = shutil.disk_usage(anchor).free
+    state["resources"] = {"disk_free_gib": round(free / GIB, 2)}
+    if free < capacity["min_free_disk_gib"] * GIB:
+        return "Free disk is below the configured reserve."
+
+    minimum = capacity.get("min_free_memory_mib", 0)
+    if minimum:
+        try:
+            with Path("/proc/meminfo").open(encoding="utf-8") as info:
+                memory = next(int(line.split()[1]) * 1024 for line in info if line.startswith("MemAvailable:"))
+        except (OSError, ValueError, StopIteration):
+            return "Cannot measure the configured memory reserve on this host."
+        state["resources"]["memory_available_mib"] = round(memory / MIB, 2)
+        if memory < minimum * MIB:
+            return "Available memory is below the configured reserve."
+
+    maximum = capacity.get("max_checkout_disk_gib", 0)
+    if maximum:
+        used = 0
+        for directory, _, files in os.walk(path):
+            for file in files:
+                try:
+                    used += (Path(directory) / file).lstat().st_blocks * 512
+                except FileNotFoundError:
+                    continue
+        state["resources"]["checkout_disk_gib"] = round(used / GIB, 2)
+        if used >= maximum * GIB:
+            return "The run's checkouts reached the configured disk cap."
+    return None
+
+
+def _candidate(store, state, repo):
+    branch = state["candidate_branch"]
+    pending = state.get("pending_integration")
+    actual = git.ref_value(repo, branch)
+    if pending:
+        if actual == pending["before"] and pending["after"] != actual:
+            if any(item.get("branch") == f"refs/heads/{branch}" for item in git.worktrees(repo).values()):
+                raise RuntimeError("The integration branch is checked out elsewhere.")
+            git.update_branch(repo, branch, pending["after"], actual)
+        elif actual != pending["after"]:
+            raise RuntimeError("The integration branch has been changed outside this run.")
+        state["candidate_sha"] = pending["after"]
+        task = state["tasks"][pending["task"]]
+        state.pop("pending_integration")
+        store.write_progress(state, task, "integrated", integrated_sha=pending["after"])
+    elif actual is None and state["candidate_sha"] == state["base_sha"]:
+        git.update_branch(repo, branch, state["candidate_sha"], None)
+    elif actual != state["candidate_sha"]:
+        raise RuntimeError("The integration branch has been changed outside this run.")
+
+
+def _launch(store, state, repo, task, spec, adapter):
+    if store.stop_file.exists():
+        raise StopRequested
+    task_id = task["id"]
+    path = Path(state["checkouts"]) / task_id
+    if not _reservation(state, repo, task_id, path, "implementation"):
+        return False
+    start_sha = task.get("start_sha", state["candidate_sha"])
+    branch = f"awo/{state['run']}/{task_id}"
+    store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha)
+    try:
+        git.ensure_checkout(repo, path, start_sha, branch)
+        if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
+            raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        store.write_progress(state, task, "failed", reason=str(exc))
+        _release(state, repo, task_id)
+        return True
+    if store.stop_file.exists():
+        raise StopRequested
+    job = store.path / "jobs" / task_id / str(len(task["attempts"]) + 1)
+    job.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    prompt = (
+        f"Work only in this assigned checkout on branch {branch}, based on {start_sha}. "
+        f"Your only writable project paths are {json.dumps(spec['writes'])}. "
+        "Read the project's instructions. Leave changes for the integration owner. "
+        "Do not push, deploy, broaden permissions, or switch checkout. Report the result and checks.\n\n"
+        + spec["prompt"]
+    )
+    previous = task["attempts"][-1].get("receipt", {}) if task["attempts"] else {}
+    task["attempts"].append({"job": str(job), "started_at": timestamp()})
+    store.write_progress(state, task, "starting")
+    config = state["config"]
+    provider = task["provider"]
+    timeout = config["supervision"]["timeout_seconds"]
+    try:
+        if state["backend"] == "native":
+            session = previous.get("session_id") if previous.get("status") == "cancelled" else None
+            argv = agents.command(provider, state["executables"][provider], prompt, session)
+            adapter.start(job, path, argv, timeout, provider)
+        else:
+            adapter.start(job, path, provider, prompt, config["herdr"]["binary"], repo, timeout=timeout)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        # A failure may arrive after dispatch. Leave the reservation until poll proves otherwise.
+        store.write_progress(state, task, "unknown", reason=str(exc))
+    else:
+        store.write_progress(state, task, "running")
+    return True
+
+
+def _integrate(store, state, repo, task, spec):
+    path = Path(task["worktree"])
+    proposed = git.stage_result(path, task["start_sha"], task["branch"], spec["writes"], task["id"])
+    if not _check(store, state, f"task/{task['id']}/{proposed}", path, proposed, spec.get("checks", [])):
+        raise RuntimeError("The task checks failed or have incomplete evidence.")
+    current = state["candidate_sha"]
+    after = git.candidate_commit(repo, current, proposed, task["id"])
+    task["result_sha"] = proposed
+    state["pending_integration"] = {"task": task["id"], "before": current, "after": after}
+    store.record(state, "integration-prepared", task=task["id"], sha=after)
+    if store.stop_file.exists():
+        raise StopRequested
+    _candidate(store, state, repo)
+
+
+def _observe(store, state, repo, task, spec, adapter, stopping):
+    attempt = task["attempts"][-1]
+    job = Path(attempt["job"])
+    options = {"binary": state["config"]["herdr"]["binary"]} if state["backend"] == "herdr" else {}
+    receipt = adapter.poll(job, **options)
+    phase = receipt["status"]
+    if phase == "running" and stopping:
+        adapter.stop(job)
+        receipt = adapter.poll(job, **options)
+        phase = receipt["status"]
+    if phase in {"running", "unknown"}:
+        if task["status"] != phase:
+            detail = {"reason": receipt["reason"]} if "reason" in receipt else {}
+            store.write_progress(state, task, phase, **detail)
+        return
+    attempt["receipt"] = receipt
+    store.write_progress(state, task, "settling")
+    if phase == "succeeded":
+        if stopping:
+            # Preserve complete worker output for integration on explicit resume.
+            return
+        try:
+            _integrate(store, state, repo, task, spec)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if state.get("pending_integration"):
+                raise
+            if any(key.startswith(f"task/{task['id']}/") and item["status"] == "running" for key, item in state["checks"].items()):
+                store.write_progress(state, task, "unknown", reason=str(exc))
+                return
+            store.write_progress(state, task, "failed", reason=str(exc))
+    elif phase == "cancelled":
+        store.write_progress(state, task, "cancelled")
+    else:
+        max_retries = state["config"]["supervision"]["max_transient_retries"]
+        path = Path(task["worktree"])
+        retry = (
+            not stopping and state["backend"] == "native" and receipt.get("failure_kind") == "rate_limit"
+            and len(task["attempts"]) <= max_retries and not git.status(path)
+            and git.head(path) == task["start_sha"]
+        )
+        if retry:
+            delay = state["config"]["supervision"]["retry_backoff_seconds"] * 2 ** (len(task["attempts"]) - 1)
+            store.write_progress(state, task, "retry_wait", retry_after=time.time() + delay)
+        else:
+            store.write_progress(state, task, "failed", reason=receipt.get("failure_kind", phase))
+    _release(state, repo, task["id"])
+
+
+def _final_checks(store, state, repo):
+    sha = state["candidate_sha"]
+    checkout = _qa_checkout(state, repo, sha)
+    if checkout is None:
+        return "blocked"
+    try:
+        specs = {item["id"]: item for item in state["plan"]["tasks"]}
+        inherited_checks = []
+        for task_id in TopologicalSorter({key: value["needs"] for key, value in specs.items()}).static_order():
+            task = state["tasks"][task_id]
+            if not task["qa"]:
+                continue
+            checks = specs[task_id].get("checks", [])
+            if not checks:
+                inherited_checks.append(task)
+                continue
+            if not _check(store, state, f"qa/{task_id}/{sha}", checkout, sha, checks):
+                store.write_progress(state, task, "failed")
+                return "failed"
+            store.write_progress(state, task, "verified", verified_sha=sha)
+        final_key = f"final/{sha}"
+        passed = _check(store, state, final_key, checkout, sha, state["plan"]["final_checks"])
+        for task in inherited_checks:
+            evidence = {"verified_sha": sha} if passed else {}
+            store.write_progress(state, task, "verified" if passed else "failed", check=final_key, **evidence)
+        if store.stop_file.exists():
+            raise StopRequested
+        return "accepted" if passed else "failed"
+    finally:
+        if not any(key.startswith(("qa/", "final/")) and item["status"] == "running" for key, item in state["checks"].items()):
+            _release(state, repo, "qa-checkout")
+
+
+def _drive(store, state, repo):
+    config = state["config"]
+    plan = state["plan"]
+    tasks = state["tasks"]
+    specs = {item["id"]: item for item in plan["tasks"]}
+    adapter = _backend(state)
+    creating = not state.get("baseline_complete") and not any(task["attempts"] for task in tasks.values())
+    if creating and not store.stop_file.exists() and (problem := _capacity_problem(state)):
+        state["reason"] = problem
+        return "blocked"
+    state.pop("reason", None)
+    if not store.stop_file.exists():
+        _candidate(store, state, repo)
+    early_qa = plan["parallel_implementation"] and state["worktree_limit"] > 1
+    if early_qa and state.get("baseline_complete") and not store.stop_file.exists():
+        path = Path(state["checkouts"]) / "qa-checkout"
+        if not _reservation(state, repo, "qa-checkout", path, "qa"):
+            return "blocked"
+    if not store.stop_file.exists() and (early_qa or plan.get("baseline_checks")) and not state.get("baseline_complete"):
+        checkout = _qa_checkout(state, repo, state["base_sha"])
+        if checkout is None:
+            return "blocked"
+        baseline = _check(store, state, "baseline", checkout, state["base_sha"], plan.get("baseline_checks", []))
+        if not early_qa or not baseline:
+            _release(state, repo, "qa-checkout")
+        if not baseline:
+            return "failed"
+        state["baseline_complete"] = True
+        store.record(state, "baseline-completed")
+
+    while True:
+        stopping = store.stop_file.exists()
+        for task in tasks.values():
+            # Recover a terminal receipt after a stopped supervisor without dispatching it again.
+            if task["status"] in ACTIVE | {"settling"}:
+                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping)
+            elif stopping and task["status"] == "reserved":
+                store.write_progress(state, task, "cancelled")
+                _release(state, repo, task["id"])
+            elif task["status"] in {"integrated", "retry_wait", "failed", "cancelled"} and task.get("worktree"):
+                _release(state, repo, task["id"])
+        running = [task for task in tasks.values() if task["status"] in {"starting", "running"}]
+        if stopping:
+            _stop_checks(store, state)
+            if any(task["status"] == "unknown" for task in tasks.values()) or running or any(
+                item["status"] == "running" for item in state["checks"].values()
+            ):
+                return "blocked"
+            _release(state, repo, "qa-checkout")
+            return "stopped"
+
+        parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
+        available = parallelism - sum(task["status"] in ACTIVE for task in tasks.values())
+        launched = False
+        for task in tasks.values():
+            if task["status"] not in {"queued", "reserved", "retry_wait", "blocked"} or task["qa"]:
+                continue
+            spec = specs[task["id"]]
+            upstream = [tasks[ref]["status"] for ref in spec["needs"]]
+            if any(phase in {"failed", "blocked", "cancelled", "unknown"} for phase in upstream):
+                if task["status"] != "blocked":
+                    store.write_progress(state, task, "blocked", reason="An upstream task needs attention.")
+                continue
+            if not all(phase in {"integrated", "verified"} for phase in upstream):
+                continue
+            if task["mode"] == "pane":
+                if task["status"] != "blocked":
+                    store.write_progress(state, task, "blocked", reason="Coordination needs a human handoff.")
+                continue
+            if available <= 0 or (task["status"] == "retry_wait" and task["retry_after"] > time.time()):
+                continue
+            if problem := _capacity_problem(state):
+                state["reason"] = problem
+                continue
+            if any(other["status"] in ACTIVE and (
+                other["seat"] == task["seat"] or studio_plan.overlaps(
+                    list(map(studio_plan.relative_path, spec["writes"])),
+                    list(map(studio_plan.relative_path, specs[other["id"]]["writes"])),
+                )
+            ) for other in tasks.values()):
+                continue
+            if _launch(store, state, repo, task, spec, adapter):
+                available -= 1
+                launched = True
+
+        pending = [task for task in tasks.values() if not task["qa"]]
+        if all(task["status"] == "integrated" for task in pending):
+            return _final_checks(store, state, repo)
+        if not launched and not running and not any(task["status"] == "retry_wait" and task["retry_after"] > time.time() for task in pending):
+            if any(task["status"] == "unknown" for task in pending):
+                return "blocked"
+            _release(state, repo, "qa-checkout")
+            return "failed" if any(task["status"] == "failed" for task in pending) else "blocked"
+        time.sleep(config["supervision"]["poll_seconds"])
+
+
+def _supervise(store, state, root):
+    state["status"] = "running"
+    store.record(state, "supervising")
+    try:
+        try:
+            state["status"] = _drive(store, state, root)
+        except StopRequested:
+            state["status"] = _drive(store, state, root)
+    except KeyboardInterrupt:
+        store.request_stop()
+        state["status"] = "blocked"
+        state["reason"] = "Supervisor interrupted. The next stop or resume reconciles recorded workers."
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        state["status"] = "blocked"
+        state["reason"] = str(exc)
+    store.record(state, "run", status=state["status"])
+    return public_report(state)
+
+
+def run(repo, plan, config):
+    preview = validate_plan(repo, plan, config, runnable=True)
+    root, common = git.layout(repo)
+    store = RunStore(common, plan["run"])
+    with store.supervisor(create=True):
+        if store.state_file.exists():
+            raise ValueError(f"Run {plan['run']} already exists. Use resume.")
+        checkout = Path(preview["checkout_directory"])
+        branches = [f"awo/{plan['run']}/{item['id']}" for item in plan["tasks"] if item["mode"] == "worktree"]
+        branches.append(f"awo/{plan['run']}/integration")
+        if checkout.exists() or checkout.is_symlink() or any(git.ref_value(root, branch) for branch in branches):
+            raise ValueError("A planned checkout or branch already exists. Choose a fresh run ID.")
+        state = _new_state(root, plan, config, preview)
+        store.save(state)
+        return _supervise(store, state, root)
+
+
+def status(repo, run_id=None):
+    _, common = git.layout(repo)
+    if run_id is not None:
+        return public_report(RunStore(common, name(run_id)).load())
+    base = common / "agent-worktree-orchestrator" / "runs"
+    runs = []
+    if base.is_dir():
+        for path in sorted(base.iterdir()):
+            if not (path / "state.json").is_file():
+                continue
+            state = RunStore(common, name(path.name)).load()
+            runs.append({key: state[key] for key in ("run", "backend", "status", "candidate_sha", "updated_at")})
+    return {"runs": runs}
+
+
+def resume(repo, run_id):
+    root, common = git.layout(repo)
+    store = RunStore(common, name(run_id))
+    with store.supervisor():
+        state = store.load()
+        if state["status"] == "accepted":
+            return public_report(state)
+        if state["status"] == "stopped":
+            for task in state["tasks"].values():
+                if task["status"] == "cancelled":
+                    store.write_progress(state, task, "queued")
+            store.stop_file.unlink(missing_ok=True)
+        if state["status"] in {"failed"}:
+            return public_report(state)
+        return _supervise(store, state, root)
+
+
+def stop(repo, run_id):
+    root, common = git.layout(repo)
+    store = RunStore(common, name(run_id))
+    state = store.load()
+    if state["status"] in {"accepted", "failed", "stopped"}:
+        return public_report(state)
+    store.request_stop()
+    try:
+        with store.supervisor():
+            state = store.load()
+            if state["status"] in {"accepted", "failed", "stopped"}:
+                return public_report(state)
+            return _supervise(store, state, root)
+    except RuntimeError:
+        return {**public_report(state), "status": "stopping"}

@@ -99,6 +99,8 @@ def _selected_backend(config: dict) -> tuple[str, dict | None]:
 
 
 def _doctor(repo: Path, config: dict) -> dict:
+    from . import git
+
     backend, herdr = _selected_backend(config)
     try:
         head = git_output(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
@@ -108,8 +110,10 @@ def _doctor(repo: Path, config: dict) -> dict:
     required_free = config["capacity"]["min_free_disk_gib"]
     provider = config["agents"]["default"]
     disk_ok = free >= required_free
+    git_version = git.version(repo)
+    git_ok = bool(head and git_version >= (2, 38))
     checks = {
-        "git": {"available": True, "head": head, "ok": bool(head)},
+        "git": {"available": True, "version": ".".join(map(str, git_version)), "head": head, "ok": git_ok},
         "disk": {"free_gib": round(free, 2), "required_gib": required_free, "ok": disk_ok},
     }
     if backend == "native":
@@ -131,7 +135,7 @@ def _doctor(repo: Path, config: dict) -> dict:
     if herdr is not None:
         checks["herdr"] = herdr
     return {
-        "ok": bool(head and disk_ok and backend_ok),
+        "ok": bool(git_ok and disk_ok and backend_ok),
         "repo": str(repo),
         "requested_backend": config["execution"]["backend"],
         "backend": backend,
