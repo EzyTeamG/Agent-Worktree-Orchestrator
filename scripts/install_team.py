@@ -7,7 +7,28 @@ import sys
 from tempfile import TemporaryDirectory, mkdtemp
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-NAME = "herdr-worktree-orchestrator"
+NAME = "agent-worktree-orchestrator"
+LEGACY_NAME = "herdr-worktree-orchestrator"
+
+
+def stage_copy(source, staged):
+    if source.is_dir():
+        ignore_generated = shutil.ignore_patterns(".git", "__pycache__", "*.pyc")
+
+        def ignore_local_files(directory, names):
+            folder = Path(directory)
+            ignored = ignore_generated(directory, names)
+            ignored.update(name for name in names if (folder / name).is_symlink())
+            if folder == source:
+                ignored.update({"docs", ".agents", ".claude", ".codex"}.intersection(names))
+            if folder == staged.parent.parent:
+                ignored.add(staged.parent.name)
+            return ignored
+
+        shutil.copytree(source, staged, symlinks=True, ignore=ignore_local_files)
+    else:
+        staged.mkdir()
+        shutil.copyfile(source, staged / "SKILL.md")
 
 
 def install(source, target, backup_root, replace):
@@ -19,21 +40,7 @@ def install(source, target, backup_root, replace):
     target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".studio-install-", dir=target.parent) as staging:
         staged = Path(staging) / target.name
-        if source.is_dir():
-            ignore_generated = shutil.ignore_patterns(".git", "__pycache__", "*.pyc")
-
-            def ignore_local_files(directory, names):
-                folder = Path(directory)
-                ignored = ignore_generated(directory, names)
-                ignored.update(name for name in names if (folder / name).is_symlink())
-                if folder == source:
-                    ignored.update({"docs", ".agents", ".claude", ".codex"}.intersection(names))
-                return ignored
-
-            shutil.copytree(source, staged, symlinks=True, ignore=ignore_local_files)
-        else:
-            staged.mkdir()
-            shutil.copyfile(source, staged / "SKILL.md")
+        stage_copy(source, staged)
         previous = None
         retired = None
         if target.exists() or target.is_symlink():
@@ -83,6 +90,16 @@ def main():
     copies = [(source, home / root / name) for root in (".agents/skills", ".claude/skills")
               for name, source in sources]
     try:
+        legacy = [
+            target.with_name(LEGACY_NAME) for _, target in copies if target.name == NAME
+        ]
+        installed_legacy = [str(path) for path in legacy if path.exists() or path.is_symlink()]
+        if installed_legacy:
+            raise FileExistsError(
+                "Legacy skills found. Preview migration with scripts/migrate_skill.py "
+                "--repo PROJECT --scope global --dry-run (pass the same --home if used):\n"
+                + "\n".join(installed_legacy)
+            )
         conflicts = [str(target) for source, target in copies
                      if (target.exists() or target.is_symlink()) and target.resolve() != source.resolve()]
         if conflicts and not args.replace and not args.dry_run:

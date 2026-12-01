@@ -9,7 +9,8 @@ import unittest
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-SKILL_NAME = "herdr-worktree-orchestrator"
+SKILL_NAME = "agent-worktree-orchestrator"
+LEGACY_NAME = "herdr-worktree-orchestrator"
 
 
 class InstallerTests(unittest.TestCase):
@@ -21,7 +22,7 @@ class InstallerTests(unittest.TestCase):
         shutil.copytree(REPOSITORY / "scripts", self.source / "scripts")
 
         self.packaged_files = {
-            "SKILL.md": "# Orchestrator\n",
+            "SKILL.md": f"---\nname: {SKILL_NAME}\n---\n# Orchestrator\n",
             ".github/public.md": "# Public repository information\n",
             "references/guide.md": "# Reference\n",
             "references/example/docs/guide.md": "# Nested reference\n",
@@ -37,9 +38,9 @@ class InstallerTests(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
 
-    def run_installer(self, script, option, destination):
+    def run_installer(self, script, option, destination, *arguments):
         return subprocess.run(
-            [sys.executable, "-B", str(self.source / "scripts" / script), option, str(destination)],
+            [sys.executable, "-B", str(self.source / "scripts" / script), option, str(destination), *arguments],
             cwd=self.source,
             capture_output=True,
             text=True,
@@ -182,7 +183,7 @@ class InstallerTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.snapshot(installed), expected)
-        self.assertEqual(list(installed.parent.glob(f"{SKILL_NAME}.backup-*")), [])
+        self.assertEqual(list((installed.parent.parent / ".skill-backups").glob(f"{SKILL_NAME}.backup-*")), [])
         self.assertEqual(list(installed.parent.glob(".herdr-install-*")), [])
 
     def test_project_reinstall_preserves_instructions_and_backups(self):
@@ -195,7 +196,7 @@ class InstallerTests(unittest.TestCase):
         }
         for name, content in original_instructions.items():
             self.assertTrue(linked_instructions[name].startswith(content))
-        self.assertEqual(linked_instructions["AGENTS.md"].count("<!-- herdr-worktree-orchestrator:start -->"), 1)
+        self.assertEqual(linked_instructions["AGENTS.md"].count("<!-- agent-worktree-orchestrator:start -->"), 1)
         self.assertEqual(linked_instructions["CLAUDE.md"].count("@AGENTS.md"), 1)
         previous = {path: self.snapshot(path) for path in installed}
 
@@ -205,7 +206,7 @@ class InstallerTests(unittest.TestCase):
 
         for path in installed:
             self.assertEqual((path / "SKILL.md").read_text(encoding="utf-8"), "# Updated orchestrator\n")
-            backups = list(path.parent.glob(f"{SKILL_NAME}.backup-*"))
+            backups = list((path.parent.parent / ".skill-backups").glob(f"{SKILL_NAME}.backup-*"))
             self.assertEqual(len(backups), 1)
             self.assertEqual(self.snapshot(backups[0]), previous[path])
         for name, content in linked_instructions.items():
@@ -274,7 +275,7 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
                     self.assertIn(f"simulated {fault} failure", failed.stderr)
                 active = self.snapshot(installed)
-                backups = list(installed.parent.glob(f"{SKILL_NAME}.backup-*"))
+                backups = list((installed.parent.parent / ".skill-backups").glob(f"{SKILL_NAME}.backup-*"))
                 if fault == "interrupt after promotion" and active != previous:
                     self.assertEqual(active, previous | {new_reference: sha256(new_content.encode()).hexdigest()})
                     self.assertEqual(len(backups), 1)
@@ -284,3 +285,143 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(backups, [])
                 self.assertEqual(list(installed.parent.glob(".herdr-install-*")), [])
                 self.assertEqual((project / "AGENTS.md").read_bytes(), previous_instructions)
+
+    def test_project_migration_previews_then_preserves_existing_project_instructions(self):
+        project, original = self.project_with_existing_instructions()
+        relative_old = Path(".agents/skills") / LEGACY_NAME
+        old = project / relative_old
+        old.mkdir(parents=True)
+        (old / "SKILL.md").write_text("# Legacy orchestrator\n")
+        (old / "local.md").write_text("Local skill customization\n")
+        old_backup = old.with_name(f"{LEGACY_NAME}.backup-20261201T130000Z")
+        shutil.copytree(old, old_backup)
+        (old_backup / "historical.md").write_text("Earlier backup\n")
+        claude_old = project / ".claude" / "skills" / LEGACY_NAME
+        claude_old.parent.mkdir(parents=True)
+        claude_old.symlink_to(f"../../{relative_old}", target_is_directory=True)
+        old_managed = f"""<!-- {LEGACY_NAME}:start -->
+## Herdr worktree orchestration
+
+Load `{LEGACY_NAME}` from `.agents/skills/{LEGACY_NAME}/`.
+Keep this local line inside the block.
+<!-- {LEGACY_NAME}:end -->
+"""
+        freeform = f"Free-form mention of `{LEGACY_NAME}`.\n"
+        old_instructions = (original["AGENTS.md"] + old_managed + freeform).replace("\n", "\r\n").encode()
+        (project / "AGENTS.md").write_bytes(old_instructions)
+        (project / "CLAUDE.md").write_text(original["CLAUDE.md"] + "@AGENTS.md\n")
+        claude_before = (project / "CLAUDE.md").read_bytes()
+        self.write_source_file("docs/maintainer.md", "Local only\n")
+        before = self.snapshot(project)
+
+        blocked = self.project_install(project, "--force")
+        self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+        self.assertIn("migrate_skill.py", blocked.stderr)
+        preview = self.run_installer("migrate_skill.py", "--repo", project, "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertIn(f"Retire: {old}", preview.stdout)
+        self.assertIn(f"Update managed block: {project / 'AGENTS.md'}", preview.stdout)
+        self.assertEqual(self.snapshot(project), before)
+        self.assertTrue(claude_old.is_symlink())
+
+        migrated = self.run_installer("migrate_skill.py", "--repo", project)
+        self.assertEqual(migrated.returncode, 0, migrated.stdout + migrated.stderr)
+        for path in (old, old_backup, claude_old):
+            self.assertFalse(path.exists())
+            self.assertFalse(path.is_symlink())
+        for path in (old, claude_old):
+            installed = path.with_name(SKILL_NAME)
+            self.assertIn(f"name: {SKILL_NAME}", (installed / "SKILL.md").read_text())
+            self.assertFalse((installed / "docs").exists())
+        updated = (project / "AGENTS.md").read_bytes()
+        self.assertIn(f"<!-- {SKILL_NAME}:start -->".encode(), updated)
+        self.assertIn(f"`{SKILL_NAME}` from `.agents/skills/{SKILL_NAME}/`".encode(), updated)
+        self.assertIn(b"Keep this local line inside the block.\r\n", updated)
+        self.assertTrue(updated.endswith(freeform.replace("\n", "\r\n").encode()))
+        self.assertEqual((project / "CLAUDE.md").read_bytes(), claude_before)
+        backup_base = project / ".git" / LEGACY_NAME / "backups"
+        backup, = backup_base.glob("rename-*")
+        originals = backup / "originals"
+        self.assertEqual((originals / relative_old / "local.md").read_text(), "Local skill customization\n")
+        self.assertTrue((originals / claude_old.relative_to(project)).is_symlink())
+        self.assertTrue((originals / old_backup.relative_to(project) / "historical.md").is_file())
+        self.assertEqual((originals / "AGENTS.md").read_bytes(), old_instructions)
+        self.assertTrue((backup / "migration-manifest.json").is_file())
+
+        repeated = self.run_installer("migrate_skill.py", "--repo", project)
+        self.assertEqual(repeated.returncode, 0, repeated.stdout + repeated.stderr)
+        self.assertIn("No legacy installation", repeated.stdout)
+        self.assertEqual(list(backup_base.glob("rename-*")), [backup])
+
+    def test_user_wide_migration_keeps_standalone_skills_and_existing_canonical_copy(self):
+        project, instructions = self.project_with_existing_instructions()
+        home = self.root / "home"
+        old = home / ".agents" / "skills" / LEGACY_NAME
+        old.mkdir(parents=True)
+        (old / "SKILL.md").write_text("# Legacy skill\n")
+        canonical = old.with_name(SKILL_NAME)
+        canonical.mkdir()
+        (canonical / "SKILL.md").write_text(self.packaged_files["SKILL.md"])
+        marker = canonical / "existing.md"
+        marker.write_text("Keep this canonical copy\n")
+        departments_before = {}
+        for agent in (".agents", ".claude"):
+            for role in range(7):
+                department = home / agent / "skills" / f"studio-role-{role}" / "SKILL.md"
+                department.parent.mkdir(parents=True)
+                department.write_text(f"R{role}\n")
+                departments_before[department] = department.read_bytes()
+
+        blocked = self.run_installer("install_team.py", "--home", home, "--replace")
+        self.assertEqual(blocked.returncode, 1, blocked.stdout + blocked.stderr)
+        self.assertIn("--scope global --dry-run", blocked.stderr)
+        migrated = self.run_installer("migrate_skill.py", "--repo", project, "--scope", "global", "--home", str(home))
+        self.assertEqual(migrated.returncode, 0, migrated.stdout + migrated.stderr)
+        self.assertFalse(old.exists())
+        self.assertEqual(marker.read_text(), "Keep this canonical copy\n")
+        self.assertFalse((home / ".claude" / "skills" / SKILL_NAME).exists())
+        self.assertEqual({path: path.read_bytes() for path in departments_before}, departments_before)
+        self.assertEqual({name: (project / name).read_text() for name in instructions}, instructions)
+
+    def test_migration_failure_rolls_back_all_changed_paths(self):
+        project, _ = self.project_with_existing_instructions()
+        for agent in (".agents", ".claude"):
+            old = project / agent / "skills" / LEGACY_NAME
+            old.mkdir(parents=True)
+            (old / "SKILL.md").write_text(f"# Legacy {agent}\n")
+        agent_rules = project / "AGENTS.md"
+        claude_rules = project / "CLAUDE.md"
+        for instructions in (agent_rules, claude_rules):
+            instructions.write_text(f"<!-- {LEGACY_NAME}:start -->\n`{LEGACY_NAME}`\n<!-- {LEGACY_NAME}:end -->\n")
+        original = {path: path.read_bytes() for path in (agent_rules, claude_rules)}
+        fault = dedent("""
+            import runpy
+            import sys
+            from pathlib import Path
+            path = sys.argv.pop(1)
+            sys.path.insert(0, str(Path(path).parent))
+            sys.argv[0] = path
+            replace = Path.replace
+
+            def fail_after_first_write(source, destination):
+                if destination.name == "CLAUDE.md":
+                    raise OSError("injected instruction write failure")
+                return replace(source, destination)
+
+            Path.replace = fail_after_first_write
+            runpy.run_path(path, run_name="__main__")
+        """)
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", fault, str(self.source / "scripts/migrate_skill.py"), "--repo", str(project)],
+            cwd=self.source, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Migration rolled back.", result.stderr)
+        self.assertIn("injected instruction write failure", result.stderr)
+        for agent in (".agents", ".claude"):
+            parent = project / agent / "skills"
+            self.assertEqual((parent / LEGACY_NAME / "SKILL.md").read_text(), f"# Legacy {agent}\n")
+            self.assertFalse((parent / SKILL_NAME).exists())
+        self.assertEqual({path: path.read_bytes() for path in original}, original)
+        backup_base = project / ".git" / LEGACY_NAME / "backups"
+        self.assertEqual(len(list(backup_base.glob("rename-*"))), 1)

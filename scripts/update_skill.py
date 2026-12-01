@@ -16,7 +16,10 @@ from urllib.request import Request, urlopen
 
 
 DEFAULT_REPOSITORY = "EzyTeamG/herdr-worktree-orchestrator"
-SKILL_NAME = "herdr-worktree-orchestrator"
+SKILL_NAME = "agent-worktree-orchestrator"
+LEGACY_SKILL_NAME = "herdr-worktree-orchestrator"
+LEGACY_RELEASE_TAGS = {"0.0.2", "0.0.3", "0.0.4", "0.0.5"}
+# Keep the existing release marker and Git metadata paths across the rename.
 RELEASE_MARKER = ".herdr-release"
 UPDATE_LOG_PATH = "herdr-worktree-orchestrator/update-check.json"
 BACKUP_ROOT_PATH = "herdr-worktree-orchestrator/backups"
@@ -39,7 +42,7 @@ def read_url(url):
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "herdr-worktree-orchestrator-updater",
+            "User-Agent": "agent-worktree-orchestrator-updater",
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
@@ -208,13 +211,44 @@ def save_update_log(path, repository, release, checked_at):
         print(f"WARNING: could not save the 24-hour update check log: {exc}", file=sys.stderr)
 
 
-def selected_installs(root, agents, scope):
+def selected_installs(root, agents, scope, skill_name=SKILL_NAME):
     names = ("codex", "claude") if agents == "both" else (agents,)
     target_root = Path.home() if scope == "global" else root
     return [
-        (name, target_root.joinpath(*AGENT_DIRS[name], SKILL_NAME))
+        (name, target_root.joinpath(*AGENT_DIRS[name], skill_name))
         for name in names
     ]
+
+
+def release_skill_name(repository, tag):
+    if repository.casefold() == DEFAULT_REPOSITORY.casefold() and tag in LEGACY_RELEASE_TAGS:
+        return LEGACY_SKILL_NAME
+    return SKILL_NAME
+
+
+def release_targets(root, agents, scope, repository, tag):
+    renamed = selected_installs(root, agents, scope)
+    legacy = selected_installs(root, agents, scope, LEGACY_SKILL_NAME)
+    renamed_present = {path for _, path in renamed if path.is_symlink() or path.exists()}
+    legacy_present = {path for _, path in legacy if path.is_symlink() or path.exists()}
+    if release_skill_name(repository, tag) == LEGACY_SKILL_NAME:
+        if renamed_present or not legacy_present:
+            return renamed, (
+                f"Release {tag} publishes only the legacy skill selector `{LEGACY_SKILL_NAME}`. "
+                f"Wait for a stable release that includes `{SKILL_NAME}` for release-based updates."
+            )
+        return legacy, None
+    if legacy_present:
+        targets = [
+            (name, path if path in renamed_present else old_path)
+            for (name, path), (_, old_path) in zip(renamed, legacy)
+        ]
+        return targets, (
+            f"Legacy skill copies detected. From a trusted checkout of the renamed skill, preview "
+            f"with `python3 scripts/migrate_skill.py --repo PROJECT --scope {scope} "
+            f"--agents {agents} --dry-run` before updating."
+        )
+    return renamed, None
 
 
 def installed_release(path, repository):
@@ -397,7 +431,7 @@ def skills_cli_base():
 
 def skills_add_command(repository, tag, agents, scope, cli_base=None):
     command = list(cli_base if cli_base is not None else skills_cli_base())
-    command.extend(["add", f"{repository}@{tag}", "--skill", SKILL_NAME])
+    command.extend(["add", f"{repository}@{tag}", "--skill", release_skill_name(repository, tag)])
     selected = ("codex", "claude-code") if agents == "both" else (("codex",) if agents == "codex" else ("claude-code",))
     for agent in selected:
         command.extend(["--agent", agent])
@@ -409,9 +443,9 @@ def skills_add_command(repository, tag, agents, scope, cli_base=None):
 
 def apply_approved_release(root, agents, scope, repository, approved_tag, log_path):
     release = latest_stable_release(repository)
+    installs, blocked = release_targets(root, agents, scope, repository, release["tag"])
     if release["tag"] != approved_tag:
         save_update_log(log_path, repository, release, datetime.now(timezone.utc))
-        installs = selected_installs(root, agents, scope)
         current = current_version(installs, repository)
         print_release_details(current, release, repository)
         print(
@@ -419,9 +453,10 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
             "no files were changed. Review this release and approve it separately."
         )
         return 2
+    if blocked:
+        raise UpdateError(blocked)
 
     command = skills_add_command(repository, approved_tag, agents, scope)
-    installs = selected_installs(root, agents, scope)
     backup_root, states, lock_state = backup_installs(
         root, installs, repository, approved_tag, scope
     )
@@ -439,7 +474,7 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
                 raise UpdateError(f"Skills CLI did not install the expected skill for {name}: {path}")
             (path / RELEASE_MARKER).write_text(f"{repository}@{approved_tag}\n", encoding="utf-8")
         save_update_log(log_path, repository, release, datetime.now(timezone.utc))
-    except (OSError, subprocess.SubprocessError, UpdateError) as exc:
+    except (OSError, subprocess.SubprocessError, UpdateError, KeyboardInterrupt) as exc:
         try:
             restore_backup(root, backup_root, installs, states, scope, lock_state)
         except OSError as restore_exc:
@@ -447,6 +482,9 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
                 f"Update failed ({exc}); restore also failed ({restore_exc}). "
                 f"The previous skill backup is retained at {backup_root}."
             ) from restore_exc
+        if isinstance(exc, KeyboardInterrupt):
+            print(f"The previous installation was restored from {backup_root}.", file=sys.stderr)
+            raise
         raise UpdateError(
             f"Update failed ({exc}); the previous installation was restored. "
             f"Its backup is retained at {backup_root}."
@@ -480,9 +518,6 @@ def main(argv=None):
     try:
         root = project_root(args.repo.expanduser().resolve())
         log_path = update_log_path(root)
-        installs = selected_installs(root, args.agents, args.scope)
-        current = current_version(installs, args.github_repository)
-
         if args.approved_version:
             return apply_approved_release(
                 root,
@@ -496,6 +531,12 @@ def main(argv=None):
         release, from_cache = cached_or_latest(
             args.github_repository, log_path, args.force_check
         )
+        installs, blocked = release_targets(root, args.agents, args.scope, args.github_repository, release["tag"])
+        current = current_version(installs, args.github_repository)
+        if blocked:
+            print_release_details(current, release, args.github_repository)
+            print(blocked)
+            return 0
         if is_current(installs, args.github_repository, release["tag"]):
             print(f"Current version: {current}")
             print(f"Up to date with latest stable release {release['tag']}.")
@@ -507,7 +548,7 @@ def main(argv=None):
             return 0
 
         print_release_details(current, release, args.github_repository)
-        print("No files were changed by this check.")
+        print("No skill files were changed by this check.")
         if args.check_only:
             print(
                 f"After the user approves, run again with --approved-version {release['tag']}."
@@ -533,6 +574,9 @@ def main(argv=None):
             release["tag"],
             log_path,
         )
+    except KeyboardInterrupt:
+        print("Update interrupted.", file=sys.stderr)
+        return 130
     except (OSError, subprocess.SubprocessError, UpdateError, UnicodeDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
