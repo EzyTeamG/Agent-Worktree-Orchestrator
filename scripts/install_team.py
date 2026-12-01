@@ -20,30 +20,43 @@ def install(source, target, backup_root, replace):
     with TemporaryDirectory(prefix=".studio-install-", dir=target.parent) as staging:
         staged = Path(staging) / target.name
         if source.is_dir():
-            ignore_cache = shutil.ignore_patterns("__pycache__", "*.pyc")
+            ignore_generated = shutil.ignore_patterns(".git", "__pycache__", "*.pyc")
 
             def ignore_local_files(directory, names):
-                ignored = ignore_cache(directory, names)
-                if Path(directory) == source and "docs" in names:
-                    ignored.add("docs")
+                folder = Path(directory)
+                ignored = ignore_generated(directory, names)
+                ignored.update(name for name in names if (folder / name).is_symlink())
+                if folder == source:
+                    ignored.update({"docs", ".agents", ".claude", ".codex"}.intersection(names))
                 return ignored
 
-            shutil.copytree(source, staged, ignore=ignore_local_files)
+            shutil.copytree(source, staged, symlinks=True, ignore=ignore_local_files)
         else:
             staged.mkdir()
             shutil.copyfile(source, staged / "SKILL.md")
         previous = None
+        retired = None
         if target.exists() or target.is_symlink():
             if not replace:
                 raise FileExistsError(f"{target} already exists. Use --replace after review.")
             backup_root.mkdir(parents=True, exist_ok=True)
             previous = Path(mkdtemp(prefix="studio-", dir=backup_root)) / target.name
-            shutil.move(str(target), previous)
+            retired = previous
+            if previous.parent.stat().st_dev != target.parent.stat().st_dev:
+                # Copy across filesystems before changing the active installation.
+                if target.is_dir() and not target.is_symlink():
+                    shutil.copytree(target, previous, symlinks=True)
+                else:
+                    shutil.copy2(target, previous, follow_symlinks=False)
+                retired = Path(staging) / ".previous"
         try:
+            if retired is not None:
+                target.rename(retired)
             staged.rename(target)
-        except OSError:
-            if previous is not None:
-                shutil.move(str(previous), target)
+        except (OSError, KeyboardInterrupt):
+            backup_exists = retired is not None and (retired.exists() or retired.is_symlink())
+            if backup_exists and not (target.exists() or target.is_symlink()):
+                retired.rename(target)
             raise
         if previous is not None:
             print(f"Backup: {previous}")
@@ -57,7 +70,13 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home(), help="Target home directory.")
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
-    team_skills = sorted((SKILL_ROOT / "assets" / "team-skills").glob("studio-*.md"))
+    department_root = SKILL_ROOT / "assets" / "team-skills"
+    if department_root.resolve() != department_root:
+        parser.error("The department skill directory must be part of the local distribution.")
+    team_skills = sorted(
+        path for path in department_root.glob("studio-*.md")
+        if path.is_file() and not path.is_symlink()
+    )
     if len(team_skills) != 7:
         parser.error("The distribution must include all seven department skills.")
     sources = [(NAME, SKILL_ROOT), *((path.stem, path) for path in team_skills)]
@@ -73,6 +92,9 @@ def main():
                 print(target)
             else:
                 install(source, target, home / ".skill-backups", args.replace)
+    except KeyboardInterrupt:
+        print("Installation interrupted.", file=sys.stderr)
+        return 130
     except (OSError, ValueError) as error:
         print(f"Install error: {error}", file=sys.stderr)
         return 1

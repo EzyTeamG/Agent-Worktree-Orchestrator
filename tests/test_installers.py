@@ -22,12 +22,13 @@ class InstallerTests(unittest.TestCase):
 
         self.packaged_files = {
             "SKILL.md": "# Orchestrator\n",
+            ".github/public.md": "# Public repository information\n",
             "references/guide.md": "# Reference\n",
             "references/example/docs/guide.md": "# Nested reference\n",
+            "references/example/.agents/guide.md": "# Example agent instructions\n",
         }
         for path, content in self.packaged_files.items():
             self.write_source_file(path, content)
-        self.write_source_file("docs/local-only.md", "Private fixture marker\n")
         for role in range(7):
             self.write_source_file(f"assets/team-skills/studio-role-{role}.md", f"# Role {role}\n")
 
@@ -36,30 +37,69 @@ class InstallerTests(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
 
-    def check_install(self, script, option, destination):
-        result = subprocess.run(
+    def run_installer(self, script, option, destination):
+        return subprocess.run(
             [sys.executable, "-B", str(self.source / "scripts" / script), option, str(destination)],
             cwd=self.source,
             capture_output=True,
             text=True,
             timeout=30,
         )
+
+    def check_install(self, script, option, destination):
+        for directory in ("docs", ".agents", ".claude", ".codex", "references/example/.git"):
+            self.write_source_file(f"{directory}/local-only.md", "Local fixture marker\n")
+        self.write_source_file(".git", "gitdir: ../metadata\n")
+        external = self.root / "external"
+        external.mkdir()
+        external_file = external / "local-only.md"
+        external_file.write_text("External fixture marker\n", encoding="utf-8")
+        (self.source / "references/external-file.md").symlink_to(external_file)
+        (self.source / "external-directory").symlink_to(external, target_is_directory=True)
+        (self.source / "references/dangling.md").symlink_to(external / "missing.md")
+
+        result = self.run_installer(script, option, destination)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for agent in (".agents", ".claude"):
             with self.subTest(agent=agent):
                 installed = destination / agent / "skills" / SKILL_NAME
                 for path, content in self.packaged_files.items():
                     self.assertEqual((installed / path).read_text(encoding="utf-8"), content)
-                self.assertFalse((installed / "docs" / "local-only.md").exists())
-                self.assertFalse((installed / "docs").exists())
+                for path in (
+                    "docs", ".agents", ".claude", ".codex", ".git", "references/example/.git",
+                    "references/external-file.md", "external-directory", "references/dangling.md",
+                ):
+                    with self.subTest(path=path):
+                        self.assertFalse((installed / path).exists())
+                        self.assertFalse((installed / path).is_symlink())
 
-    def test_project_install_excludes_local_docs(self):
+    def test_project_install_excludes_local_files_and_symlinks(self):
         project = self.root / "project"
         subprocess.run(["git", "init", "--quiet", str(project)], cwd=self.root, check=True, timeout=30)
         self.check_install("install_project.py", "--repo", project)
 
-    def test_team_install_excludes_local_docs(self):
+    def test_team_install_excludes_local_files_and_symlinks(self):
         self.check_install("install_team.py", "--home", self.root / "home")
+
+    def test_team_install_rejects_symlinked_department_skill(self):
+        private_role = self.root / "local-role.md"
+        private_role.write_text("Local fixture marker\n", encoding="utf-8")
+        role = self.source / "assets/team-skills/studio-role-0.md"
+        role.unlink()
+        role.symlink_to(private_role)
+        self.check_team_install_rejects_symlinks()
+
+    def test_team_install_rejects_symlinked_department_directory(self):
+        roles = self.source / "assets/team-skills"
+        local_roles = roles.rename(self.root / "local-roles")
+        roles.symlink_to(local_roles, target_is_directory=True)
+        self.check_team_install_rejects_symlinks()
+
+    def check_team_install_rejects_symlinks(self):
+        home = self.root / "home"
+        result = self.run_installer("install_team.py", "--home", home)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(home.exists())
 
     def project_with_existing_instructions(self):
         project = self.root / "project"
@@ -92,6 +132,58 @@ class InstallerTests(unittest.TestCase):
             for path in directory.rglob("*")
             if path.is_file()
         }
+
+    def test_project_rejects_symlinked_instructions_before_install(self):
+        project, instructions = self.project_with_existing_instructions()
+        local_instructions = self.root / "local-instructions.md"
+        local_instructions.write_text("Local fixture marker\n", encoding="utf-8")
+        snippet = self.source / "assets/AGENTS_ORCHESTRATION_SNIPPET.md"
+        snippet.unlink()
+        snippet.symlink_to(local_instructions)
+
+        result = self.project_install(project)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        for name, content in instructions.items():
+            self.assertEqual((project / name).read_text(encoding="utf-8"), content)
+        for agent in (".agents", ".claude"):
+            self.assertFalse((project / agent).exists())
+
+    def test_project_install_without_force_skips_install_created_during_staging(self):
+        project, _ = self.project_with_existing_instructions()
+        installed = project / ".agents" / "skills" / SKILL_NAME
+        concurrent = self.root / "concurrent-install"
+        shutil.copytree(self.source, concurrent)
+        (concurrent / "SKILL.md").write_text("# Concurrent install\n", encoding="utf-8")
+        expected = self.snapshot(concurrent)
+        inject_concurrent_install = dedent("""
+            import runpy
+            import shutil
+            import sys
+            from pathlib import Path
+
+            concurrent = Path(sys.argv.pop(1))
+            installed = Path(sys.argv.pop(1))
+            copy_file = shutil.copyfile
+
+            def copy_with_concurrent_install(source, destination, *args, **kwargs):
+                if Path(source).name == "SKILL.md":
+                    concurrent.rename(installed)
+                return copy_file(source, destination, *args, **kwargs)
+
+            shutil.copyfile = copy_with_concurrent_install
+            sys.argv.pop(0)
+            runpy.run_path(sys.argv[0], run_name="__main__")
+        """)
+        result = self.project_install(
+            project, "--agents", "codex",
+            runner=("-c", inject_concurrent_install, str(concurrent), str(installed)),
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.snapshot(installed), expected)
+        self.assertEqual(list(installed.parent.glob(f"{SKILL_NAME}.backup-*")), [])
+        self.assertEqual(list(installed.parent.glob(".herdr-install-*")), [])
 
     def test_project_reinstall_preserves_instructions_and_backups(self):
         project, original_instructions = self.project_with_existing_instructions()
@@ -126,7 +218,9 @@ class InstallerTests(unittest.TestCase):
         installed = project / ".agents" / "skills" / SKILL_NAME
         previous = self.snapshot(installed)
         previous_instructions = (project / "AGENTS.md").read_bytes()
-        self.write_source_file("references/interrupted.md", "New reference\n")
+        new_reference = Path("references/interrupted.md")
+        new_content = "New reference\n"
+        self.write_source_file(new_reference, new_content)
 
         inject_failure = dedent("""
             import runpy
@@ -144,26 +238,49 @@ class InstallerTests(unittest.TestCase):
                 return copy_file(source, destination, *args, **kwargs)
 
             def rename_with_interrupt(source, destination):
-                if source.parent.name.startswith(".herdr-install-"):
+                promoting = source.parent.name.startswith(".herdr-install-")
+                backing_up = ".backup-" in Path(destination).name
+                if fault == "promotion" and promoting:
                     raise OSError("simulated promotion failure")
-                return rename_path(source, destination)
+                if fault == "interrupt before promotion" and promoting:
+                    raise KeyboardInterrupt
+                renamed = rename_path(source, destination)
+                if (fault == "interrupt after backup" and backing_up
+                        or fault == "interrupt after promotion" and promoting):
+                    raise KeyboardInterrupt
+                return renamed
 
             fault = sys.argv.pop(1)
             if fault == "copy":
                 shutil.copyfile = copy_with_interrupt
-            elif fault == "promotion":
+            else:
                 Path.rename = rename_with_interrupt
             sys.argv.pop(0)
             runpy.run_path(sys.argv[0], run_name="__main__")
         """)
-        for fault in ("copy", "promotion"):
+        for fault in (
+            "copy", "promotion", "interrupt after backup", "interrupt before promotion",
+            "interrupt after promotion",
+        ):
             with self.subTest(fault=fault):
                 failed = self.project_install(
                     project, "--agents", "codex", "--force",
                     runner=("-c", inject_failure, fault),
                 )
-                self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-                self.assertIn(f"simulated {fault} failure", failed.stderr)
-                self.assertEqual(self.snapshot(installed), previous)
+                if fault.startswith("interrupt"):
+                    self.assertEqual(failed.returncode, 130, failed.stdout + failed.stderr)
+                    self.assertIn("Installation interrupted.", failed.stderr)
+                else:
+                    self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+                    self.assertIn(f"simulated {fault} failure", failed.stderr)
+                active = self.snapshot(installed)
+                backups = list(installed.parent.glob(f"{SKILL_NAME}.backup-*"))
+                if fault == "interrupt after promotion" and active != previous:
+                    self.assertEqual(active, previous | {new_reference: sha256(new_content.encode()).hexdigest()})
+                    self.assertEqual(len(backups), 1)
+                    self.assertEqual(self.snapshot(backups[0]), previous)
+                else:
+                    self.assertEqual(active, previous)
+                    self.assertEqual(backups, [])
                 self.assertEqual(list(installed.parent.glob(".herdr-install-*")), [])
                 self.assertEqual((project / "AGENTS.md").read_bytes(), previous_instructions)
