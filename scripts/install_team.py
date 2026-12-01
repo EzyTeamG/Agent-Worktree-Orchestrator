@@ -20,7 +20,15 @@ def install(source, target, backup_root, replace):
     with TemporaryDirectory(prefix=".studio-install-", dir=target.parent) as staging:
         staged = Path(staging) / target.name
         if source.is_dir():
-            shutil.copytree(source, staged, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            ignore_cache = shutil.ignore_patterns("__pycache__", "*.pyc")
+
+            def ignore_local_files(directory, names):
+                ignored = ignore_cache(directory, names)
+                if Path(directory) == source and "docs" in names:
+                    ignored.add("docs")
+                return ignored
+
+            shutil.copytree(source, staged, ignore=ignore_local_files)
         else:
             staged.mkdir()
             shutil.copyfile(source, staged / "SKILL.md")

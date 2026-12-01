@@ -93,19 +93,38 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
         if dry_run:
             return f"WOULD INSTALL {dest}"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        backup = dest.parent / f"{NAME}.backup-{stamp}"
-        i = 1
-        while backup.exists():
-            i += 1
-            backup = dest.parent / f"{NAME}.backup-{stamp}-{i}"
-        dest.rename(backup)
-        backup_note = f" (backup: {backup})"
-    else:
-        backup_note = ""
-    # No example artifacts, no .pyc, no redundant caches in generated skill.
-    shutil.copytree(SKILL_ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    backup = None
+    with tempfile.TemporaryDirectory(prefix=".herdr-install-", dir=dest.parent) as staging:
+        staging_root = Path(staging)
+        staged = staging_root / dest.name
+        ignore_cache = shutil.ignore_patterns("__pycache__", "*.pyc", staging_root.name)
+
+        def ignore_local_files(directory, names):
+            folder = Path(directory)
+            ignored = ignore_cache(directory, names)
+            if folder == SKILL_ROOT and "docs" in names:
+                ignored.add("docs")
+            if folder == dest.parent and dest.name in names:
+                ignored.add(dest.name)
+            return ignored
+
+        # Finish copying before moving the currently installed directory.
+        shutil.copytree(SKILL_ROOT, staged, ignore=ignore_local_files)
+        if dest.exists():
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            backup = dest.parent / f"{NAME}.backup-{stamp}"
+            i = 1
+            while backup.exists():
+                i += 1
+                backup = dest.parent / f"{NAME}.backup-{stamp}-{i}"
+            dest.rename(backup)
+        try:
+            staged.rename(dest)
+        except OSError:
+            if backup is not None:
+                backup.rename(dest)
+            raise
+    backup_note = f" (backup: {backup})" if backup is not None else ""
     return f"INSTALLED {dest}{backup_note}"
 
 

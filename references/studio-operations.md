@@ -22,6 +22,8 @@ The CEO controls priorities, budget authorization and external commitments. CTO 
 
 ## Start the work in parallel
 
+Before preparing engineering assignments, read the bundled [Software Engineering skill](../assets/team-skills/studio-software-engineering.md) and use its guidance for ownership and acceptance.
+
 1. Create one run identifier and one task ledger across the products in scope. Translate each CEO objective into a product, outcome, success measure, and acceptance criteria. Ask each relevant lead to surface tasks and dependencies. Start discovery, QA baseline, design research, defensive review, and dependency-free engineering early where they support the requested scope. Lead the longest chain first and fill other slots with ready work across products.
 2. Assign each ticket a real seat and owner, dependency IDs, exact write ownership, expected evidence, and acceptance. Give Product the business rules and UX the interaction specification. Hand shared API schemas, migration order, or lockfiles to one designated owner. Start dependent tickets when their prerequisite artifact or commit is available at the required version.
 3. Give each worktree a named monitor. Prefer its tech lead or department lead, let the TPM cover cross-team gaps, and have the CTO confirm live coverage for every active reservation. The CTO can monitor a small run directly. Include QA and integration. Start support and monitoring sessions in separate Herdr panes where they only need to read or produce external notes. Reserve a worktree for writes into the project, reproducible tests, or integration. Give each worker a unique branch and absolute path and staff only up to the shared worktree ceiling.
