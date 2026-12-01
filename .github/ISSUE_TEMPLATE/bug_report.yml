@@ -1,0 +1,43 @@
+name: Bug report
+description: Report an unexpected result in the skill, installation, or worktree workflow.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Remove secrets, private paths, and project data from logs and screenshots.
+        Use the [security policy](https://github.com/EzyTeamG/herdr-worktree-orchestrator/security/policy) for security concerns.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - Installation or updates
+        - Herdr TUI or Git worktrees
+        - Codex or Claude worker workflow
+        - Product Studio
+        - Documentation or accessibility
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Relevant environment
+      description: Include the project tag or commit and any relevant OS, Python, Herdr TUI, Codex CLI, or Claude Code CLI versions.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest example or command sequence and the install scope if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual result
+      description: Describe what you expected, what happened, and any short redacted error output.
+    validations:
+      required: true

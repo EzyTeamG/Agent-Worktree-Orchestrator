@@ -19,6 +19,7 @@ A reusable agent skill for coordinating coding agents across Git worktrees with 
 - [Codex and Claude commands](#codex-and-claude-commands)
 - [References](#references)
 - [Repository layout](#repository-layout)
+- [Contributing and support](#contributing-and-support)
 - [License](#license)
 
 ## What the skill does
@@ -41,7 +42,7 @@ The skill targets **Herdr TUI**. Herdr App/herdr-core sessions are separate. A G
 - `jq` for the optional examples that parse Herdr command responses.
 - Node.js/npm or the `skills` executable on `PATH` only when applying a skill update through Skills CLI.
 
-Run Herdr control commands **inside a Herdr-managed pane** and verify `HERDR_ENV=1` first. Outside Herdr, use read-only Git inspection only. Check the installed version with `herdr --skill` and command help (`herdr --help`, `herdr worktree --help`, and `herdr agent --help`); installed help takes precedence over examples here.
+Run Herdr control commands **inside a Herdr-managed pane** and verify `HERDR_ENV=1` first. The standalone Python installer and its `--dry-run` preview work from a regular terminal. When inspecting existing worktrees outside Herdr, use read-only Git commands. Check the installed version with `herdr --skill` and command help (`herdr --help`, `herdr worktree --help`, and `herdr agent --help`). Follow the installed help for your version.
 
 Do not create duplicate worktrees, guess pane/workspace IDs, overwrite another agent, force-push, or discard unmerged changes. Inspect repository instructions, Git state, and live Herdr state before dispatching work.
 
@@ -53,6 +54,14 @@ Clone this repository or use another trusted local checkout. Do not download a r
 git clone https://github.com/EzyTeamG/herdr-worktree-orchestrator.git
 cd herdr-worktree-orchestrator
 ```
+
+Preview the destination paths in an existing Git project.
+
+```bash
+python3 scripts/install_project.py --repo /path/to/your/project --dry-run
+```
+
+Once you have reviewed the preview, run the installer.
 
 ```bash
 python3 scripts/install_project.py \
@@ -411,6 +420,10 @@ scripts/                  Installers, updater, repository probe, task board, cap
 assets/                   Instruction snippet, icon, 50-seat roster, and seven department skills
 agents/openai.yaml        Skill metadata
 ```
+
+## Contributing and support
+
+Read the [contributing guide](CONTRIBUTING.md) for local checks and review expectations. Use the [issue chooser](https://github.com/EzyTeamG/herdr-worktree-orchestrator/issues/new/choose) for bug reports and feature requests. For other concerns, see the [code of conduct](CODE_OF_CONDUCT.md), [security policy](SECURITY.md), and [accessibility page](ACCESSIBILITY.md).
 
 ## License
 
