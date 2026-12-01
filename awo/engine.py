@@ -19,6 +19,12 @@ from .store import RunStore, public_report, timestamp
 
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
+OWNING = ACTIVE | {"reserved", "settling"}
+GATE_COMMANDS = {
+    "contract_verified": "contract_checks",
+    "handoff_verified": "handoff_checks",
+    "accepted": "acceptance_checks",
+}
 GIB = 1024**3
 MIB = 1024**2
 
@@ -43,6 +49,14 @@ def check_commands(commands):
         raise ValueError("Check commands must be arrays of argument arrays with a program first.")
 
 
+def _gate_requirements(plan):
+    required = {}
+    for task in plan["tasks"]:
+        for upstream, gate in task.get("dependency_gates", {}).items():
+            required.setdefault(upstream, set()).add(gate)
+    return required
+
+
 def validate_plan(repo, plan, config, *, runnable=False):
     if not isinstance(plan, dict):
         raise ValueError("A plan must be a JSON object.")
@@ -57,12 +71,32 @@ def validate_plan(repo, plan, config, *, runnable=False):
     preview["backend"] = config["execution"]["backend"]
     preview["worktree_limit"] = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
+    gate_requirements = _gate_requirements(plan)
+    writes = [studio_plan.relative_path(path) for task in plan["tasks"] for path in task["writes"]]
     executables = {}
     for phase in ("baseline_checks", "final_checks"):
         check_commands(plan.get(phase, []))
     for task in plan["tasks"]:
         task_id = name(task["id"])
-        check_commands(task.get("checks", []))
+        required = gate_requirements.get(task_id, set())
+        for phase in ("checks", *GATE_COMMANDS.values()):
+            check_commands(task.get(phase, []))
+        if required and (task["mode"] != "worktree" or studio_plan.is_qa(task, roster)):
+            raise ValueError(f"{task_id}: execution gates require a producer implementation worktree.")
+        for gate, phase in GATE_COMMANDS.items():
+            if gate in required and not task.get(phase):
+                raise ValueError(f"{task_id}: {gate} requires nonempty {phase}.")
+        if "contract_paths" in task or "contract_verified" in required:
+            paths = task.get("contract_paths")
+            if not isinstance(paths, list) or not paths or any(not isinstance(path, str) for path in paths):
+                raise ValueError(f"{task_id}: supply published contract_paths on the base SHA.")
+            contracts = list(map(studio_plan.relative_path, paths))
+            if studio_plan.overlaps(contracts, writes):
+                raise ValueError(f"{task_id}: a published contract overlaps planned writes. Publish a new base first.")
+            for path in contracts:
+                entry = git.output(root, "ls-tree", preview["base_sha"], "--", f":(literal){path}")
+                if not entry.startswith(("100644 blob ", "100755 blob ")):
+                    raise ValueError(f"{task_id}: contract {path} must be a tracked regular file on the base SHA.")
         provider = task.get("provider", config["agents"]["default"])
         if provider not in {"codex", "claude"}:
             raise ValueError(f"{task_id}: select Codex or Claude Code.")
@@ -118,18 +152,23 @@ def _new_state(root, plan, config, preview):
     tasks = {
         item["id"]: {
             "id": item["id"], "seat": item["seat"], "monitor": item["monitor"],
+            "role": roster[item["seat"]]["title"], "skill": roster[item["seat"]]["skill"],
             "status": "queued", "qa": studio_plan.is_qa(item, roster),
             "mode": item["mode"], "provider": item.get("provider", config["agents"]["default"]),
             "attempts": [],
         }
         for item in plan["tasks"]
     }
+    for item in plan["tasks"]:
+        if "reviewer" in item:
+            tasks[item["id"]]["reviewer"] = item["reviewer"]
     return {
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
         "worktree_limit": preview["worktree_limit"], "checkouts": preview["checkout_directory"],
         "tasks": tasks, "plan": plan, "config": config, "checks": {}, "history": [],
+        "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
     }
 
@@ -157,7 +196,7 @@ def _release(state, repo, task_id):
         git.reservation(repo, "release", key, "--verified-inactive")
 
 
-def _check(store, state, key, checkout, sha, commands):
+def _check(store, state, key, checkout, sha, commands, *, wait=True):
     if store.stop_file.exists():
         raise StopRequested
     if not commands:
@@ -209,6 +248,8 @@ def _check(store, state, key, checkout, sha, commands):
                     _apply_check_receipt(current, record, receipt)
                     store.save(state)
                     break
+                if not wait:
+                    return None
                 time.sleep(min(state["config"]["supervision"]["poll_seconds"], 0.2))
         if current["status"] == "cancelled":
             store.request_stop()
@@ -224,7 +265,10 @@ def _check(store, state, key, checkout, sha, commands):
 
 
 def _clean_candidate(checkout, sha):
-    return git.head(checkout) == sha and not git.status(checkout)
+    try:
+        return git.head(checkout) == sha and not git.status(checkout)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
 
 
 def _apply_check_receipt(current, record, receipt):
@@ -325,17 +369,62 @@ def _candidate(store, state, repo):
         raise RuntimeError("The integration branch has been changed outside this run.")
 
 
-def _launch(store, state, repo, task, spec, adapter):
+def _record_gate(store, state, task, gate, key, sha, passed):
+    evidence = {"status": "passed" if passed else "failed", "sha": sha, "check": key}
+    task.setdefault("gates", {})[gate] = evidence
+    store.record(state, "dependency-gate", task=task["id"], gate=gate, **evidence)
+
+
+def _check_gate(store, state, task, spec, gate, checkout, sha, *, wait=True):
+    if gate in task.get("gates", {}):
+        return task["gates"][gate]["status"] == "passed"
+    key = f"{gate}/{task['id']}/{sha}"
+    passed = _check(store, state, key, checkout, sha, spec[GATE_COMMANDS[gate]], wait=wait)
+    if passed is not None:
+        _record_gate(store, state, task, gate, key, sha, passed)
+    return passed
+
+
+def _inputs(task, specs, tasks):
+    evidence = {}
+    pending = None
+    for upstream in specs[task["id"]]["needs"]:
+        producer = tasks[upstream]
+        # AWO v1 already released untyped implementation dependencies at integration.
+        gate = studio_plan.dependency_gate(specs[task["id"]], upstream, default="integrated")
+        result = producer.get("gates", {}).get(gate)
+        if result and result["status"] == "failed":
+            return None, f"{upstream}: {gate} failed."
+        if producer["status"] in {"failed", "blocked"}:
+            return None, f"{upstream}: the upstream task needs attention."
+        if gate == "integrated" and producer["status"] == "integrated":
+            evidence[upstream] = {"gate": gate, "sha": producer["integrated_sha"]}
+        elif gate == "integrated" and producer["qa"] and producer["status"] == "verified":
+            evidence[upstream] = {"gate": "accepted", "sha": producer["verified_sha"]}
+        elif result and producer["status"] not in {"cancelled", "unknown"}:
+            evidence[upstream] = {"gate": gate, "sha": result["sha"]}
+        else:
+            pending = upstream
+    if pending:
+        return None, None
+    return evidence, None
+
+
+def _launch(store, state, repo, task, spec, adapter, evidence):
     if store.stop_file.exists():
         raise StopRequested
     task_id = task["id"]
     path = Path(state["checkouts"]) / task_id
     if not _reservation(state, repo, task_id, path, "implementation"):
         return False
-    start_sha = task.get("start_sha", state["candidate_sha"])
     branch = f"awo/{state['run']}/{task_id}"
-    store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha)
     try:
+        start_sha = task.get("start_sha", state["candidate_sha"])
+        if "start_sha" not in task:
+            for upstream, item in evidence.items():
+                start_sha = git.candidate_commit(repo, start_sha, item["sha"], f"{upstream} for {task_id}")
+        store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha,
+                             dependency_evidence=evidence)
         git.ensure_checkout(repo, path, start_sha, branch)
         if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
             raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
@@ -347,12 +436,24 @@ def _launch(store, state, repo, task, spec, adapter):
         raise StopRequested
     job = store.path / "jobs" / task_id / str(len(task["attempts"]) + 1)
     job.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    context = f"Your assignment is {task['seat']}, monitored by {task['monitor']}.\n"
+    if task.get("skill"):
+        skill = studio_plan.ROSTER.parent / "team-skills" / f"{task['skill']}.md"
+        context += f"Role: {task['role']}. Read the bundled department instructions at {skill}.\n"
+    if evidence:
+        context += f"Verified upstream evidence: {json.dumps(evidence)}.\n"
+    if spec.get("acceptance"):
+        context += f"Acceptance criteria: {json.dumps(spec['acceptance'], ensure_ascii=False)}.\n"
+    if spec.get("reviewer"):
+        context += f"Reviewer seat: {spec['reviewer']}.\n"
+    if spec.get("checks"):
+        context += f"The runner will record these checks on the collected SHA: {json.dumps(spec['checks'])}.\n"
     prompt = (
         f"Work only in this assigned checkout on branch {branch}, based on {start_sha}. "
         f"Your only writable project paths are {json.dumps(spec['writes'])}. "
         "Read the project's instructions. Leave changes for the integration owner. "
         "Do not push, deploy, broaden permissions, or switch checkout. Report the result and checks.\n\n"
-        + spec["prompt"]
+        + context + spec["prompt"]
     )
     previous = task["attempts"][-1].get("receipt", {}) if task["attempts"] else {}
     task["attempts"].append({"job": str(job), "started_at": timestamp()})
@@ -378,14 +479,33 @@ def _launch(store, state, repo, task, spec, adapter):
     return True
 
 
-def _integrate(store, state, repo, task, spec):
+def _integrate(store, state, repo, task, spec, required):
     path = Path(task["worktree"])
-    proposed = git.stage_result(path, task["start_sha"], task["branch"], spec["writes"], task["id"])
-    if not _check(store, state, f"task/{task['id']}/{proposed}", path, proposed, spec.get("checks", [])):
+    proposed = task.get("result_sha")
+    if proposed is None:
+        proposed = git.stage_result(path, task["start_sha"], task["branch"], spec["writes"], task["id"])
+        task["result_sha"] = proposed
+        store.save(state)
+    if "handoff_verified" in required:
+        handoff = _check_gate(store, state, task, spec, "handoff_verified", path, proposed, wait=False)
+        if handoff is None:
+            return
+    checked = _check(store, state, f"task/{task['id']}/{proposed}", path, proposed, spec.get("checks", []), wait=False)
+    if checked is None:
+        return
+    if not checked:
         raise RuntimeError("The task checks failed or have incomplete evidence.")
+    if not _clean_candidate(path, proposed):
+        raise RuntimeError("The proposed task checkout changed after collection.")
+    upstream = [state["tasks"][dep]["status"] for dep in spec["needs"]]
+    if any(status in {"failed", "blocked"} for status in upstream):
+        store.write_progress(state, task, "blocked", reason="An upstream task failed before integration.")
+        _release(state, repo, task["id"])
+        return
+    if any(status != "integrated" for status in upstream):
+        return
     current = state["candidate_sha"]
     after = git.candidate_commit(repo, current, proposed, task["id"])
-    task["result_sha"] = proposed
     state["pending_integration"] = {"task": task["id"], "before": current, "after": after}
     store.record(state, "integration-prepared", task=task["id"], sha=after)
     if store.stop_file.exists():
@@ -393,11 +513,11 @@ def _integrate(store, state, repo, task, spec):
     _candidate(store, state, repo)
 
 
-def _observe(store, state, repo, task, spec, adapter, stopping):
+def _observe(store, state, repo, task, spec, adapter, stopping, required):
     attempt = task["attempts"][-1]
     job = Path(attempt["job"])
     options = {"binary": state["config"]["herdr"]["binary"]} if state["backend"] == "herdr" else {}
-    receipt = adapter.poll(job, **options)
+    receipt = attempt.get("receipt") if task["status"] == "settling" else adapter.poll(job, **options)
     phase = receipt["status"]
     if phase == "running" and stopping:
         adapter.stop(job)
@@ -408,18 +528,20 @@ def _observe(store, state, repo, task, spec, adapter, stopping):
             detail = {"reason": receipt["reason"]} if "reason" in receipt else {}
             store.write_progress(state, task, phase, **detail)
         return
-    attempt["receipt"] = receipt
-    store.write_progress(state, task, "settling")
+    if task["status"] != "settling":
+        attempt["receipt"] = receipt
+        store.write_progress(state, task, "settling")
     if phase == "succeeded":
         if stopping:
             # Preserve complete worker output for integration on explicit resume.
             return
         try:
-            _integrate(store, state, repo, task, spec)
+            _integrate(store, state, repo, task, spec, required)
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             if state.get("pending_integration"):
                 raise
-            if any(key.startswith(f"task/{task['id']}/") and item["status"] == "running" for key, item in state["checks"].items()):
+            prefixes = (f"task/{task['id']}/", f"handoff_verified/{task['id']}/")
+            if any(key.startswith(prefixes) and item["status"] == "running" for key, item in state["checks"].items()):
                 store.write_progress(state, task, "unknown", reason=str(exc))
                 return
             store.write_progress(state, task, "failed", reason=str(exc))
@@ -441,7 +563,8 @@ def _observe(store, state, repo, task, spec, adapter, stopping):
             store.write_progress(state, task, "retry_wait", retry_after=time.time() + delay)
         else:
             store.write_progress(state, task, "failed", reason=receipt.get("failure_kind", phase))
-    _release(state, repo, task["id"])
+    if task["status"] != "settling":
+        _release(state, repo, task["id"])
 
 
 def _final_checks(store, state, repo):
@@ -451,30 +574,70 @@ def _final_checks(store, state, repo):
         return "blocked"
     try:
         specs = {item["id"]: item for item in state["plan"]["tasks"]}
-        inherited_checks = []
+        inherited_checks = {}
+        final_key = f"final/{sha}"
+        commands = state["plan"]["final_checks"]
+        qa_ok = True
         for task_id in TopologicalSorter({key: value["needs"] for key, value in specs.items()}).static_order():
             task = state["tasks"][task_id]
             if not task["qa"]:
                 continue
+            upstream_qa = [state["tasks"][ref] for ref in specs[task_id]["needs"] if state["tasks"][ref]["qa"]]
+            for upstream in upstream_qa:
+                if inherited_checks.pop(upstream["id"], None) is not None:
+                    passed = _check(store, state, final_key, checkout, sha, commands)
+                    evidence = {"verified_sha": sha} if passed else {}
+                    store.write_progress(state, upstream, "verified" if passed else "failed", check=final_key, **evidence)
+            unverified_qa = next((upstream["id"] for upstream in upstream_qa if upstream["status"] != "verified"), None)
+            if unverified_qa:
+                qa_ok = False
+                store.write_progress(state, task, "blocked", reason=f"{unverified_qa}: prerequisite QA did not pass.")
+                continue
+            evidence, blocker = _inputs(task, specs, state["tasks"])
+            if evidence is None:
+                qa_ok = False
+                store.write_progress(state, task, "blocked", reason=blocker or "A prerequisite has no passing evidence.")
+                continue
+            task["dependency_evidence"] = evidence
             checks = specs[task_id].get("checks", [])
-            if not checks:
-                inherited_checks.append(task)
+            if not checks or checks == commands:
+                inherited_checks[task_id] = task
                 continue
             if not _check(store, state, f"qa/{task_id}/{sha}", checkout, sha, checks):
                 store.write_progress(state, task, "failed")
-                return "failed"
-            store.write_progress(state, task, "verified", verified_sha=sha)
-        final_key = f"final/{sha}"
-        passed = _check(store, state, final_key, checkout, sha, state["plan"]["final_checks"])
-        for task in inherited_checks:
+                qa_ok = False
+            else:
+                store.write_progress(state, task, "verified", verified_sha=sha)
+        passed = _check(store, state, final_key, checkout, sha, commands)
+        for task in inherited_checks.values():
             evidence = {"verified_sha": sha} if passed else {}
             store.write_progress(state, task, "verified" if passed else "failed", check=final_key, **evidence)
         if store.stop_file.exists():
             raise StopRequested
-        return "accepted" if passed else "failed"
+        return "accepted" if passed and qa_ok else "failed"
     finally:
         if not any(key.startswith(("qa/", "final/")) and item["status"] == "running" for key, item in state["checks"].items()):
             _release(state, repo, "qa-checkout")
+
+
+def _advance_acceptance(store, state, repo, specs, gates, keep_qa):
+    # Use one detached QA checkout. Finish an in-flight check before switching its SHA.
+    eligible = [task for task in state["tasks"].values() if task["status"] == "integrated"
+                and "accepted" in gates.get(task["id"], ()) and "accepted" not in task.get("gates", {})]
+    eligible.sort(key=lambda task: f"accepted/{task['id']}/{task['integrated_sha']}" not in state["checks"])
+    for task in eligible:
+        sha = task["integrated_sha"]
+        record = state["checks"].get(f"accepted/{task['id']}/{sha}", {})
+        # An active command can create temporary files. Poll the recorded checkout in place.
+        checkout = Path(record["checkout"]) if record.get("status") == "running" else _qa_checkout(state, repo, sha)
+        if checkout is None:
+            return "waiting-capacity"
+        passed = _check_gate(store, state, task, specs[task["id"]], "accepted", checkout, sha, wait=False)
+        if passed is None:
+            return "checking"
+        if not keep_qa:
+            _release(state, repo, "qa-checkout")
+    return "idle"
 
 
 def _drive(store, state, repo):
@@ -482,6 +645,11 @@ def _drive(store, state, repo):
     plan = state["plan"]
     tasks = state["tasks"]
     specs = {item["id"]: item for item in plan["tasks"]}
+    gates = _gate_requirements(plan)
+    critical_path = state.get("scheduler", {}).get("critical_path_minutes")
+    if critical_path is None:
+        critical_path = studio_plan.critical_path_minutes(specs)
+    ordered = sorted(tasks.values(), key=lambda task: (-critical_path[task["id"]], -specs[task["id"]].get("priority", 0)))
     adapter = _backend(state)
     creating = not state.get("baseline_complete") and not any(task["attempts"] for task in tasks.values())
     if creating and not store.stop_file.exists() and (problem := _capacity_problem(state)):
@@ -495,11 +663,15 @@ def _drive(store, state, repo):
         path = Path(state["checkouts"]) / "qa-checkout"
         if not _reservation(state, repo, "qa-checkout", path, "qa"):
             return "blocked"
-    if not store.stop_file.exists() and (early_qa or plan.get("baseline_checks")) and not state.get("baseline_complete"):
+    contract_tasks = [task_id for task_id, required in gates.items() if "contract_verified" in required]
+    if not store.stop_file.exists() and (early_qa or plan.get("baseline_checks") or contract_tasks) and not state.get("baseline_complete"):
         checkout = _qa_checkout(state, repo, state["base_sha"])
         if checkout is None:
             return "blocked"
         baseline = _check(store, state, "baseline", checkout, state["base_sha"], plan.get("baseline_checks", []))
+        if baseline:
+            for task_id in contract_tasks:
+                _check_gate(store, state, tasks[task_id], specs[task_id], "contract_verified", checkout, state["base_sha"])
         if not early_qa or not baseline:
             _release(state, repo, "qa-checkout")
         if not baseline:
@@ -509,10 +681,10 @@ def _drive(store, state, repo):
 
     while True:
         stopping = store.stop_file.exists()
-        for task in tasks.values():
+        for task in ordered:
             # Recover a terminal receipt after a stopped supervisor without dispatching it again.
             if task["status"] in ACTIVE | {"settling"}:
-                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping)
+                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping, gates.get(task["id"], ()))
             elif stopping and task["status"] == "reserved":
                 store.write_progress(state, task, "cancelled")
                 _release(state, repo, task["id"])
@@ -530,17 +702,18 @@ def _drive(store, state, repo):
 
         parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
         available = parallelism - sum(task["status"] in ACTIVE for task in tasks.values())
+        acceptance = _advance_acceptance(store, state, repo, specs, gates, early_qa)
         launched = False
-        for task in tasks.values():
+        for task in ordered:
             if task["status"] not in {"queued", "reserved", "retry_wait", "blocked"} or task["qa"]:
                 continue
             spec = specs[task["id"]]
-            upstream = [tasks[ref]["status"] for ref in spec["needs"]]
-            if any(phase in {"failed", "blocked", "cancelled", "unknown"} for phase in upstream):
-                if task["status"] != "blocked":
-                    store.write_progress(state, task, "blocked", reason="An upstream task needs attention.")
+            evidence, blocker = _inputs(task, specs, tasks)
+            if blocker:
+                if task["status"] != "blocked" or task.get("reason") != blocker:
+                    store.write_progress(state, task, "blocked", reason=blocker)
                 continue
-            if not all(phase in {"integrated", "verified"} for phase in upstream):
+            if evidence is None:
                 continue
             if task["mode"] == "pane":
                 if task["status"] != "blocked":
@@ -551,25 +724,38 @@ def _drive(store, state, repo):
             if problem := _capacity_problem(state):
                 state["reason"] = problem
                 continue
-            if any(other["status"] in ACTIVE and (
+            if any(other is not task and other["status"] in OWNING and (
                 other["seat"] == task["seat"] or studio_plan.overlaps(
                     list(map(studio_plan.relative_path, spec["writes"])),
                     list(map(studio_plan.relative_path, specs[other["id"]]["writes"])),
                 )
             ) for other in tasks.values()):
                 continue
-            if _launch(store, state, repo, task, spec, adapter):
+            if _launch(store, state, repo, task, spec, adapter, evidence):
                 available -= 1
                 launched = True
 
         pending = [task for task in tasks.values() if not task["qa"]]
-        if all(task["status"] == "integrated" for task in pending):
+        if acceptance == "idle" and all(task["status"] == "integrated" for task in pending):
             return _final_checks(store, state, repo)
-        if not launched and not running and not any(task["status"] == "retry_wait" and task["retry_after"] > time.time() for task in pending):
-            if any(task["status"] == "unknown" for task in pending):
+        settling = [task for task in pending if task["status"] == "settling"]
+        task_check_running = any(
+            state["checks"].get(f"{phase}/{task['id']}/{task.get('result_sha')}", {}).get("status") == "running"
+            for task in settling for phase in ("task", "handoff_verified")
+        )
+        if not (launched or running or acceptance == "checking" or task_check_running) and not any(
+            task["status"] == "retry_wait" and task["retry_after"] > time.time() for task in pending
+        ):
+            if acceptance == "waiting-capacity":
+                state["reason"] = "No QA slot is available for a dependency acceptance check."
+                return "blocked"
+            if settling or any(task["status"] == "unknown" for task in pending):
                 return "blocked"
             _release(state, repo, "qa-checkout")
-            return "failed" if any(task["status"] == "failed" for task in pending) else "blocked"
+            failed = any(task["status"] == "failed" for task in pending) or any(
+                evidence["status"] == "failed" for task in tasks.values() for evidence in task.get("gates", {}).values()
+            )
+            return "failed" if failed else "blocked"
         time.sleep(config["supervision"]["poll_seconds"])
 
 

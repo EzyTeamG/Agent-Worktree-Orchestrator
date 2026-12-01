@@ -8,7 +8,7 @@ When handling a CEO objective or a material technical decision, the lead loads t
 
 The CEO controls priorities, budget authorization and external commitments. CTO owns architecture, internal scope tradeoffs and the technical release recommendation with Product, QA and Security evidence. Follow the repository's release policy and any applicable authorization before deployment. Route routine engineering and defect fixes to the owning lead and reserve escalations for material budget, scope, launch, or unresolved tradeoffs.
 
-For material decisions, capture the CTO decision card and its evidence in the task ledger. Link the architecture decision record when applicable.
+For material decisions, capture the CTO decision card and its evidence in the task ledger. Link the architecture decision record when applicable. Use the decision cards, specialist assignment and measured concurrency pilot in [Leadership in practice](leadership-in-practice.md).
 
 ## Department skills
 

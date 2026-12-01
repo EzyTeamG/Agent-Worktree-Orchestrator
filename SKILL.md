@@ -30,6 +30,7 @@ Git worktree isolation separates checked-out files and still shares the host and
 
 - [CLI and configuration](references/cli-and-configuration.md)
 - [Product Studio operations](references/studio-operations.md)
+- [Leadership and measured engineering delegation](references/leadership-in-practice.md)
 - [Planning and execution](references/orchestration.md) and [group supervision](references/group-supervision.md)
 - [Git and security](references/git-safety.md) and [worktree capacity](references/worktree-capacity.md)
 - [Agent adapters](references/agent-adapters.md), [Codex CLI](references/codex-cli-reference.md), and [Codex TUI slash commands](references/codex-slash-commands.md)

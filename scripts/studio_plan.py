@@ -10,6 +10,8 @@ import sys
 ROSTER = Path(__file__).resolve().parents[1] / "assets" / "roster.json"
 STATUSES = {"queued", "active", "blocked", "accepted"}
 MODES = {"pane", "worktree"}
+DEPENDENCY_GATES = {"contract_verified", "handoff_verified", "integrated", "accepted"}
+MAX_ESTIMATED_MINUTES = 7 * 24 * 60
 
 
 def identifier(value):
@@ -45,6 +47,50 @@ def can_monitor(seat, monitor, roster):
     return False
 
 
+def dependency_gate(task, prerequisite, *, default="accepted"):
+    return task.get("dependency_gates", {}).get(prerequisite, default)
+
+
+def critical_path_minutes(tasks):
+    """Return each task's estimate plus its longest dependent path."""
+    graph = {key: task["needs"] for key, task in tasks.items()}
+    order = tuple(TopologicalSorter(graph).static_order())
+    estimates = {key: task.get("estimated_minutes", 1) for key, task in tasks.items()}
+    remaining = dict(estimates)
+    for key in reversed(order):
+        for prerequisite in graph[key]:
+            remaining[prerequisite] = max(
+                remaining[prerequisite], estimates[prerequisite] + remaining[key]
+            )
+    return remaining
+
+
+def validate_dispatch_metadata(task, roster):
+    key = task["id"]
+    gates = task.get("dependency_gates", {})
+    if not isinstance(gates, dict) or any(
+        parent not in task["needs"] or not isinstance(gate, str) or gate not in DEPENDENCY_GATES
+        for parent, gate in gates.items()
+    ):
+        raise ValueError(f"{key}: dependency_gates must map listed dependencies to supported gates.")
+    for field, default, minimum, maximum in (
+        ("estimated_minutes", 1, 1, MAX_ESTIMATED_MINUTES),
+        ("priority", 0, 0, 100),
+    ):
+        value = task.get(field, default)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"{key}: {field} must be an integer between {minimum} and {maximum}.")
+    acceptance = task.get("acceptance", [])
+    if not isinstance(acceptance, list) or any(
+        not isinstance(criterion, str) or not criterion.strip() for criterion in acceptance
+    ):
+        raise ValueError(f"{key}: acceptance must be a list of nonblank strings.")
+    if "reviewer" in task:
+        reviewer = task["reviewer"]
+        if not isinstance(reviewer, str) or reviewer not in roster or reviewer == task["seat"]:
+            raise ValueError(f"{key}: reviewer must be a roster seat other than the assignee.")
+
+
 def validate(plan, roster):
     if not isinstance(plan, dict) or not identifier(plan.get("run")):
         raise ValueError("Supply a plan object with a run identifier.")
@@ -74,6 +120,9 @@ def validate(plan, roster):
         for field in ("writes", "needs"):
             if not isinstance(task[field], list) or any(not isinstance(item, str) for item in task[field]):
                 raise ValueError(f"{key}: {field} must be a list of strings.")
+        if len(task["needs"]) != len(set(task["needs"])):
+            raise ValueError(f"{key}: needs must not contain duplicate dependencies.")
+        validate_dispatch_metadata(task, roster)
         if task["writes"] and task["mode"] != "worktree":
             raise ValueError(f"{key}: tracked write ownership requires a worktree.")
         tasks[key] = {**task, "paths": tuple(map(relative_path, task["writes"]))}
@@ -82,7 +131,7 @@ def validate(plan, roster):
         missing = set(task["needs"]) - tasks.keys()
         if missing:
             raise ValueError(f"{key}: unknown dependencies: {', '.join(sorted(missing))}")
-    tuple(TopologicalSorter({key: task["needs"] for key, task in tasks.items()}).static_order())
+    critical = critical_path_minutes(tasks)
 
     accepted = {key for key, task in tasks.items() if task["status"] == "accepted"}
     for key in accepted:
@@ -119,10 +168,15 @@ def validate(plan, roster):
         plan["parallel_implementation"] and not qa_reserved
         and any(task["status"] != "accepted" for task in qa)
     )
-    # Prioritize an available QA baseline, then retain planner order for critical-path work.
-    ordered = sorted(tasks.items(), key=lambda pair: not is_qa(pair[1], roster))
+
+    def dispatch_order(key):
+        task = tasks[key]
+        return not is_qa(task, roster), -critical[key], -task.get("priority", 0)
+
+    # The standalone checker can only trust explicit acceptance. The runner owns SHA-bound evidence.
     dispatchable = []
-    for key, task in ordered:
+    for key in sorted(tasks, key=dispatch_order):
+        task = tasks[key]
         if task["status"] != "queued" or not set(task["needs"]) <= accepted:
             continue
         if task["seat"] in held_seats or overlaps(task["paths"], held_paths):

@@ -12,6 +12,14 @@ ROSTER = json.loads(
 )
 
 
+def worktree_task(task_id, seat, **metadata):
+    return {
+        "id": task_id, "product": "orchestrator", "seat": seat, "monitor": "EMP-001",
+        "mode": "worktree", "status": "queued", "needs": [], "writes": [f"src/{task_id}"],
+        **metadata,
+    }
+
+
 class StudioPlanTests(unittest.TestCase):
     def test_ready_task_is_reported_for_dispatch(self):
         plan = {
@@ -59,6 +67,60 @@ class StudioPlanTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "dedicated QA worktree"):
             studio_plan.validate(plan, ROSTER)
+
+    def test_orders_ready_tasks_by_qa_critical_path_then_priority(self):
+        items = [
+            worktree_task("short", "EMP-008", estimated_minutes=2),
+            worktree_task("contract", "EMP-009", estimated_minutes=3),
+            worktree_task("consumer", "EMP-010", needs=["contract"], estimated_minutes=10),
+            worktree_task("urgent", "EMP-011", estimated_minutes=2, priority=1),
+            worktree_task("qa", "EMP-046", writes=[]),
+        ]
+        plan = {"run": "ordered", "worktree_limit": 5, "parallel_implementation": True, "tasks": items}
+
+        estimates = studio_plan.critical_path_minutes({task["id"]: task for task in items})
+
+        self.assertEqual(estimates, {"short": 2, "contract": 13, "consumer": 10, "urgent": 2, "qa": 1})
+        self.assertEqual(studio_plan.validate(plan, ROSTER)["dispatchable"], ["qa", "contract", "urgent", "short"])
+
+    def test_standalone_requires_accepted_upstream_even_for_explicit_early_gate(self):
+        upstream = worktree_task("contract", "EMP-008")
+        downstream = worktree_task(
+            "consumer", "EMP-009", needs=["contract"], dependency_gates={"contract": "contract_verified"},
+            acceptance=["Preserve the response shape"], reviewer="EMP-010",
+        )
+        plan = {"run": "gates", "worktree_limit": 2, "parallel_implementation": False, "tasks": [upstream, downstream]}
+
+        self.assertEqual(studio_plan.dependency_gate(downstream, "contract"), "contract_verified")
+        self.assertEqual(studio_plan.dependency_gate(upstream, "unmapped"), "accepted")
+        self.assertEqual(studio_plan.validate(plan, ROSTER)["dispatchable"], ["contract"])
+        upstream["status"] = "accepted"
+        self.assertEqual(studio_plan.validate(plan, ROSTER)["dispatchable"], ["consumer"])
+
+    def test_rejects_invalid_dependency_edges_and_assignment_metadata(self):
+        cases = [
+            ({"dependency_gates": ["integrated"]}, "dependency_gates"),
+            ({"dependency_gates": {"contract": ["integrated"]}}, "dependency_gates"),
+            ({"dependency_gates": {"contract": "ready"}}, "dependency_gates"),
+            ({"dependency_gates": {"other": "integrated"}}, "dependency_gates"),
+            ({"needs": ["contract", "contract"]}, "duplicate dependencies"),
+            ({"needs": ["other"]}, "unknown dependencies"),
+            ({"needs": ["consumer"]}, "cycle"),
+            ({"estimated_minutes": True}, "estimated_minutes"),
+            ({"estimated_minutes": 0}, "estimated_minutes"),
+            ({"estimated_minutes": 10081}, "estimated_minutes"),
+            ({"priority": 101}, "priority"),
+            ({"acceptance": ["  "]}, "acceptance"),
+            ({"reviewer": "EMP-009"}, "reviewer"),
+            ({"reviewer": "EMP-999"}, "reviewer"),
+        ]
+        for metadata, error in cases:
+            with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, error):
+                consumer = {**worktree_task("consumer", "EMP-009", needs=["contract"]), **metadata}
+                studio_plan.validate({
+                    "run": "invalid", "worktree_limit": 2, "parallel_implementation": False,
+                    "tasks": [worktree_task("contract", "EMP-008"), consumer],
+                }, ROSTER)
 
 
 if __name__ == "__main__":

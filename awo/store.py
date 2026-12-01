@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 
 
@@ -74,10 +75,43 @@ class RunStore:
         self.record(state, "task", task=task["id"], status=phase)
 
 
+def _worker_timeline(history):
+    running = set()
+    settling = {}
+    integration_seconds = []
+    peak = 0
+    for event in history:
+        if event["event"] != "task":
+            continue
+        task_id, phase = event["task"], event["status"]
+        if phase == "running":
+            running.add(task_id)
+            peak = max(peak, len(running))
+        else:
+            running.discard(task_id)
+        if phase == "settling":
+            settling.setdefault(task_id, datetime.fromisoformat(event["time"]))
+        elif phase == "integrated":
+            started = settling.pop(task_id, None)
+            if started is not None:
+                seconds = (datetime.fromisoformat(event["time"]) - started).total_seconds()
+                if seconds >= 0:
+                    integration_seconds.append(seconds)
+        elif phase in {"queued", "reserved", "starting", "running", "retry_wait", "cancelled", "failed"}:
+            settling.pop(task_id, None)
+
+    return {
+        "peak_recorded_running_workers": peak,
+        "settle_to_integrate_samples": len(integration_seconds),
+        "median_settle_to_integrate_seconds": round(median(integration_seconds), 3) if integration_seconds else None,
+    }
+
+
 def public_report(state):
     """Return evidence and identities without serializing prompts or config into reports."""
     report = {key: value for key, value in state.items() if key not in {"plan", "config"}}
     tasks = list(state["tasks"].values())
+    workers = [task for task in tasks if task["mode"] == "worktree" and not task["qa"]]
     attempts = [attempt.get("receipt", {}) for task in tasks for attempt in task["attempts"]]
     usage = {}
     for attempt in attempts:
@@ -85,9 +119,24 @@ def public_report(state):
             usage[key] = usage.get(key, 0) + value
     start = datetime.fromisoformat(state["created_at"])
     end = datetime.fromisoformat(state["updated_at"])
+    gate_receipts = [receipt for task in tasks for receipt in task.get("gates", {}).values()]
+    critical_path = state.get("scheduler", {}).get("critical_path_minutes", {})
+    planned_tasks = state.get("plan", {}).get("tasks")
     report["metrics"] = {
         "elapsed_seconds": round((end - start).total_seconds(), 3),
-        "worker_attempts": len(attempts), "failed_tasks": sum(task["status"] == "failed" for task in tasks),
+        "run_accepted": state["status"] == "accepted",
+        "integrated_worker_tasks": sum(task["status"] == "integrated" for task in workers),
+        "failed_tasks": sum(task["status"] == "failed" for task in tasks),
+        "planned_seats": len({task["seat"] for task in tasks}),
+        "worker_attempt_seats": len({task["seat"] for task in workers if task["attempts"]}),
+        "worker_attempts": len(attempts),
+        "observed_worker_attempts": sum(bool(receipt) for receipt in attempts),
+        "qa_evaluation_seats": len({task["seat"] for task in tasks if task["qa"] and task["status"] in {"verified", "failed"}}),
+        "planned_dependency_edges": sum(len(task["needs"]) for task in planned_tasks) if planned_tasks is not None else None,
+        "dependency_edges_with_evidence": sum(len(task.get("dependency_evidence", {})) for task in tasks),
+        "gate_outcomes": {phase: sum(receipt["status"] == phase for receipt in gate_receipts) for phase in ("passed", "failed")},
+        "estimated_critical_path_minutes": max(critical_path.values(), default=None),
+        **_worker_timeline(state.get("history", [])),
         "reported_usage": usage or None,
         "reported_cost_usd": sum(attempt["reported_cost_usd"] for attempt in attempts)
         if attempts and all("reported_cost_usd" in attempt for attempt in attempts) else None,

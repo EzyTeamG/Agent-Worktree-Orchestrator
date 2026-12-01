@@ -70,7 +70,22 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 A task specifies `id`, `product`, `seat`, `monitor`, `mode`, `status`, `needs`, and `writes`. Use literal repository-relative paths or directories for `writes`, and task IDs for `needs`. Start a new run with queued worktree tasks. Add a `prompt`, focused `checks`, and optional `provider` (`codex` or `claude`) to implementation tasks. The runner checks ownership before collecting worker changes on the assigned branch. Coordination tasks using `pane` mode require a human handoff. [Product Studio operations](studio-operations.md)
 
-A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. An assignment without its own commands references the required `final_checks` and becomes verified only when those checks pass. Reserve time for independent human or agent review when project policy or the task calls for it.
+A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. A QA assignment without commands or with the exact `final_checks` command list shares the final check observation on that candidate. Required intermediate and final checks retain separate receipts. Reserve time for independent human or agent review when project policy or the task calls for it.
+
+### Dispatch using evidence
+
+Add `estimated_minutes` and optional `priority` (0–100) to implementation tasks. The runner chooses ready tasks on the longest estimated downstream path first. Priority breaks ties, followed by plan order. Estimates default to one minute and can be recalibrated from run reports. Add a list of observable `acceptance` criteria and an independent `reviewer` seat to pass that context to the implementation worker. The reviewer field is an assignment for the CTO or lead to follow up on. Use repository-required approval and validation procedures.
+
+Use `dependency_gates` to name the condition for a specific ID already listed in `needs`. For example, a client with `"needs": ["api"]` can set `"dependency_gates": {"api": "handoff_verified"}`. Add the matching check fields to `api`, the producer. Existing untyped dependencies release after integration in AWO. The standalone planner still requires accepted upstream tasks from its plan input.
+
+| Gate | Evidence required from the producer |
+| --- | --- |
+| `contract_verified` | `contract_paths` names regular tracked files on the run's base SHA. `contract_checks` verify the published contract in the QA checkout before implementation starts. Publish a new base for an incompatible revision. Planned writes over any of these paths are rejected. |
+| `handoff_verified` | `handoff_checks` verify the producer's collected commit. The consumer starts from a checkout that contains that pin while the producer's task checks can continue. The consumer can integrate after all its producers integrate. |
+| `integrated` | The producer's changes exist in the local integration candidate. The runner records the producer's integration SHA as evidence. |
+| `accepted` | `acceptance_checks` run in the independent QA checkout on the producer's integrated candidate. This is scoped acceptance for that dependency. The completed run still requires its final checks. |
+
+Record the expected contract, handoff and rollout limits when planning. Keep provider choices and scope within the current authorization. [Leadership in practice](leadership-in-practice.md)
 
 ## Inspect and recover a run
 
@@ -81,7 +96,7 @@ awo resume --repo . --run my-run
 awo stop --repo . --run my-run
 ```
 
-Without `--run`, `status` and `report` list recorded runs. A run report records worker result SHAs, the candidate branch and SHA, and check exit status and duration. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
+Without `--run`, `status` and `report` list recorded runs. A report shows the candidate SHA, dependency pins, gate receipts, check exit status and duration, and whether QA accepted the run. Use recorded worker overlap, estimated critical path, observed wait from worker settlement to integration, and gate counts to compare pilots with equivalent work and checks. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
 
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 
