@@ -1,0 +1,139 @@
+"""Load and validate the public AWO configuration."""
+
+from copy import deepcopy
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import tomllib
+
+
+BACKENDS = ("native", "herdr", "auto")
+PROVIDERS = ("codex", "claude")
+DEFAULTS = {
+    "schema_version": 1,
+    "execution": {"backend": "native"},
+    "agents": {"default": "codex", "codex_bin": "codex", "claude_bin": "claude"},
+    "capacity": {"max_worktrees": 50, "initial_parallelism": 2, "min_free_disk_gib": 5},
+    "supervision": {
+        "poll_seconds": 1,
+        "timeout_seconds": 900,
+        "max_transient_retries": 0,
+        "retry_backoff_seconds": 10,
+    },
+    "herdr": {"binary": "herdr"},
+}
+
+
+def user_config_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    directory = Path(base).expanduser() if base else Path.home() / ".config"
+    return directory / "awo" / "config.toml"
+
+
+def _read_config(path: Path) -> dict:
+    if path.is_symlink():
+        raise ValueError(f"Config file must not be a symlink: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(descriptor, "rb") as stream:
+        mode = os.fstat(stream.fileno()).st_mode
+        if not stat.S_ISREG(mode) or (os.name == "posix" and mode & stat.S_IWOTH):
+            raise ValueError(f"Config file must be a regular file without world write access: {path}")
+        try:
+            return tomllib.load(stream)
+        except (UnicodeError, tomllib.TOMLDecodeError) as error:
+            line, column = getattr(error, "lineno", None), getattr(error, "colno", None)
+            position = f" at line {line}, column {column}" if line is not None else ""
+            raise ValueError(f"Invalid TOML in {path}{position}") from error
+
+
+def _choice(value, choices):
+    if value not in choices:
+        raise ValueError(f"must be one of {', '.join(choices)}")
+    return value
+
+
+def _integer(value, minimum, maximum=None):
+    if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+        bounds = f"between {minimum} and {maximum}" if maximum is not None else f"at least {minimum}"
+        raise ValueError(f"must be an integer {bounds}")
+    return value
+
+
+def _number(value, *, allow_zero):
+    if (type(value) not in (int, float)
+            or (type(value) is float and not math.isfinite(value))
+            or value < 0 or (not allow_zero and value == 0)):
+        details = "nonnegative" if allow_zero else "positive"
+        raise ValueError(f"must be a finite {details} number")
+    return value
+
+
+def _binary(value, directory):
+    if not isinstance(value, str) or not value.strip() or any(ord(char) < 32 for char in value):
+        raise ValueError("must be an executable name or path")
+    if os.sep in value or (os.altsep and os.altsep in value) or value.startswith("~"):
+        executable = Path(value).expanduser()
+        return os.path.abspath(directory / executable)
+    return value
+
+
+def _validated(field, value, directory):
+    if field == "execution.backend":
+        return _choice(value, BACKENDS)
+    if field == "agents.default":
+        return _choice(value, PROVIDERS)
+    if field in ("agents.codex_bin", "agents.claude_bin", "herdr.binary"):
+        return _binary(value, directory)
+    if field in ("capacity.max_worktrees", "capacity.initial_parallelism"):
+        return _integer(value, 1, 50)
+    if field == "supervision.max_transient_retries":
+        return _integer(value, 0)
+    return _number(value, allow_zero=field in (
+        "capacity.min_free_disk_gib", "supervision.retry_backoff_seconds",
+    ))
+
+
+def _known_key(key, allowed):
+    if key not in allowed:
+        label = repr(key) if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key) else "(redacted)"
+        raise ValueError(f"Unknown config key {label}")
+
+
+def _merge(config: dict, values: dict, source: Path):
+    try:
+        for section, table in values.items():
+            _known_key(section, config)
+            if section == "schema_version":
+                if type(table) is not int or table != DEFAULTS["schema_version"]:
+                    raise ValueError("schema_version must be 1")
+                continue
+            if not isinstance(table, dict):
+                raise ValueError(f"{section} must be a table")
+            for key, value in table.items():
+                _known_key(key, config[section])
+                field = f"{section}.{key}"
+                try:
+                    config[section][key] = _validated(field, value, source.parent)
+                except (ValueError, RuntimeError) as error:
+                    raise ValueError(f"{field} {error}") from error
+    except ValueError as error:
+        raise ValueError(f"{source}: {error}") from error
+
+
+def load_config(repo: Path, *, backend: str | None = None) -> dict:
+    """Return a fresh config, applying user, project and explicit settings in order."""
+    config = deepcopy(DEFAULTS)
+    for path in (user_config_path(), repo / "awo.toml"):
+        _merge(config, _read_config(path), path)
+    if backend is not None:
+        config["execution"]["backend"] = _choice(backend, BACKENDS)
+    capacity = config["capacity"]
+    if capacity["initial_parallelism"] > capacity["max_worktrees"]:
+        raise ValueError("capacity.initial_parallelism must not exceed capacity.max_worktrees")
+    return config

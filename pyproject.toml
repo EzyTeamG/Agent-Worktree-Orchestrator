@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-worktree-orchestrator"
+dynamic = ["version"]
+description = "Coordinate coding agents across Git worktrees"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+
+[project.urls]
+Repository = "https://github.com/EzyTeamG/herdr-worktree-orchestrator"
+
+[project.scripts]
+awo = "awo.cli:main"
+
+[tool.setuptools]
+py-modules = ["scripts.studio_plan", "scripts.worktree_slots"]
+
+[tool.setuptools.dynamic]
+version = {attr = "awo.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["awo", "awo.*", "assets"]
+
+[tool.setuptools.package-data]
+assets = ["roster.json", "team-skills/*.md"]

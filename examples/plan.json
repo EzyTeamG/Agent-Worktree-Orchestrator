@@ -1,0 +1,47 @@
+{
+  "run": "studio-regression-coverage",
+  "worktree_limit": 4,
+  "parallel_implementation": true,
+  "baseline_checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]],
+  "tasks": [
+    {
+      "id": "planner-coverage",
+      "product": "orchestrator",
+      "seat": "EMP-008",
+      "monitor": "EMP-007",
+      "mode": "worktree",
+      "status": "queued",
+      "needs": [],
+      "writes": ["tests/test_studio_plan.py"],
+      "provider": "codex",
+      "prompt": "Add a regression test for a cycle in the Product Studio task graph. Commit your change and record the focused test result.",
+      "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_studio_plan.py"]]
+    },
+    {
+      "id": "reservation-coverage",
+      "product": "orchestrator",
+      "seat": "EMP-009",
+      "monitor": "EMP-007",
+      "mode": "worktree",
+      "status": "queued",
+      "needs": [],
+      "writes": ["tests/test_worktree_slots.py"],
+      "prompt": "Add a regression test that verifies the reservation command rejects the primary repository path. Commit your change and record the focused test result.",
+      "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_worktree_slots.py"]]
+    },
+    {
+      "id": "qa",
+      "product": "orchestrator",
+      "seat": "EMP-047",
+      "monitor": "EMP-046",
+      "mode": "worktree",
+      "status": "queued",
+      "needs": ["planner-coverage", "reservation-coverage"],
+      "writes": [],
+      "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]]
+    }
+  ],
+  "final_checks": [
+    ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
+  ]
+}
