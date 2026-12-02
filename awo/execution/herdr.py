@@ -355,7 +355,8 @@ def poll(job: Path, *, binary: str | None = None) -> dict:
             return {"status": "succeeded", "completion_seq": completion, **evidence}
         if agent_status == "blocked":
             raise HerdrError("The Herdr job agent is waiting for input.")
-        if agent_status not in {"idle", "done", "working"}:
+        # Herdr can briefly lose status classification while the same pane is active.
+        if agent_status not in {"idle", "done", "working", "unknown"}:
             raise HerdrError("Herdr could not classify the job agent.")
         if time.time() >= state["deadline"]:
             raise HerdrError("Herdr did not confirm completion before the job deadline.")

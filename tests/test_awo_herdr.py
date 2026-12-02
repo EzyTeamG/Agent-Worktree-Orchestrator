@@ -175,6 +175,18 @@ class HerdrAdapterTests(unittest.TestCase):
             self.assertEqual(herdr.poll(self.job)["status"], "unknown")
         self.cli.assert_not_called()
 
+    def test_temporary_unknown_status_waits_for_the_same_agent_until_deadline(self):
+        self.start()
+        self.agent.update(agent_status="unknown", state_change_seq=5)
+        self.assertEqual(herdr.poll(self.job)["status"], "running")
+        with patch.object(herdr.time, "time", return_value=10**10):
+            expired = herdr.poll(self.job)
+        self.assertEqual(expired["status"], "unknown")
+        self.assertIn("deadline", expired["reason"])
+        self.agent.update(agent_status="done", completion_seq=6, state_change_seq=6)
+        self.assertEqual(herdr.poll(self.job)["status"], "succeeded")
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
     def test_preexisting_workspace_or_open_race_cannot_be_targeted(self):
         self.preexisting_workspace = True
         with self.assertRaisesRegex(herdr.HerdrError, "already open"):
