@@ -107,7 +107,8 @@ class EngineerModelRunTests(unittest.TestCase):
         plan = self.fixture.plan("preview-models", list(tasks.values()), final_files=())
 
         with patch.object(model_catalog, "latest_codex_luna") as catalog:
-            preview = engine.validate_plan(self.fixture.repo, plan, self.fixture.config, runnable=True)
+            preview = engine.validate_plan(self.fixture.repo, plan, self.fixture.config, runnable=True,
+                                           allow_mixed_providers=True)
 
         catalog.assert_not_called()
         self.assertEqual(preview["engineering_models"], {
@@ -129,7 +130,7 @@ class EngineerModelRunTests(unittest.TestCase):
                                  final_files=("backend.txt", "frontend.txt", "fullstack.txt"), parallel=True)
 
         with patch.object(model_catalog, "latest_codex_luna", return_value=LUNA) as catalog:
-            result = engine.run(self.fixture.repo, plan, self.fixture.config)
+            result = engine.run(self.fixture.repo, plan, self.fixture.config, allow_mixed_providers=True)
 
         catalog.assert_called_once_with(self.fixture.config["agents"]["codex_bin"])
         self.assertEqual(result["status"], "accepted", result)
@@ -149,7 +150,7 @@ class EngineerModelRunTests(unittest.TestCase):
         plan = self.fixture.plan("fixed-models", [codex, claude], final_files=("backend.txt", "frontend.txt"))
 
         with patch.object(model_catalog, "latest_codex_luna") as catalog:
-            result = engine.run(self.fixture.repo, plan, self.fixture.config)
+            result = engine.run(self.fixture.repo, plan, self.fixture.config, allow_mixed_providers=True)
 
         catalog.assert_not_called()
         self.assertEqual(result["status"], "accepted", result)
