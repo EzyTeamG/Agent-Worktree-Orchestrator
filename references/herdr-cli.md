@@ -15,6 +15,8 @@ The adapter checks for an inherited `HERDR_ENV=1`, a responsive inherited local 
 
 The runner creates and reserves the Git checkout. The adapter prefers the verified source workspace of the calling pane for the target repository. It opens a dedicated worktree workspace without taking focus and checks the live workspace, tab, pane, terminal, and checkout before dispatch. Review trust or permission requests in the pane under the project's rules. The runner verifies Git and QA evidence after the agent settles.
 
+If Codex shows a first-use review for the Herdr integration hook, complete the review in a Codex pane before launching an AWO run. Check the hook's source before approving it.
+
 After final acceptance, AWO closes a workspace it created only when the current Herdr session confirms checkout and agent identity and the same completed turn. A workspace with another pane, new activity, or ambiguous evidence is retained with its checkout. Closing an eligible workspace releases the Herdr view before AWO checks the Git checkout again for safe removal. [Herdr workspace and worktree commands](https://herdr.dev/tui/docs/cli-reference/#worktrees) · [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run)
 
 Herdr TUI 0.9.5 does not provide a verified worker stop through this adapter. If `awo stop` cannot confirm cancellation, inspect the agent, pane, and checkout in Herdr before deciding how to continue. Preserve the checkout and any unmerged changes. See [Local Herdr plugin](local-plugins.md) for optional Herdr workspace diagnostics and run status.

@@ -182,16 +182,22 @@ def retire_checkout(repo, path, identity):
         _private_directory(folder.parent, identity["device"])
         _private_directory(folder, identity["device"])
     if _exists(registered):
-        if _exists(retained) or git.checkout_identity(registered) != identity or registered not in git.worktrees(repo):
+        if _exists(retained) or not _same_checkout_files(registered, identity):
             raise RuntimeError("The relocated checkout does not match its original Git registration.")
         if checkout_in_use(registered):
             raise RuntimeError("A local process still uses the relocated checkout.")
+        pointer = registered / ".git"
+        if _exists(pointer):
+            if git.checkout_identity(registered) != identity or registered not in git.worktrees(repo):
+                raise RuntimeError("The relocated checkout does not match its original Git registration.")
+            # Save the original pointer bytes before the checkout becomes an archive.
+            pointer.rename(folder / "git-pointer")
         registered.rename(retained)
     if not _same_checkout_files(retained, identity):
         raise RuntimeError("The retained checkout data could not be verified.")
     pointer = retained / ".git"
     if _exists(pointer):
-        # Keep the original bytes without leaving a live Git entry point in archived files.
+        # Resume archives created before retirement detached Git metadata.
         pointer.rename(folder / "git-pointer")
     _unregister(repo, folder, registered, identity)
     return retained
