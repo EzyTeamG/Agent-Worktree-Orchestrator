@@ -117,7 +117,12 @@ def _same_checkout_files(path, identity):
         return False
     try:
         prefix = "gitdir: "
-        link = _pointer(path / ".git")
+        original = path / ".git"
+        saved = path.parent / "git-pointer"
+        if _exists(original) and _exists(saved):
+            return False
+        link = _pointer(saved if _exists(saved) else original)
+        # A relative Git pointer is still interpreted from its original parent.
         return link.startswith(prefix) and (path / link.removeprefix(prefix)).resolve() == Path(identity["git_dir"])
     except (OSError, KeyError, RuntimeError, TypeError):
         return False
@@ -139,7 +144,8 @@ def _unregister(repo, folder, registered, identity):
     admin = Path(identity["git_dir"])
     entry = git.worktrees(repo).get(registered)
     if entry is None:
-        if _exists(admin):
+        # Git can assign this admin directory name to a different checkout after removal.
+        if _exists(admin) and (admin / _pointer(admin / "gitdir")).resolve() == registered / ".git":
             raise RuntimeError("The retired checkout has an unexpected Git registration.")
         return
     info = admin.lstat()
@@ -183,5 +189,9 @@ def retire_checkout(repo, path, identity):
         registered.rename(retained)
     if not _same_checkout_files(retained, identity):
         raise RuntimeError("The retained checkout data could not be verified.")
+    pointer = retained / ".git"
+    if _exists(pointer):
+        # Keep the original bytes without leaving a live Git entry point in archived files.
+        pointer.rename(folder / "git-pointer")
     _unregister(repo, folder, registered, identity)
     return retained
