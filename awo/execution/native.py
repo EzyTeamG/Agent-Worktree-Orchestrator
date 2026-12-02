@@ -12,7 +12,7 @@ import threading
 import time
 from pathlib import Path
 
-from awo.agents import stdin_command, valid_session_id
+from awo.agents import stdin_command, valid_model_id, valid_session_id
 
 
 _TERMINAL = ("succeeded", "failed", "cancelled")
@@ -88,6 +88,8 @@ def _terminal(job: Path) -> dict:
         sanitized["exit_code"] = result["exit_code"]
     if valid_session_id(result.get("session_id")):
         sanitized["session_id"] = result["session_id"]
+    if valid_model_id(result.get("reported_model")):
+        sanitized["reported_model"] = result["reported_model"]
     if usage := _usage(result.get("usage")):
         sanitized["usage"] = usage
     if (delay := result.get("retry_after_seconds")) is not None and _delay(delay):
@@ -259,6 +261,7 @@ class _Observation:
     def __init__(self, provider: str):
         self.provider = provider
         self.session_id = None
+        self.reported_model = None
         self.completion = None
         self.failure = None
         self.failure_hint = None
@@ -281,6 +284,10 @@ class _Observation:
         if not isinstance(event, dict):
             return
         event_type = event.get("type")
+        if ((self.provider == "codex" and event_type == "thread.started")
+                or (self.provider == "claude" and event_type == "system" and event.get("subtype") == "init")):
+            if valid_model_id(event.get("model")):
+                self.reported_model = event["model"]
         if event_type in {"turn.failed", "error", "result"}:
             details = event.get("error")
             values = (details, event) if isinstance(details, dict) else (event,)
@@ -462,6 +469,8 @@ def _worker() -> None:
         result = {"status": "failed", "failure_kind": "supervisor_error"}
     if observation is not None and observation.session_id:
         result["session_id"] = observation.session_id
+    if observation is not None and observation.reported_model:
+        result["reported_model"] = observation.reported_model
     if observation is not None and observation.usage:
         result["usage"] = observation.usage
     if observation is not None and observation.retry_after is not None:

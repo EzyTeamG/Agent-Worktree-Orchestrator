@@ -109,7 +109,8 @@ class NativeEngineAcceptanceTests(unittest.TestCase):
         self.fixtures = self.root / "fixtures"
         self.fixtures.mkdir()
 
-        git_environment = patch.dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        git_environment = patch.dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                                     CODEX_SESSION_ID="", CODEX_THREAD_ID="", CLAUDECODE="")
         git_environment.start()
         self.addCleanup(git_environment.stop)
         self.git("init", "-b", "main")
@@ -176,19 +177,19 @@ class NativeEngineAcceptanceTests(unittest.TestCase):
         }
 
     @contextmanager
-    def background_run(self, plan):
+    def background_run(self, plan, **authorization):
         launcher = """
 import json
 import sys
 from awo import engine
-repo, plan, config = json.load(sys.stdin)
-print(json.dumps(engine.run(repo, plan, config)))
+repo, plan, config, authorization = json.load(sys.stdin)
+print(json.dumps(engine.run(repo, plan, config, **authorization)))
 """
         with subprocess.Popen(
             [sys.executable, "-B", "-c", launcher], cwd=PROJECT, text=True,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ) as supervisor:
-            supervisor.stdin.write(json.dumps([str(self.repo), plan, self.config]))
+            supervisor.stdin.write(json.dumps([str(self.repo), plan, self.config, authorization]))
             supervisor.stdin.close()
             supervisor.stdin = None
             try:
@@ -230,7 +231,7 @@ print(json.dumps(engine.run(repo, plan, config)))
         (self.repo / "personal.txt").write_text("untracked local data\n", encoding="utf-8")
         control_status = self.git("status", "--porcelain")
         with patch.dict(os.environ, HERDR_ENV="fixture-herdr-session"):
-            result = engine.run(self.repo, plan, self.config)
+            result = engine.run(self.repo, plan, self.config, allow_mixed_providers=True)
 
         self.assertEqual(result["status"], "accepted", result)
         candidate = result["candidate_sha"]
@@ -305,7 +306,7 @@ print(json.dumps(engine.run(repo, plan, config)))
         first = self.task("first", "EMP-008")
         slow = self.task("slow", "EMP-009", provider="claude", needs=("first",))
         plan = self.plan("restart", [first, slow], final_files=("first.txt", "slow.txt"))
-        with self.background_run(plan) as supervisor:
+        with self.background_run(plan, allow_mixed_providers=True) as supervisor:
             self.wait_for_receipt(supervisor, "restart", "slow", lambda receipt: receipt.get("session_id") == CLAUDE_SESSION)
             stopped = engine.stop(self.repo, "restart")
             self.assertIn(stopped["status"], {"stopping", "stopped"}, stopped)

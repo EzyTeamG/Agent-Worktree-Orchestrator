@@ -6,25 +6,59 @@ Read this reference only when creating, opening, listing, or removing Herdr work
 
 ## Create or open a checkout
 
-The CLI accepts a parent `--workspace ID` or repository `--cwd PATH`; do not pass both. `worktree create` supports `--branch`, `--base`, `--path`, a label, and focus options. When using the reserved path from the capacity registry, pass it explicitly with `--path`.
+Reserve the exact checkout path before assigning a parallel worker. Read `git worktree list --porcelain` and `herdr workspace list`. Choose the project source by its workspace ID, and confirm that Herdr resolves it to the expected Git repository. If the calling pane is a linked worktree, use the parent ID returned by the inventory. If no source workspace exists, pass the verified main checkout with `--cwd`.
 
 ```bash
-created=$(herdr worktree create \
-  --cwd "$ROOT" --branch "$BRANCH" --base "$BASE_SHA" \
-  --path "$WT_PATH" --no-focus) || exit 1
-pane=$(printf '%s\n' "$created" | jq -er '.result.root_pane.pane_id | strings | select(length > 0)') || exit 1
-herdr pane get "$pane" >/dev/null
+common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir) || exit 1
+source=(--workspace "$SOURCE_WS")
+# If the repository has no source workspace, use source=(--cwd "$ROOT").
+herdr worktree list "${source[@]}" |
+  jq -e --arg repo "$common" --arg parent "${SOURCE_WS:-}" '
+    .result.source | .repo_key == $repo and (.source_workspace_id // "") == $parent
+  ' || exit 1
 ```
 
-Creation makes a Git worktree, opens it as a Herdr workspace, and groups it with the parent repository workspace. If the branch already exists locally, Herdr checks it out; otherwise it creates the branch from `--base` or `HEAD`. Without `--path`, the checkout location comes from configured `worktrees.directory`.
-
-Use `worktree open` to link an existing checkout; it does not create or recreate it:
+Create when the reserved path has no checkout. Otherwise, inspect the inventory for `open_workspace_id` and open the existing checkout only if it is closed. Use `--no-focus` for background work.
 
 ```bash
-herdr worktree open --cwd "$ROOT" --path "$WT_PATH" --no-focus
+result=$(herdr worktree create "${source[@]}" --branch "$BRANCH" \
+  --base "$BASE_SHA" --path "$WT_PATH" --no-focus) || exit 1
+
+# For an existing checkout that is closed in Herdr:
+# result=$(herdr worktree open "${source[@]}" --path "$WT_PATH" --no-focus) || exit 1
 ```
 
-Inspect `git worktree list --porcelain` and Herdr's workspace/worktree lists before opening or creating. Parse IDs from a successful command response rather than guessing them.
+Use the response IDs to read the workspace and pane back from Herdr. Compare their identities and paths before starting an agent. This example assumes canonical absolute paths and a checkout with an assigned branch and pinned starting commit.
+
+```bash
+workspace=$(jq -er '.result | select(.type == "worktree_created" or
+  (.type == "worktree_opened" and .already_open == false)) | .workspace.workspace_id' <<<"$result") || exit 1
+test "$workspace" != "${SOURCE_WS:-}" || exit 1
+tab=$(jq -er '.result.tab.tab_id' <<<"$result") || exit 1
+pane=$(jq -er '.result.root_pane.pane_id' <<<"$result") || exit 1
+terminal=$(jq -er '.result.root_pane.terminal_id' <<<"$result") || exit 1
+
+herdr worktree list "${source[@]}" |
+  jq -e --arg repo "$common" --arg parent "${SOURCE_WS:-}" --arg path "$WT_PATH" --arg id "$workspace" --arg branch "$BRANCH" '
+    .result | .source.repo_key == $repo
+      and ($parent == "" or .source.source_workspace_id == $parent)
+      and any(.worktrees[]; .path == $path and .open_workspace_id == $id and .branch == $branch)
+  ' || exit 1
+herdr workspace get "$workspace" |
+  jq -e --arg id "$workspace" --arg tab "$tab" --arg repo "$common" --arg path "$WT_PATH" '
+    .result.workspace | .workspace_id == $id and .active_tab_id == $tab
+      and .worktree.is_linked_worktree and .worktree.repo_key == $repo and .worktree.checkout_path == $path
+  ' || exit 1
+herdr pane get "$pane" |
+  jq -e --arg id "$workspace" --arg tab "$tab" --arg pane "$pane" --arg terminal "$terminal" --arg path "$WT_PATH" '
+    .result.pane | .workspace_id == $id and .tab_id == $tab and .pane_id == $pane and .terminal_id == $terminal
+      and .cwd == $path and (.foreground_cwd // .cwd) == $path
+  ' || exit 1
+test "$(git -C "$WT_PATH" symbolic-ref --short HEAD)" = "$BRANCH" || exit 1
+test "$(git -C "$WT_PATH" rev-parse HEAD)" = "$BASE_SHA" || exit 1
+```
+
+For the `--cwd` case, use the same selector in the inventory checks until Herdr reports a source workspace ID. For an already-open checkout, inspect that workspace and its live pane directly and confirm the same Git and Herdr placement before considering reuse. Herdr uses the existing tip when the branch already exists, even when `--base` is supplied. On a mismatch or timeout, reconcile the checkout and workspace inventories before retrying.
 
 ## Close and remove safely
 

@@ -4,7 +4,7 @@
 
 Git worktrees share the repository object store but **each checkout materializes its own tracked working files**. Ignored/untracked dependencies, build folders, logs, caches and research datasets are generally not copied by Git worktree itself, but may grow independently when commands run. Do not multiply total current directory size as if it were all tracked, and do not promise a zero-cost checkout. For huge repositories do a read-only footprint audit, inspect `git ls-files`, `git count-objects -vH`, disk free and representative checkout before scaling. Avoid expensive recursive scans by default on multi-hundred-thousand-file projects.
 
-Do not delete old data/evidence, training outputs, large artifact folders, caches, local Docker volumes, or Git worktrees without identifying owners, retention requirements, backup and exact user authorization. No `git clean -fdx`, worktree `remove --force`, aggressive Git pruning or shared cache wiping as routine recovery.
+For manual cleanup of existing data, identify ownership, retention requirements, backup, and exact user authorization before deleting evidence, training outputs, artifact folders, caches, local Docker volumes, or Git worktrees. Avoid `git clean -fdx`, worktree `remove --force`, aggressive Git pruning, and shared cache wiping as routine recovery.
 
 ## Worktree identity / branch rules
 
@@ -17,6 +17,10 @@ Do not delete old data/evidence, training outputs, large artifact folders, cache
 ## Merge gate
 
 For each reviewed branch, record the base SHA, changed files, diff summary, dependency changes, test evidence, and any required approval. Integrate one branch at a time into the candidate. Confirm contracts and run focused checks after each integration. Run the complete relevant acceptance set on a fixed final candidate SHA. Separate verified facts from claimed success.
+
+## Worktree retention
+
+After acceptance, AWO checks the saved identity of each checkout it created, the exact Git state, and completion evidence. It moves eligible checkout contents into a private recovery location before removing the Git registration. Git branches and run evidence remain available. Worktrees with ignored or untracked files, local edits, changed identity, active work, or incomplete integration remain in place for review. Use the run report and preview to inspect the outcome and locate preserved contents. [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run) · [Git worktree](https://git-scm.com/docs/git-worktree)
 
 ## Side-effect isolation
 

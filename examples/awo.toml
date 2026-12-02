@@ -7,6 +7,9 @@ backend = "native"
 default = "codex"
 codex_bin = "codex"
 claude_bin = "claude"
+# Set alternatives in the user config. Use an empty string to defer to the provider.
+codex_engineering_model = "latest-luna"
+claude_engineering_model = "sonnet"
 
 [capacity]
 max_worktrees = 4

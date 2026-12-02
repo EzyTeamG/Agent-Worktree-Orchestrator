@@ -16,7 +16,6 @@
       "estimated_minutes": 4,
       "reviewer": "EMP-007",
       "acceptance": ["The cycle case is rejected by the existing plan validator."],
-      "provider": "codex",
       "prompt": "Add a regression test for a cycle in the Product Studio task graph. Commit your change and record the focused test result.",
       "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_studio_plan.py"]]
     },
