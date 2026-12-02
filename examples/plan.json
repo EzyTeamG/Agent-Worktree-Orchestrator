@@ -13,7 +13,9 @@
       "status": "queued",
       "needs": [],
       "writes": ["tests/test_studio_plan.py"],
-      "provider": "codex",
+      "estimated_minutes": 4,
+      "reviewer": "EMP-007",
+      "acceptance": ["The cycle case is rejected by the existing plan validator."],
       "prompt": "Add a regression test for a cycle in the Product Studio task graph. Commit your change and record the focused test result.",
       "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_studio_plan.py"]]
     },
@@ -26,6 +28,7 @@
       "status": "queued",
       "needs": [],
       "writes": ["tests/test_worktree_slots.py"],
+      "estimated_minutes": 3,
       "prompt": "Add a regression test that verifies the reservation command rejects the primary repository path. Commit your change and record the focused test result.",
       "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_worktree_slots.py"]]
     },
@@ -37,8 +40,7 @@
       "mode": "worktree",
       "status": "queued",
       "needs": ["planner-coverage", "reservation-coverage"],
-      "writes": [],
-      "checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]]
+      "writes": []
     }
   ],
   "final_checks": [

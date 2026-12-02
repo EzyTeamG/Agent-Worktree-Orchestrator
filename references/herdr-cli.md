@@ -13,7 +13,11 @@ awo run --repo . --plan /path/to/plan.json --backend herdr --dry-run
 
 The adapter checks for an inherited `HERDR_ENV=1`, a responsive inherited local socket, and a compatible Herdr TUI client and server at version 0.9.5 or newer. Start the lead from an actual Herdr pane. Never set `HERDR_ENV` yourself. Use `herdr --version`, `herdr --skill`, and the installed command help for your version. Herdr App/herdr-core has its own runtime.
 
-The runner creates and reserves the Git checkout. The adapter opens the checkout in Herdr without focusing it and starts a named interactive agent. Review trust or permission requests in the pane under the project's rules. The runner verifies Git and QA evidence after the agent settles.
+The runner creates and reserves the Git checkout. The adapter prefers the verified source workspace of the calling pane for the target repository. It opens a dedicated worktree workspace without taking focus and checks the live workspace, tab, pane, terminal, and checkout before dispatch. Review trust or permission requests in the pane under the project's rules. The runner verifies Git and QA evidence after the agent settles.
+
+If Codex shows a first-use review for the Herdr integration hook, complete the review in a Codex pane before launching an AWO run. Check the hook's source before approving it.
+
+After final acceptance, AWO closes a workspace it created only when the current Herdr session confirms checkout and agent identity and the same completed turn. A workspace with another pane, new activity, or ambiguous evidence is retained with its checkout. Closing an eligible workspace releases the Herdr view before AWO checks the Git checkout again for safe removal. [Herdr workspace and worktree commands](https://herdr.dev/tui/docs/cli-reference/#worktrees) · [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run)
 
 Herdr TUI 0.9.5 does not provide a verified worker stop through this adapter. If `awo stop` cannot confirm cancellation, inspect the agent, pane, and checkout in Herdr before deciding how to continue. Preserve the checkout and any unmerged changes. See [Local Herdr plugin](local-plugins.md) for optional Herdr workspace diagnostics and run status.
 
@@ -32,32 +36,9 @@ git worktree list --porcelain
 
 From a shell outside Herdr, Git inspection is fine; **do not try to control the user's Herdr session**.
 
-## Link existing Git checkouts to Herdr
+## Create or open a worktree workspace
 
-1. List exact Git worktree paths via `git worktree list --porcelain`.
-2. Check current Herdr workspaces and linked worktrees (do not open duplicates).
-3. For a confirmed unlinked checkout:
-
-```bash
-opened=$(herdr worktree open --cwd "$ROOT" --path "$WT_PATH" --no-focus) || exit 1
-pane=$(printf '%s\n' "$opened" | jq -er '.result.root_pane.pane_id | strings | select(length > 0)') || exit 1
-herdr pane get "$pane" >/dev/null
-```
-
-Create/open commands return JSON; inspect live listings and path/branch association after parsing. A Git worktree might already be open under a different workspace: reuse it. Opening a checkout **does not import a Codex/Claude process running outside Herdr**. Never kill that external process just to see it in Herdr.
-
-## Create a checkout only when needed
-
-For assignment in a parallel run, reserve the path first using [Worktree capacity](worktree-capacity.md). Supply the reserved path explicitly.
-
-```bash
-created=$(herdr worktree create \
-  --cwd "$ROOT" --branch "$BRANCH" --base "$BASE_SHA" --path "$WT_PATH" --no-focus) || exit 1
-pane=$(printf '%s\n' "$created" | jq -er '.result.root_pane.pane_id | strings | select(length > 0)') || exit 1
-herdr pane get "$pane" >/dev/null
-```
-
-The working directory for new Herdr worktrees defaults to configured `worktrees.directory` (often `~/.herdr/worktrees`). A *pre-existing branch* changes `create` semantics. Never assume `--base` overrides the existing branch tip. Confirm branch, cwd, and HEAD; do not create nested worktrees.
+Use the [worktree placement procedure](herdr-worktrees.md#create-or-open-a-checkout) to verify the source workspace, the Git checkout, and the live destination before passing the pane ID to an agent. An existing workspace can be inspected without creating a duplicate. An agent already running outside Herdr keeps running in its original terminal.
 
 ## Start/identify agents
 

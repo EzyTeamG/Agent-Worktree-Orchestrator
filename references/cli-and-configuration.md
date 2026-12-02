@@ -27,6 +27,8 @@ backend = "native"
 default = "codex"
 codex_bin = "codex"
 claude_bin = "claude"
+codex_engineering_model = "latest-luna"
+claude_engineering_model = "sonnet"
 
 [capacity]
 max_worktrees = 50
@@ -48,11 +50,41 @@ request_timeout_seconds = 5
 ```
 
 - `native` is the default and works outside Herdr. Explicit `herdr` requires a compatible, reachable Herdr TUI session. Opt-in `auto` selects Herdr only when its capability check passes and uses native otherwise. The selected backend is fixed for an existing run. [Herdr CLI](herdr-cli.md)
-- Use `default = "claude"` for Claude Code by default, or set each implementation task's `provider` for a mixed run. Bare executable names resolve through `PATH`. Configure binary overrides in the user file. Relative paths resolve from that file's directory.
+- `agents.default` selects the default worker provider from a standalone shell. Active CTO sessions follow the [worker provider policy](#choose-worker-providers). Bare executable names resolve through `PATH`. Configure binary overrides in the user file. Relative paths resolve from that file's directory.
 - `initial_parallelism` limits simultaneous worker launches. The effective worktree budget is the lower of the plan and configuration caps and includes QA and integration. Set capacity within actual disk, host, and service limits. [Worktree capacity](worktree-capacity.md)
 - `min_free_memory_mib` and `max_checkout_disk_gib` enable optional admission thresholds. Zero disables the corresponding threshold. Memory uses Linux `MemAvailable`. The checkout cap counts allocated files under this run's checkout directory. Shared Git objects and provider caches are outside that measurement.
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Retries use bounded backoff with jitter and respect numeric delay hints exposed by the provider. A delay beyond the configured timeout requires review.
 - The optional `[herdr]` settings bound agent startup and prompt acknowledgement in seconds. An ambiguous acknowledgement holds the original assignment for reconciliation. The adapter opens background workspaces and uses inherited Herdr context. Configure Herdr itself separately. [Herdr configuration](https://herdr.dev/tui/docs/configuration/)
+
+### Choose worker providers
+
+Worker assignments inherit a recognizable CTO session's provider. `--lead-provider codex` and `--lead-provider claude` can identify the lead when the session is ambiguous or when a separate terminal runs AWO on the lead's behalf. Validation rejects a choice that conflicts with a recognized session. In a standalone shell with no lead, tasks with no `provider` use `agents.default`. Explicitly authorize both providers, or assignments to a provider other than the known lead, with `--allow-mixed-providers`.
+
+```bash
+awo plan validate --repo . --file /path/to/plan.json --lead-provider codex
+awo run --repo . --plan /path/to/plan.json --lead-provider codex --dry-run
+```
+
+For a user-authorized mixed run, add `--allow-mixed-providers` to validation and launch, and set `provider` on tasks that need the other CLI. Unspecified assignments continue to inherit the lead or the standalone default. QA check commands and manual coordination tasks do not count as autonomous provider assignments. Keep the same run-level choices from preview through launch. A plan field cannot authorize either switching providers or granting greater access.
+
+### Inherit verified lead permissions
+
+Native workers use scoped permissions by default. For a user-authorized run, `--inherit-full-access` checks the real CTO process and its full-access session before dispatch and again before resuming. Verification supports noninteractive Codex and Claude Code leads on Linux when the installed binary matches the running process and the lead explicitly started in bypass mode. AWO also checks the active session permissions. If it cannot verify the lead or the run uses Herdr, this option is rejected. A verified run passes YOLO mode to Codex workers and bypass-permissions mode to Claude Code workers as applicable. The option preserves project scope and ownership checks. [Codex CLI permissions](https://learn.chatgpt.com/docs/agent-approvals-security) · [Claude Code permission modes](https://code.claude.com/docs/en/permissions)
+
+Full-access verification currently requires a local Linux CTO process. For Claude Code, AWO requires a headless lead whose launch options and session record agree on bypass permissions. Use scoped workers from an interactive Claude Code session.
+
+### Select engineering models
+
+The engineering model settings apply to `worktree` assignments for the Backend Engineer, Frontend Engineer, and Full Stack Engineer seats. Each assignment uses the policy for its own provider, including mixed runs. The other seats use their normal provider settings.
+
+| Setting | Default behavior |
+| --- | --- |
+| `agents.codex_engineering_model` | `latest-luna` selects the newest supported Luna ID visible in the installed Codex CLI's model catalog. AWO looks up the model once for a new run that needs it and records the concrete ID on the task for dispatch and resume. A lookup without an available Luna returns an error before dispatch. [Codex models](https://learn.chatgpt.com/docs/models) · [Codex App Server](https://learn.chatgpt.com/docs/app-server) |
+| `agents.claude_engineering_model` | `sonnet` requests the current Sonnet selection from Claude Code. The client resolves the alias under its account and administrator settings. AWO retains the requested alias in the run. [Claude Code model configuration](https://code.claude.com/docs/en/model-config) |
+
+Set a concrete model ID in `${XDG_CONFIG_HOME:-~/.config}/awo/config.toml` to pin it or use `""` to defer to that provider's settings. Repository configuration can restate the defaults. Model overrides belong in the trusted user configuration. The native and optional Herdr backends pass the selected model to the provider. [Agent adapters](agent-adapters.md)
+
+Plan validation and dry runs show the configured `engineering_models` selectors. Starting a run resolves `latest-luna` and saves the selected ID in its task records. A native attempt includes `reported_model` in its receipt when the provider identifies the model in its startup event.
 
 ## Write a run plan
 
@@ -60,7 +92,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 | Field | Use |
 | --- | --- |
-| `run` | Unique run ID. Use it with `status`, `report`, `resume`, and `stop`. |
+| `run` | Unique run ID. Use it with `status`, `report`, `resume`, `stop`, and `cleanup`. |
 | `worktree_limit` | Plan capacity between 1 and 50, further limited by the runner configuration and open reservations. |
 | `parallel_implementation` | Enables parallel implementation and requires a dedicated QA assignment. |
 | `base_sha` | Optional starting commit. Review the selected Git base before launch. |
@@ -70,7 +102,22 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 A task specifies `id`, `product`, `seat`, `monitor`, `mode`, `status`, `needs`, and `writes`. Use literal repository-relative paths or directories for `writes`, and task IDs for `needs`. Start a new run with queued worktree tasks. Add a `prompt`, focused `checks`, and optional `provider` (`codex` or `claude`) to implementation tasks. The runner checks ownership before collecting worker changes on the assigned branch. Coordination tasks using `pane` mode require a human handoff. [Product Studio operations](studio-operations.md)
 
-A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. An assignment without its own commands references the required `final_checks` and becomes verified only when those checks pass. Reserve time for independent human or agent review when project policy or the task calls for it.
+A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. A QA assignment without commands or with the exact `final_checks` command list shares the final check observation on that candidate. Required intermediate and final checks retain separate receipts. Reserve time for independent human or agent review when project policy or the task calls for it.
+
+### Dispatch using evidence
+
+Add `estimated_minutes` and optional `priority` (0–100) to implementation tasks. The runner chooses ready tasks on the longest estimated downstream path first. Priority breaks ties, followed by plan order. Estimates default to one minute and can be recalibrated from run reports. Add a list of observable `acceptance` criteria and an independent `reviewer` seat to pass that context to the implementation worker. The reviewer field is an assignment for the CTO or lead to follow up on. Use repository-required approval and validation procedures.
+
+Use `dependency_gates` to name the condition for a specific ID already listed in `needs`. For example, a client with `"needs": ["api"]` can set `"dependency_gates": {"api": "handoff_verified"}`. Add the matching check fields to `api`, the producer. Existing untyped dependencies release after integration in AWO. The standalone planner still requires accepted upstream tasks from its plan input.
+
+| Gate | Evidence required from the producer |
+| --- | --- |
+| `contract_verified` | `contract_paths` names regular tracked files on the run's base SHA. `contract_checks` verify the published contract in the QA checkout before implementation starts. Publish a new base for an incompatible revision. Planned writes over any of these paths are rejected. |
+| `handoff_verified` | `handoff_checks` verify the producer's collected commit. The consumer starts from a checkout that contains that pin while the producer's task checks can continue. The consumer can integrate after all its producers integrate. |
+| `integrated` | The producer's changes exist in the local integration candidate. The runner records the producer's integration SHA as evidence. |
+| `accepted` | `acceptance_checks` run in the independent QA checkout on the producer's integrated candidate. This is scoped acceptance for that dependency. The completed run still requires its final checks. |
+
+Record the expected contract, handoff and rollout limits when planning. Keep provider choices and scope within the current authorization. [Leadership in practice](leadership-in-practice.md)
 
 ## Inspect and recover a run
 
@@ -81,8 +128,19 @@ awo resume --repo . --run my-run
 awo stop --repo . --run my-run
 ```
 
-Without `--run`, `status` and `report` list recorded runs. A run report records worker result SHAs, the candidate branch and SHA, and check exit status and duration. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
+Without `--run`, `status` and `report` list recorded runs. A report shows the candidate SHA, dependency pins, gate receipts, check exit status and duration, and whether QA accepted the run. A configured engineering assignment reports the model ID or provider alias passed to the CLI. Use recorded worker overlap, estimated critical path, observed wait from worker settlement to integration, and gate counts to compare pilots with equivalent work and checks. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
 
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
+
+## Clean up an accepted run
+
+After final QA accepts the candidate, AWO closes eligible worktrees it created. It verifies the checkout's recorded identity, exact Git state, the worker's completion, and the integrated candidate. It leaves checkouts in place when it finds untracked or ignored files, ambiguous ownership or activity, or failed work. Existing runs without recorded checkout ownership are retained. To protect data written during cleanup, AWO moves eligible checkout contents to a private recovery location before removing their Git registration. The report links the recovery path, and the retained contents still use disk space. Git branches and run evidence remain available. [Git worktree](https://git-scm.com/docs/git-worktree)
+
+```bash
+awo cleanup --repo . --run my-run --dry-run
+awo cleanup --repo . --run my-run
+```
+
+The preview shows the current candidates for closure. The second command retries cleanup for that accepted run and validates the candidates again. In Herdr, the original supported session is needed to close an eligible AWO-created workspace. Avoid interacting with that workspace during cleanup because Herdr closes it by ID after the liveness check. AWO retains the checkout when it cannot establish that its Herdr workspace has closed safely. [Herdr cleanup](herdr-cli.md#use-the-backend)

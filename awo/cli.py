@@ -11,7 +11,8 @@ import sys
 from scripts.worktree_slots import git_output
 
 from . import __version__
-from .config import BACKENDS, load_config
+from .config import BACKENDS, PROVIDERS, load_config
+from .provider_policy import detect_lead_provider
 
 
 def _add_repo(parser):
@@ -20,6 +21,22 @@ def _add_repo(parser):
 
 def _add_backend(parser):
     parser.add_argument("--backend", choices=BACKENDS, help="Override the configured execution backend")
+
+
+def _add_provider_policy(parser):
+    parser.add_argument("--lead-provider", choices=PROVIDERS, help="Identify the CTO's provider explicitly")
+    parser.add_argument("--allow-mixed-providers", action="store_true",
+                        help="Authorize worker providers beyond the single-provider default")
+    parser.add_argument("--inherit-full-access", action="store_true",
+                        help="Authorize Native workers to inherit a verified fully privileged lead's permissions")
+
+
+def _provider_policy(args):
+    return {
+        "lead_provider": detect_lead_provider(args.lead_provider),
+        "allow_mixed_providers": args.allow_mixed_providers,
+        "inherit_full_access": args.inherit_full_access,
+    }
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -39,11 +56,13 @@ def make_parser() -> argparse.ArgumentParser:
     plan_commands = plan.add_subparsers(required=True)
     validate = plan_commands.add_parser("validate", help="Validate a JSON plan without running it")
     _add_repo(validate)
+    _add_provider_policy(validate)
     validate.add_argument("--file", type=Path, required=True, help="JSON plan file")
 
     run = commands.add_parser("run", help="Start and supervise an orchestration run")
     _add_repo(run)
     _add_backend(run)
+    _add_provider_policy(run)
     run.add_argument("--plan", type=Path, required=True, help="JSON plan file")
     run.add_argument("--dry-run", action="store_true", help="Preview the run without executing it")
 
@@ -56,6 +75,11 @@ def make_parser() -> argparse.ArgumentParser:
         operation = commands.add_parser(command, help=help_text)
         _add_repo(operation)
         operation.add_argument("--run", required=command in {"resume", "stop"}, metavar="ID", help="Run ID")
+
+    cleanup = commands.add_parser("cleanup", help="Retry safe cleanup for an accepted run")
+    _add_repo(cleanup)
+    cleanup.add_argument("--run", required=True, metavar="ID", help="Run ID")
+    cleanup.add_argument("--dry-run", action="store_true", help="Preview cleanup without removing checkouts")
     return parser
 
 
@@ -157,22 +181,25 @@ def _dispatch(args) -> tuple[dict, int]:
     from . import engine
 
     if command == "plan":
-        return engine.validate_plan(repo, _read_plan(args.file), load_config(repo)), 0
+        return engine.validate_plan(repo, _read_plan(args.file), load_config(repo), **_provider_policy(args)), 0
     if command == "run":
         plan = _read_plan(args.plan)
+        policy = _provider_policy(args)
         config = load_config(repo, backend=args.backend)
         backend, herdr = _selected_backend(config)
         if backend == "herdr" and not herdr["available"]:
             raise ValueError(f"Herdr backend unavailable: {herdr['reason']}")
         config["execution"]["backend"] = backend
         if args.dry_run:
-            result = engine.validate_plan(repo, plan, config, runnable=True)
+            result = engine.validate_plan(repo, plan, config, runnable=True, **policy)
             return {**result, "dry_run": True, "backend": backend}, 0
-        result = engine.run(repo, plan, config)
+        result = engine.run(repo, plan, config, **policy)
     elif command in {"status", "report"}:
         return engine.status(repo, args.run), 0
     elif command == "resume":
         result = engine.resume(repo, args.run)
+    elif command == "cleanup":
+        result = engine.cleanup(repo, args.run, dry_run=args.dry_run)
     else:
         return engine.stop(repo, args.run), 0
     return result, int(result.get("status") in {"failed", "blocked"})

@@ -4,35 +4,65 @@ import re
 
 
 _SESSION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127}")
 
 
 def valid_session_id(value):
     return isinstance(value, str) and _SESSION_ID.fullmatch(value) is not None
 
 
+def valid_model_id(value):
+    return isinstance(value, str) and _MODEL_ID.fullmatch(value) is not None
+
+
+def model_options(model):
+    if model is None:
+        return []
+    if not valid_model_id(model):
+        raise ValueError("Expected a provider model name or alias.")
+    return ["--model", model]
+
+
+def full_access_options(provider):
+    if provider == "codex":
+        return ["--dangerously-bypass-approvals-and-sandbox"]
+    if provider == "claude":
+        return ["--dangerously-skip-permissions"]
+    raise ValueError("unsupported agent provider")
+
+
 def command(
-    provider: str, binary: str, prompt: str, session_id: str | None = None, *, read_only: bool = False,
+    provider: str, binary: str, prompt: str, session_id: str | None = None, *,
+    read_only: bool = False, model: str | None = None, full_access: bool = False,
 ) -> list[str]:
     """Return an argv that can run directly or be sent to the native supervisor."""
     if session_id is not None and not valid_session_id(session_id):
         raise ValueError("provider session ID must be a UUID")
+    if read_only and full_access:
+        raise ValueError("read-only workers cannot inherit full access")
     if provider == "codex":
         sandbox = "read-only" if read_only else "workspace-write"
         argv = [binary, "exec"]
         if session_id:
-            argv += ["resume", "-c", f'sandbox_mode="{sandbox}"']
+            argv.append("resume")
+        if full_access:
+            argv += full_access_options(provider)
         else:
-            argv += ["--sandbox", sandbox]
-        argv += ["-c", 'approval_policy="never"', "--json", "--"]
+            argv += ["-c", f'sandbox_mode="{sandbox}"'] if session_id else ["--sandbox", sandbox]
+        argv += model_options(model)
+        if not full_access:
+            argv += ["-c", 'approval_policy="never"']
+        argv += ["--json", "--"]
         return argv + ([session_id] if session_id else []) + [prompt]
     if provider == "claude":
-        argv = [
-            binary, "--print", "--output-format", "stream-json", "--verbose",
-            "--permission-mode", "plan" if read_only else "acceptEdits", "--permission-prompts", "none",
-        ]
+        argv = [binary, "--print", "--output-format", "stream-json", "--verbose"]
+        if full_access:
+            argv += full_access_options(provider)
+        else:
+            argv += ["--permission-mode", "plan" if read_only else "acceptEdits", "--permission-prompts", "none"]
         if session_id:
             argv += ["--resume", session_id]
-        return argv + ["--", prompt]
+        return argv + model_options(model) + ["--", prompt]
     raise ValueError("unsupported agent provider")
 
 
