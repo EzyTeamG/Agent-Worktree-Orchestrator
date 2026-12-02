@@ -1,0 +1,144 @@
+"""Private run records, atomic snapshots, and a single foreground supervisor."""
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+from statistics import median
+from tempfile import NamedTemporaryFile
+
+
+def timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def replace_json(path, value):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+        try:
+            json.dump(value, temp, indent=2, ensure_ascii=False)
+            temp.write("\n")
+            temp.flush()
+            os.fsync(temp.fileno())
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+
+
+class RunStore:
+    def __init__(self, common, run_id):
+        self.path = common / "agent-worktree-orchestrator" / "runs" / run_id
+        self.state_file = self.path / "state.json"
+        self.stop_file = self.path / "stop-requested"
+
+    def load(self):
+        try:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise ValueError(f"Unknown run: {self.path.name}") from exc
+        if state.get("version") != 1:
+            raise ValueError("Unsupported run state version.")
+        return state
+
+    def save(self, state):
+        state["updated_at"] = timestamp()
+        replace_json(self.state_file, state)
+
+    def record(self, state, event, **evidence):
+        state["history"].append({"time": timestamp(), "event": event, **evidence})
+        self.save(state)
+
+    @contextmanager
+    def supervisor(self, *, create=False):
+        if create:
+            self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not self.path.is_dir():
+            raise ValueError(f"Unknown run: {self.path.name}")
+        fd = os.open(self.path / "supervisor.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("This run already has an active supervisor.") from exc
+            yield
+        finally:
+            os.close(fd)
+
+    def request_stop(self):
+        fd = os.open(self.stop_file, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+
+    def write_progress(self, state, task, phase, **evidence):
+        task.update(evidence)
+        task["status"] = phase
+        self.record(state, "task", task=task["id"], status=phase)
+
+
+def _worker_timeline(history):
+    running = set()
+    settling = {}
+    integration_seconds = []
+    peak = 0
+    for event in history:
+        if event["event"] != "task":
+            continue
+        task_id, phase = event["task"], event["status"]
+        if phase == "running":
+            running.add(task_id)
+            peak = max(peak, len(running))
+        else:
+            running.discard(task_id)
+        if phase == "settling":
+            settling.setdefault(task_id, datetime.fromisoformat(event["time"]))
+        elif phase == "integrated":
+            started = settling.pop(task_id, None)
+            if started is not None:
+                seconds = (datetime.fromisoformat(event["time"]) - started).total_seconds()
+                if seconds >= 0:
+                    integration_seconds.append(seconds)
+        elif phase in {"queued", "reserved", "starting", "running", "retry_wait", "cancelled", "failed"}:
+            settling.pop(task_id, None)
+
+    return {
+        "peak_recorded_running_workers": peak,
+        "settle_to_integrate_samples": len(integration_seconds),
+        "median_settle_to_integrate_seconds": round(median(integration_seconds), 3) if integration_seconds else None,
+    }
+
+
+def public_report(state):
+    """Return evidence and identities without serializing prompts or config into reports."""
+    report = {key: value for key, value in state.items() if key not in {"plan", "config"}}
+    tasks = list(state["tasks"].values())
+    workers = [task for task in tasks if task["mode"] == "worktree" and not task["qa"]]
+    attempts = [attempt.get("receipt", {}) for task in tasks for attempt in task["attempts"]]
+    usage = {}
+    for attempt in attempts:
+        for key, value in attempt.get("usage", {}).items():
+            usage[key] = usage.get(key, 0) + value
+    start = datetime.fromisoformat(state["created_at"])
+    end = datetime.fromisoformat(state["updated_at"])
+    gate_receipts = [receipt for task in tasks for receipt in task.get("gates", {}).values()]
+    critical_path = state.get("scheduler", {}).get("critical_path_minutes", {})
+    planned_tasks = state.get("plan", {}).get("tasks")
+    report["metrics"] = {
+        "elapsed_seconds": round((end - start).total_seconds(), 3),
+        "run_accepted": state["status"] == "accepted",
+        "integrated_worker_tasks": sum(task["status"] == "integrated" for task in workers),
+        "failed_tasks": sum(task["status"] == "failed" for task in tasks),
+        "planned_seats": len({task["seat"] for task in tasks}),
+        "worker_attempt_seats": len({task["seat"] for task in workers if task["attempts"]}),
+        "worker_attempts": len(attempts),
+        "observed_worker_attempts": sum(bool(receipt) for receipt in attempts),
+        "qa_evaluation_seats": len({task["seat"] for task in tasks if task["qa"] and task["status"] in {"verified", "failed"}}),
+        "planned_dependency_edges": sum(len(task["needs"]) for task in planned_tasks) if planned_tasks is not None else None,
+        "dependency_edges_with_evidence": sum(len(task.get("dependency_evidence", {})) for task in tasks),
+        "gate_outcomes": {phase: sum(receipt["status"] == phase for receipt in gate_receipts) for phase in ("passed", "failed")},
+        "estimated_critical_path_minutes": max(critical_path.values(), default=None),
+        **_worker_timeline(state.get("history", [])),
+        "reported_usage": usage or None,
+        "reported_cost_usd": sum(attempt["reported_cost_usd"] for attempt in attempts)
+        if attempts and all("reported_cost_usd" in attempt for attempt in attempts) else None,
+    }
+    return report

@@ -1,6 +1,6 @@
-# Herdr Worktree Orchestrator
+# Agent Worktree Orchestrator
 
-Herdr TUI, Codex CLI, Claude Code অথবা এদের সমন্বয় ব্যবহার করে একাধিক Git worktree-তে সমান্তরাল কোডিং কাজ পরিচালনার জন্য এটি একটি পুনর্ব্যবহারযোগ্য এজেন্ট স্কিল। এটি প্রধান এজেন্টকে স্বাধীন কাজের পরিকল্পনা করতে, বাস্তবায়ন ও QA পাশাপাশি এগিয়ে নিতে, বিদ্যমান worktree যুক্ত করতে এবং নিরাপদে ফলাফল একীভূত করতে সাহায্য করে।
+Agent Worktree Orchestrator আলাদা Git worktree-তে Codex CLI, Claude Code বা দুটিকেই চালায়। ডিফল্ট রানার সাধারণ টার্মিনালে চলে। Herdr TUI ঐচ্ছিক। এতে একটি পুনর্ব্যবহারযোগ্য স্কিল, ৫০ আসনের Product Studio এবং সাতটি বিভাগীয় স্কিল রয়েছে।
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -15,41 +15,50 @@ Herdr TUI, Codex CLI, Claude Code অথবা এদের সমন্বয�
 
 প্রকল্প ও মেশিনের সীমা সাপেক্ষে, এই পদ্ধতিতে প্রতি রিপোজিটরিতে একসঙ্গে সর্বোচ্চ ৫০টি বরাদ্দ করা worktree ব্যবহার করা যায়। Worktree কোনো নিরাপত্তা সীমানা নয়।
 
-## প্রয়োজনীয়তা
+## টার্মিনাল থেকে চালান
 
-- সহায়ক স্ক্রিপ্ট চালাতে Git ও Python 3। স্ক্রিপ্টগুলো শুধু Python-এর স্ট্যান্ডার্ড লাইব্রেরি ব্যবহার করে।
-- Herdr workspace ও agent নিয়ন্ত্রণ করতে Herdr TUI।
-- যে agent চালাতে চান তার ওপর নির্ভর করে Codex CLI, Claude Code CLI অথবা উভয়ই।
+নেটিভ রানারের জন্য Linux, Git এবং Python 3.11 বা পরবর্তী সংস্করণ প্রয়োজন। যে এজেন্ট ব্যবহার করবেন তার CLI ইনস্টল করে লগ ইন করুন। বিশ্বস্ত লোকাল চেকআউট থেকে Python ভার্চুয়াল এনভায়রনমেন্টে চালান:
 
-Herdr নিয়ন্ত্রণের কমান্ড `HERDR_ENV=1` সহ Herdr TUI pane-এর ভেতরে চালাতে হবে। এই স্কিল Herdr ইনস্টল করে না বা agent session শুরু করে না।
+```bash
+python3 -m pip install .
+python3 -m awo doctor --repo .
+python3 -m awo plan validate --repo . --file examples/plan.json
+python3 -m awo run --repo . --plan examples/plan.json --dry-run
+```
+
+নিজের প্রকল্পের প্ল্যান, ইন্টিগ্রেশন ব্রাঞ্চ ও পরীক্ষার ফল যাচাই করতে [CLI ও কনফিগারেশন নির্দেশিকা](references/cli-and-configuration.md) দেখুন। Herdr TUI ব্যবহার করলে Herdr-এর একটি পেন থেকে শুরু করে সেখানকার এনভায়রনমেন্ট যাচাই করুন। [Herdr নির্দেশিকা](references/herdr-cli.md)
 
 ## কোনো প্রকল্পে ইনস্টল করুন
 
 এই রিপোজিটরি clone করুন, তারপর `--repo`-তে সেই প্রকল্পের পথ দিয়ে ইনস্টলার চালান যেখানে স্কিলটি ব্যবহার করতে চান। বিশ্বাসযোগ্য স্থানীয় clone থেকে চালান; রিলিজ আর্কাইভ থেকে ইনস্টলার ডাউনলোড করে সরাসরি চালাবেন না।
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
+python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
 
 ডিফল্টভাবে, ইনস্টলার স্কিলটি `.agents/skills/` (Codex) এবং `.claude/skills/` (Claude Code)—দুই জায়গাতেই কপি করে। একটি CLI বেছে নিতে `--agents codex` অথবা `--agents claude` ব্যবহার করুন। `--link-instructions` যোগ করলে বিদ্যমান লেখা অক্ষত রেখে ঐচ্ছিক সংক্ষিপ্ত নির্দেশ `AGENTS.md`-তে যুক্ত হয় এবং `CLAUDE.md` থেকে সেটি import হয়। পরিবর্তন আগে দেখতে `--dry-run` ব্যবহার করুন।
 
-ইনস্টল করার পর প্রয়োজনে নতুন Codex বা Claude session শুরু করুন, তারপর কাজের জন্য agent-কে `herdr-worktree-orchestrator` ব্যবহার করতে বলুন। Herdr নিয়ন্ত্রণ করতে agent-কে Herdr TUI pane থেকে শুরু করুন।
+ইনস্টলেশনের পর প্রয়োজনে নতুন Codex বা Claude সেশন খুলে কাজটির জন্য `agent-worktree-orchestrator` স্কিলটি ব্যবহার করতে বলুন।
+
+## আগের ইনস্টলেশন স্থানান্তর
+
+পুরোনো `herdr-worktree-orchestrator` আইডি দিয়ে স্কিলটি ইনস্টল করা থাকলে, ব্যাকআপ রেখে বর্তমান আইডিতে যেতে [স্থানান্তর নির্দেশিকা](references/project-bootstrap.md#migrate-from-the-herdr-skill-id) অনুসরণ করুন।
 
 ## আপডেট পরীক্ষা ও অনুমোদন
 
-স্কিল ব্যবহারের সময় এটি সর্বোচ্চ প্রতি ২৪ ঘণ্টায় একবার GitHub পরীক্ষা করে। ইনস্টল করা সংস্করণ (অথবা `unrecorded`), সর্বশেষ স্থিতিশীল সংস্করণ এবং রিলিজ নোট দেখায়; পরীক্ষায় কোনো ফাইল বদলায় না। হাতে পরীক্ষা করতে:
+আপডেটার GitHub পরীক্ষার ফল ২৪ ঘণ্টার জন্য ক্যাশ করে। এটি ইনস্টল করা সংস্করণ (অথবা `unrecorded`), সর্বশেষ স্থিতিশীল সংস্করণ ও রিলিজ নোট দেখায়। ম্যানুয়ালি পরীক্ষা করতে নিচের কমান্ড চালান।
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
+python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --check-only
 ```
 
 দেখানো পরিবর্তন পর্যালোচনা করে ইনস্টল করার নির্দিষ্ট সংস্করণ অনুমোদন করুন:
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/update_skill.py \
-  --repo /path/to/your/project --scope project --approved-version 0.0.4
+python3 /path/to/checkout/scripts/update_skill.py \
+  --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
 অনুমোদনের পর updater Git metadata-তে আগের স্কিল ফোল্ডারের ব্যাকআপ রাখে এবং অনুমোদিত release tag ইনস্টল করতে [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) ব্যবহার করে। এটি ডাউনলোড করা release archive-এর `install_project.py` চালায় না। ব্যবহারকারীর সব প্রকল্পের জন্য `--scope global`, একটি CLI-র জন্য `--agents codex` বা `--agents claude`, এবং ২৪ ঘণ্টার অপেক্ষা এড়াতে `--force-check` ব্যবহার করুন। অনুমোদনের আগে সর্বশেষ সংস্করণ বদলে গেলে এটি থেমে নতুন অনুমতি চায়। Skills CLI ব্যর্থ হলে আগের ফোল্ডার ফিরিয়ে আনে এবং ব্যাকআপ রেখে দেয়।

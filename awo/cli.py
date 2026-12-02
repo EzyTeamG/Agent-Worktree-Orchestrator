@@ -1,0 +1,219 @@
+"""Command line interface for the Agent Worktree Orchestrator."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+from scripts.worktree_slots import git_output
+
+from . import __version__
+from .config import BACKENDS, PROVIDERS, load_config
+from .provider_policy import detect_lead_provider
+
+
+def _add_repo(parser):
+    parser.add_argument("--repo", type=Path, default=Path("."), help="Path inside the Git worktree")
+
+
+def _add_backend(parser):
+    parser.add_argument("--backend", choices=BACKENDS, help="Override the configured execution backend")
+
+
+def _add_provider_policy(parser):
+    parser.add_argument("--lead-provider", choices=PROVIDERS, help="Identify the CTO's provider explicitly")
+    parser.add_argument("--allow-mixed-providers", action="store_true",
+                        help="Authorize worker providers beyond the single-provider default")
+    parser.add_argument("--inherit-full-access", action="store_true",
+                        help="Authorize Native workers to inherit a verified fully privileged lead's permissions")
+
+
+def _provider_policy(args):
+    return {
+        "lead_provider": detect_lead_provider(args.lead_provider),
+        "allow_mixed_providers": args.allow_mixed_providers,
+        "inherit_full_access": args.inherit_full_access,
+    }
+
+
+def make_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="awo", description="Coordinate coding agents across Git worktrees.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    doctor = commands.add_parser("doctor", help="Check local runtime requirements")
+    _add_repo(doctor)
+    _add_backend(doctor)
+
+    config = commands.add_parser("config", help="Inspect configuration")
+    config_commands = config.add_subparsers(required=True)
+    _add_repo(config_commands.add_parser("show", help="Show the effective configuration"))
+
+    plan = commands.add_parser("plan", help="Work with orchestration plans")
+    plan_commands = plan.add_subparsers(required=True)
+    validate = plan_commands.add_parser("validate", help="Validate a JSON plan without running it")
+    _add_repo(validate)
+    _add_provider_policy(validate)
+    validate.add_argument("--file", type=Path, required=True, help="JSON plan file")
+
+    run = commands.add_parser("run", help="Start and supervise an orchestration run")
+    _add_repo(run)
+    _add_backend(run)
+    _add_provider_policy(run)
+    run.add_argument("--plan", type=Path, required=True, help="JSON plan file")
+    run.add_argument("--dry-run", action="store_true", help="Preview the run without executing it")
+
+    for command, help_text in (
+        ("status", "Show a run or list recent runs"),
+        ("report", "Show recorded run results and evidence"),
+        ("resume", "Continue an existing run"),
+        ("stop", "Request that an existing run stop"),
+    ):
+        operation = commands.add_parser(command, help=help_text)
+        _add_repo(operation)
+        operation.add_argument("--run", required=command in {"resume", "stop"}, metavar="ID", help="Run ID")
+
+    cleanup = commands.add_parser("cleanup", help="Retry safe cleanup for an accepted run")
+    _add_repo(cleanup)
+    cleanup.add_argument("--run", required=True, metavar="ID", help="Run ID")
+    cleanup.add_argument("--dry-run", action="store_true", help="Preview cleanup without removing checkouts")
+    return parser
+
+
+def _repo_root(path: Path) -> Path:
+    path = path.expanduser().resolve()
+    try:
+        return Path(git_output(path, "rev-parse", "--show-toplevel").rstrip("\n")).resolve()
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Not a readable Git worktree: {path}") from error
+
+
+def _read_plan(path: Path) -> dict:
+    path = path.expanduser()
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid JSON plan {path} at line {error.lineno}, column {error.colno}") from error
+    except UnicodeError as error:
+        raise ValueError(f"Plan must use UTF-8: {path}") from error
+    if not isinstance(plan, dict):
+        raise ValueError(f"Plan must be a JSON object: {path}")
+    return plan
+
+
+def _herdr_capability(config: dict) -> dict:
+    if os.environ.get("HERDR_ENV") != "1":
+        return {"available": False, "reason": "Herdr requires a Herdr-managed pane (HERDR_ENV=1)"}
+    from .execution import herdr
+
+    return herdr.doctor(config["herdr"]["binary"])
+
+
+def _selected_backend(config: dict) -> tuple[str, dict | None]:
+    requested = config["execution"]["backend"]
+    if requested == "native":
+        return "native", None
+    capability = _herdr_capability(config)
+    if requested == "herdr" or capability["available"]:
+        return "herdr", capability
+    return "native", capability
+
+
+def _doctor(repo: Path, config: dict) -> dict:
+    from . import git
+    from .execution import native
+
+    backend, herdr = _selected_backend(config)
+    try:
+        head = git_output(repo, "rev-parse", "--verify", "HEAD^{commit}").strip()
+    except subprocess.CalledProcessError:
+        head = None
+    free = shutil.disk_usage(repo).free / 1024**3
+    required_free = config["capacity"]["min_free_disk_gib"]
+    provider = config["agents"]["default"]
+    disk_ok = free >= required_free
+    git_version = git.version(repo)
+    git_ok = bool(head and git_version >= (2, 38))
+    checks = {
+        "git": {"available": True, "version": ".".join(map(str, git_version)), "head": head, "ok": git_ok},
+        "disk": {"free_gib": round(free, 2), "required_gib": required_free, "ok": disk_ok},
+    }
+    platform_supported = native.supported()
+    checks["supervision"] = {"available": platform_supported}
+    if not platform_supported:
+        checks["supervision"]["reason"] = "The run supervisor requires Linux with /proc, pidfd and memfd support"
+    if backend == "native":
+        checks["native"] = {"available": platform_supported}
+        if not platform_supported:
+            checks["native"]["reason"] = "Native execution requires Linux with /proc, pidfd and memfd support"
+        binary = config["agents"][f"{provider}_bin"]
+        provider_path = shutil.which(binary)
+        checks["provider"] = {
+            "name": provider, "binary": binary, "path": provider_path, "ok": bool(provider_path),
+        }
+        backend_ok = platform_supported and bool(provider_path)
+    else:
+        checks["provider"] = {"name": provider, "managed_by": "herdr"}
+        backend_ok = herdr["available"] and platform_supported
+    if herdr is not None:
+        checks["herdr"] = herdr
+    return {
+        "ok": bool(git_ok and disk_ok and backend_ok),
+        "repo": str(repo),
+        "requested_backend": config["execution"]["backend"],
+        "backend": backend,
+        "checks": checks,
+    }
+
+
+def _dispatch(args) -> tuple[dict, int]:
+    repo = _repo_root(args.repo)
+    command = args.command
+    if command == "doctor":
+        result = _doctor(repo, load_config(repo, backend=args.backend))
+        return result, int(not result["ok"])
+    if command == "config":
+        return load_config(repo), 0
+
+    from . import engine
+
+    if command == "plan":
+        return engine.validate_plan(repo, _read_plan(args.file), load_config(repo), **_provider_policy(args)), 0
+    if command == "run":
+        plan = _read_plan(args.plan)
+        policy = _provider_policy(args)
+        config = load_config(repo, backend=args.backend)
+        backend, herdr = _selected_backend(config)
+        if backend == "herdr" and not herdr["available"]:
+            raise ValueError(f"Herdr backend unavailable: {herdr['reason']}")
+        config["execution"]["backend"] = backend
+        if args.dry_run:
+            result = engine.validate_plan(repo, plan, config, runnable=True, **policy)
+            return {**result, "dry_run": True, "backend": backend}, 0
+        result = engine.run(repo, plan, config, **policy)
+    elif command in {"status", "report"}:
+        return engine.status(repo, args.run), 0
+    elif command == "resume":
+        result = engine.resume(repo, args.run)
+    elif command == "cleanup":
+        result = engine.cleanup(repo, args.run, dry_run=args.dry_run)
+    else:
+        return engine.stop(repo, args.run), 0
+    return result, int(result.get("status") in {"failed", "blocked"})
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = make_parser().parse_args(argv)
+    try:
+        result, code = _dispatch(args)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except KeyboardInterrupt:
+        print(json.dumps({"error": "Interrupted"}), file=sys.stderr)
+        return 130
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+    return code

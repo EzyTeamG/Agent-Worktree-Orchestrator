@@ -4,7 +4,7 @@
 
 **Reviewed:** 2026-11-30
 
-This guide summarizes slash-command workflows useful to the Herdr worktree orchestrator. The official page is the complete, changing command catalog. Check the slash popup in the installed Codex version for the commands available in that session.
+This guide summarizes slash-command workflows useful to the Agent Worktree Orchestrator. The official page is the complete, changing command catalog. Check the slash popup in the installed Codex version for the commands available in that session.
 
 ## Open and queue commands
 

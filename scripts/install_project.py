@@ -12,9 +12,10 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
-NAME = "herdr-worktree-orchestrator"
-START = "<!-- herdr-worktree-orchestrator:start -->"
-END = "<!-- herdr-worktree-orchestrator:end -->"
+NAME = "agent-worktree-orchestrator"
+LEGACY_NAME = "herdr-worktree-orchestrator"
+START = f"<!-- {NAME}:start -->"
+END = f"<!-- {NAME}:end -->"
 LEGACY_CAP = ("Default cap: five additional worktrees (four workers and one integration worktree), "
               "subject to resource checks; this is a maximum, not a target.")
 CURRENT_CAP = ("Use at most 50 concurrently assigned worktrees per repository, including a dedicated QA "
@@ -33,30 +34,33 @@ def git_root(p: Path) -> Path:
     return Path(result.stdout.strip()).resolve()
 
 
-def append_block(file: Path, addition: str, *, dry_run: bool) -> str:
+def read_instructions(file):
     if file.is_symlink():
         raise ValueError(f"Refusing to edit symlinked instruction file: {file}")
-    old = file.read_text(encoding="utf-8") if file.exists() else ""
-    if START in old:
-        before, start, rest = old.partition(START)
-        block, end, after = rest.partition(END)
-        if not end:
-            raise ValueError(f"Unclosed Herdr section in {file}, resolve manually")
-        if LEGACY_CAP not in block:
-            return f"ALREADY LINKED {file}"
-        new = before + start + block.replace(LEGACY_CAP, CURRENT_CAP, 1) + end + after
-    else:
-        if END in old:
-            raise ValueError(f"Unexpected ending marker in {file}")
-        head = old.rstrip("\n") or "# Project agent instructions"
-        new = head + "\n\n" + addition.strip() + "\n"
-    if dry_run:
-        return f"WOULD UPDATE {file}"
+    return file.read_bytes().decode("utf-8") if file.exists() else ""
+
+
+def managed_block(file, contents):
+    blocks = []
+    for name in (NAME, LEGACY_NAME):
+        start, end = f"<!-- {name}:start -->", f"<!-- {name}:end -->"
+        before, found_start, rest = contents.partition(start)
+        if found_start or end in contents:
+            body, found_end, after = rest.partition(end)
+            if not (found_start and found_end) or contents.count(start) != 1 or contents.count(end) != 1:
+                raise ValueError(f"Unbalanced or duplicate managed instruction markers in {file}")
+            blocks.append((name, before, body, after))
+    if len(blocks) > 1:
+        raise ValueError(f"Both legacy and current managed instruction blocks exist in {file}")
+    return blocks[0] if blocks else None
+
+
+def write_instructions(file, contents):
     file.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=file.parent, prefix=".herdr-write-", delete=False
+        "w", encoding="utf-8", newline="", dir=file.parent, prefix=".herdr-write-", delete=False
     ) as tmp:
-        tmp.write(new)
+        tmp.write(contents)
         temp = Path(tmp.name)
     try:
         if file.exists():
@@ -64,27 +68,47 @@ def append_block(file: Path, addition: str, *, dry_run: bool) -> str:
         temp.replace(file)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def append_block(file: Path, addition: str, *, dry_run: bool) -> str:
+    old = read_instructions(file)
+    block = managed_block(file, old)
+    if block:
+        name, before, body, after = block
+        if name == LEGACY_NAME:
+            raise ValueError(
+                "Legacy managed instructions found. Preview migration with scripts/migrate_skill.py "
+                "--repo PROJECT --scope project --dry-run"
+            )
+        if LEGACY_CAP not in body:
+            return f"ALREADY LINKED {file}"
+        new = before + START + body.replace(LEGACY_CAP, CURRENT_CAP, 1) + END + after
+    else:
+        newline = "\r\n" if "\r\n" in old else "\n"
+        head = old.rstrip("\r\n") or "# Project agent instructions"
+        new = head + newline * 2 + addition.strip().replace("\n", newline) + newline
+    if dry_run:
+        return f"WOULD UPDATE {file}"
+    write_instructions(file, new)
     return f"UPDATED {file}"
 
 
 def add_claude_import(file: Path, *, dry_run: bool) -> str:
-    if file.is_symlink():
-        raise ValueError(f"Refusing to edit symlinked instruction file: {file}")
-    existing = file.read_text(encoding="utf-8") if file.exists() else ""
+    existing = read_instructions(file)
     if any(line.strip() == "@AGENTS.md" for line in existing.splitlines()):
         return f"ALREADY IMPORTS {file}"
-    addition = "\n@AGENTS.md\n" if existing.strip() else "@AGENTS.md\n"
+    newline = "\r\n" if "\r\n" in existing else "\n"
+    addition = f"{newline}@AGENTS.md{newline}" if existing.strip() else f"@AGENTS.md{newline}"
     if dry_run:
         return f"WOULD UPDATE {file}"
-    file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(existing.rstrip("\n") + addition, encoding="utf-8")
+    write_instructions(file, existing.rstrip("\r\n") + addition)
     return f"UPDATED {file}"
 
 
 def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
     if dest.resolve() == SKILL_ROOT:
         return f"ALREADY SOURCE {dest}"
-    if dest.exists():
+    if dest.exists() or dest.is_symlink():
         if not force:
             return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)"
         if dry_run:
@@ -94,6 +118,7 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
             return f"WOULD INSTALL {dest}"
     dest.parent.mkdir(parents=True, exist_ok=True)
     backup = None
+    retired = None
     with tempfile.TemporaryDirectory(prefix=".herdr-install-", dir=dest.parent) as staging:
         staging_root = Path(staging)
         staged = staging_root / dest.name
@@ -111,22 +136,33 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
 
         # Finish copying before moving the currently installed directory.
         shutil.copytree(SKILL_ROOT, staged, symlinks=True, ignore=ignore_local_files)
-        if dest.exists():
+        if dest.exists() or dest.is_symlink():
             if not force:
                 return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)"
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            backup = dest.parent / f"{NAME}.backup-{stamp}"
+            # Store previous copies outside the agents' skill discovery directories.
+            backup_parent = dest.parent.parent / ".skill-backups"
+            backup_parent.mkdir(parents=True, exist_ok=True)
+            backup = backup_parent / f"{NAME}.backup-{stamp}"
             i = 1
-            while backup.exists():
+            while backup.exists() or backup.is_symlink():
                 i += 1
-                backup = dest.parent / f"{NAME}.backup-{stamp}-{i}"
+                backup = backup_parent / f"{NAME}.backup-{stamp}-{i}"
+            retired = backup
+            if backup_parent.stat().st_dev != dest.parent.stat().st_dev:
+                if dest.is_dir() and not dest.is_symlink():
+                    shutil.copytree(dest, backup, symlinks=True)
+                else:
+                    shutil.copy2(dest, backup, follow_symlinks=False)
+                retired = staging_root / ".previous"
         try:
-            if backup is not None:
-                dest.rename(backup)
+            if retired is not None:
+                dest.rename(retired)
             staged.rename(dest)
         except (OSError, KeyboardInterrupt):
-            if backup is not None and backup.exists() and not dest.exists():
-                backup.rename(dest)
+            if (retired is not None and (retired.exists() or retired.is_symlink())
+                    and not (dest.exists() or dest.is_symlink())):
+                retired.rename(dest)
             raise
     backup_note = f" (backup: {backup})" if backup is not None else ""
     return f"INSTALLED {dest}{backup_note}"
@@ -153,6 +189,23 @@ def main() -> int:
             targets.append(root / ".agents" / "skills" / NAME)
         if args.agents in ("both", "claude"):
             targets.append(root / ".claude" / "skills" / NAME)
+        for target in targets:
+            legacy = target.with_name(LEGACY_NAME)
+            if legacy.exists() or legacy.is_symlink():
+                raise FileExistsError(
+                    f"Legacy skill found at {legacy}. Preview migration with scripts/migrate_skill.py "
+                    "--repo PROJECT --scope project --dry-run"
+                )
+        if args.link_instructions:
+            append_block(root / "AGENTS.md", snippet, dry_run=True)
+            if args.agents in ("both", "claude"):
+                claude = root / "CLAUDE.md"
+                block = managed_block(claude, read_instructions(claude))
+                if block and block[0] == LEGACY_NAME:
+                    raise ValueError(
+                        "Legacy managed Claude instructions found. Preview migration with "
+                        "scripts/migrate_skill.py --repo PROJECT --scope project --dry-run"
+                    )
         for target in targets:
             print(install_directory(target, force=args.force, dry_run=args.dry_run))
         if args.link_instructions:

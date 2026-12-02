@@ -1,63 +1,67 @@
-# Portable installation into any Git repository
+# Install, migrate, or update the skill
 
-## Scope
-
-This is a single portable skill, **not** a hard-coded `AGENTS.md` for any particular project. Distribute the same folder to each agent's project-scoped skill discovery directory. Keep project-specific rules in the original repo.
-
-Default target locations:
-
-- Codex CLI: `<repo>/.agents/skills/herdr-worktree-orchestrator/SKILL.md`
-- Claude Code CLI: `<repo>/.claude/skills/herdr-worktree-orchestrator/SKILL.md`
-
-## Install the skill from a trusted local checkout
+Run these commands from a trusted checkout of Agent Worktree Orchestrator. A project skill installation provides instructions, references, and helper scripts. Install the Python package separately when you need the `awo` dispatcher:
 
 ```bash
-python3 /path/to/herdr-worktree-orchestrator/scripts/install_project.py \
-  --repo /absolute/path/to/your/repo --link-instructions
+python3 -m pip install .
 ```
 
-`--link-instructions` is optional. It adds a small idempotent section to root `AGENTS.md` and ensures `CLAUDE.md` imports it via `@AGENTS.md`, preserving existing content. On upgrade it also replaces the previous stock five-worktree limit inside the marked block. Without the flag, the installer **only copies the skill** into both discovery folders, and creates neither instruction file.
+## Install into a Git project
 
-Use this script only from a trusted local checkout. Do not download a release archive and run its `install_project.py` directly.
+```bash
+python3 scripts/install_project.py --repo /path/to/project --dry-run
+python3 scripts/install_project.py --repo /path/to/project
+```
 
-For planning only, append `--dry-run`. If skill destination already exists, installer refuses replacing it; to deliberately replace it from a trusted local checkout, use `--force` after reviewing the changes. Note that installing both copies into Git increases repository size slightly; it does **not** create any Git worktrees or Herdr sessions.
+| Agent | Skill directory in the project |
+| --- | --- |
+| Codex CLI | `.agents/skills/agent-worktree-orchestrator/` |
+| Claude Code | `.claude/skills/agent-worktree-orchestrator/` |
 
-## Check and approve updates
+Point `--repo` at any directory inside the target Git project. Both copies are installed by default. Use `--agents codex` or `--agents claude` for a single copy. Use `--force` to replace a current installation with timestamped backups in the respective agent directory’s `.skill-backups/` folder.
 
-Run `scripts/update_skill.py --repo /path/to/project --scope project --check-only` to see the installed version, latest stable release, published changes, and release link. Checks are cached for 24 hours. The check does not change files. After the user approves a displayed tag, pass it as `--approved-version TAG`. The updater backs up existing project skill folders under Git metadata and uses the Skills CLI pinned to that tag. If the skill was loaded from a user-wide installation, use `--scope global`; the `--repo` path still identifies the Git project where the update log and backup are stored. The updater does not run an `install_project.py` downloaded from GitHub.
+Use `--link-instructions` to add or update the managed directive in `AGENTS.md` and ensure a `CLAUDE.md` import with `@AGENTS.md` when installing for Claude Code. The installer preserves project-specific content and settings. Codex reads `AGENTS.md`. Claude Code instruction-file loading depends on version, session, and the project's existing files. An explicit import can keep shared instructions aligned. [Claude Code project memory](https://code.claude.com/docs/en/memory)
 
-Skills CLI reference: https://github.com/vercel-labs/skills/blob/main/docs/commands.md
-
-If user wants only one agent CLI, use `--agents codex` or `--agents claude`. These tools do not necessarily install each other's skills automatically; install both for mixed orchestration. New agent sessions may be needed to discover a newly installed skill.
-
-For user-wide discovery, copy the entire skill folder to `~/.agents/skills/herdr-worktree-orchestrator/` for Codex CLI and `~/.claude/skills/herdr-worktree-orchestrator/` for Claude Code CLI. Use the folder containing `SKILL.md` as the source. Review any existing destination before replacing it.
-
-## Install the Product Studio bundle globally
-
-From this trusted local checkout, preview or install the orchestrator and all seven bundled department skills for Codex and Claude Code:
+## Install the Studio bundle for your user
 
 ```bash
 python3 scripts/install_team.py --dry-run
 python3 scripts/install_team.py
 ```
 
-Pass `--replace` only after reviewing existing copies; it keeps timestamped backups under `~/.skill-backups/`. Pass `--home PATH` to use a different target home directory. The script installs eight skills under both `~/.agents/skills/` and `~/.claude/skills/` and makes no network requests.
+The bundle installs the canonical skill and all seven department skills into both `~/.agents/skills/` and `~/.claude/skills/`. Use `--home PATH` to choose the destination home directory. Use `--replace` to replace current copies, with backups under `~/.skill-backups/`. Start a new agent session if a newly installed skill does not appear.
 
-## Herdr runtime setup
+## Migrate from the Herdr skill ID
 
-1. Install and launch Herdr TUI separately (per official docs). Run the lead agent from a pane in Herdr; this sets `HERDR_ENV=1`.
-2. Inspect `herdr --skill` for version-matched official Herdr control details. Optionally install Herdr's native skill via `npx skills add herdrdev/herdr --skill herdr -g` and relevant hooks via `herdr integration install codex|claude`. Hooks modify user-level CLI config; verify consent and existing settings.
-3. Inside the Herdr pane, use this skill to link existing Git worktrees (`worktree open`) or create only those needed for independent tasks.
+The migration runs locally from a trusted checkout that contains the new canonical skill and migration script.
 
-## AGENTS.md and CLAUDE.md coexistence
+```bash
+python3 scripts/migrate_skill.py --repo /path/to/project --scope project --dry-run
+python3 scripts/migrate_skill.py --repo /path/to/project --scope project
+```
 
-Codex reads `AGENTS.md`. Claude Code current builds can read `AGENTS.md` directly when project `CLAUDE.md`/`CLAUDE.local.md` does not take precedence, and some modes/versions require an explicit import. A `CLAUDE.md` with `@AGENTS.md` avoids divergence. The installer opts to add this import when `--link-instructions` is used, but **does not overwrite** pre-existing Claude rules or hook settings.
+Use `--scope global` for user-wide copies. The `--repo` project identifies where to store Git metadata and backups. The default `--agents both` covers Codex and Claude Code. The script archives the retired skill directories outside discovery, backs up managed instruction changes, and rolls back on migration failure. Review any custom instruction links outside the managed block separately.
 
-## Removal / rollback
+Existing `0.0.5` installations need this migration entry point because their updater uses the retired skill ID. The GitHub source currently remains `EzyTeamG/herdr-worktree-orchestrator`. The repository owner can rename the remote separately. GitHub's redirects have exceptions for Pages URLs and published Actions references. Review those exceptions before changing upstream references. [GitHub repository renaming](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository)
 
-To uninstall manually, remove only the two skill directories you intentionally installed and the exact marked block in `AGENTS.md` if added. Remove `@AGENTS.md` from `CLAUDE.md` only if introduced by this installation and no longer needed by other instructions. Never bulk-delete `.agents/` or `.claude/`.
+## Check a stable release and approve an update
 
-References:
-- https://herdr.dev/tui/docs/agent-skill/
-- https://herdr.dev/tui/docs/cli-reference/
-- https://code.claude.com/docs/en/memory
+```bash
+python3 scripts/update_skill.py --repo /path/to/project --scope project --check-only
+```
+
+The updater reports the installed version, latest stable release, release notes, and release link. It caches successful checks for 24 hours per repository. Use `--force-check` to refresh the release lookup. Use `--scope global` for user-wide copies.
+
+After approval, substitute the exact approved stable tag for `APPROVED_TAG`:
+
+```bash
+python3 scripts/update_skill.py --repo /path/to/project --scope project --approved-version APPROVED_TAG
+```
+
+The updater rechecks the latest tag before writing. It backs up the target skill directories under Git metadata and installs through Skills CLI pinned to the approved tag in copy mode. It restores the previous folders if installation fails. Use `--agents codex` or `--agents claude` to select one copy. Use the locally installed updater from a trusted checkout. [Skills CLI command reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)
+
+## Roll back or uninstall
+
+Review the reported backup paths before restoring an installation. Start a new agent session after restoration if necessary. For manual removal, remove only the installed skill directories and the associated managed `AGENTS.md` block. Remove `@AGENTS.md` from `CLAUDE.md` when this installation added it and other instructions no longer use it.
+
+See [Local Herdr plugin](local-plugins.md) for plugin setup and [Herdr CLI](herdr-cli.md) for the optional runtime.

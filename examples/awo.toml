@@ -1,0 +1,30 @@
+schema_version = 1
+
+[execution]
+backend = "native"
+
+[agents]
+default = "codex"
+codex_bin = "codex"
+claude_bin = "claude"
+# Set alternatives in the user config. Use an empty string to defer to the provider.
+codex_engineering_model = "latest-luna"
+claude_engineering_model = "sonnet"
+
+[capacity]
+max_worktrees = 4
+initial_parallelism = 2
+min_free_disk_gib = 5
+min_free_memory_mib = 0
+max_checkout_disk_gib = 0
+
+[supervision]
+poll_seconds = 1
+timeout_seconds = 900
+max_transient_retries = 0
+retry_backoff_seconds = 10
+
+[herdr]
+binary = "herdr"
+startup_timeout_seconds = 30
+request_timeout_seconds = 5

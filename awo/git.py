@@ -1,0 +1,199 @@
+"""Git operations for isolated task checkouts and a single candidate ref."""
+
+from hashlib import sha256
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+
+from scripts import worktree_slots
+
+
+def execute(repo, *args, check=True, text=True):
+    env = os.environ.copy()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        env.pop(key, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    result = subprocess.run(
+        ["git", "-C", str(repo), *args], text=text,
+        capture_output=True, timeout=120, env=env,
+    )
+    if check and result.returncode:
+        raise RuntimeError(f"Git {args[0]} failed: {os.fsdecode(result.stderr).strip()}")
+    return result
+
+
+def output(repo, *args):
+    return os.fsdecode(execute(repo, *args, text=False).stdout.removesuffix(b"\n"))
+
+
+def layout(repo):
+    root = Path(output(repo, "rev-parse", "--show-toplevel")).resolve()
+    common = Path(output(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).resolve()
+    return root, common
+
+
+def version(repo):
+    match = re.search(r"git version (\d+)\.(\d+)(?:\.(\d+))?", output(repo, "--version"))
+    return tuple(int(part or 0) for part in match.groups()) if match else (0, 0, 0)
+
+
+def checkout_parent(root, common):
+    # Normal linked checkouts share the parent of the primary repository as well as its registry.
+    primary_parent = common.parent.parent if common.name == ".git" else root.parent
+    identity = sha256(os.fsencode(common)).hexdigest()[:12]
+    return primary_parent / f".awo-worktrees-{identity}"
+
+
+def commit_id(repo, revision):
+    return output(repo, "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
+
+
+def head(repo):
+    return commit_id(repo, "HEAD")
+
+
+def valid_branch(repo, branch):
+    output(repo, "check-ref-format", f"refs/heads/{branch}")
+
+
+def ref_value(repo, branch):
+    result = execute(repo, "show-ref", "--verify", "--hash", f"refs/heads/{branch}", check=False)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def update_branch(repo, branch, new, old):
+    output(repo, "update-ref", f"refs/heads/{branch}", new, old or "0" * len(new))
+
+
+def worktrees(repo):
+    data = os.fsdecode(execute(repo, "worktree", "list", "--porcelain", "-z", text=False).stdout)
+    entries = {}
+    for record in data.split("\0\0"):
+        fields = dict(line.partition(" ")[::2] for line in record.split("\0") if line)
+        if "worktree" in fields:
+            entries[Path(fields["worktree"]).resolve()] = fields
+    return entries
+
+
+def ensure_checkout(repo, path, sha, branch=None):
+    """Ensure the expected checkout exists and report a new registration."""
+    entry = worktrees(repo).get(path.resolve())
+    if entry:
+        if branch is not None and entry.get("branch") != f"refs/heads/{branch}":
+            raise RuntimeError(f"Checkout is assigned to another branch: {path}")
+        if branch is None and "detached" not in entry:
+            raise RuntimeError(f"Expected a dedicated detached QA checkout: {path}")
+        if not path.is_dir():
+            raise RuntimeError(f"Registered checkout is unavailable: {path}")
+        return False
+    if path.exists() or path.is_symlink():
+        raise RuntimeError(f"Checkout path already exists: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if branch is None:
+        output(repo, "worktree", "add", "--detach", str(path), sha)
+    else:
+        previous = ref_value(repo, branch)
+        if previous and previous != sha:
+            raise RuntimeError(f"Existing branch does not match the recorded start: {branch}")
+        if previous:
+            output(repo, "worktree", "add", str(path), branch)
+        else:
+            output(repo, "worktree", "add", "-b", branch, str(path), sha)
+    return True
+
+
+def checkout_identity(path):
+    """Capture the identity of a canonical linked checkout and its Git metadata."""
+    path = Path(path)
+    if not path.is_absolute() or path.resolve(strict=True) != path:
+        raise RuntimeError("The checkout path is not canonical.")
+    if not stat.S_ISREG((path / ".git").lstat().st_mode):
+        raise RuntimeError("The checkout does not have a linked Git metadata file.")
+    root, common = layout(path)
+    admin = Path(output(path, "rev-parse", "--absolute-git-dir"))
+    if root != path or admin.parent != common / "worktrees" or admin.resolve(strict=True) != admin:
+        raise RuntimeError("Git did not return the expected linked checkout metadata.")
+    folder_stat = path.stat()
+    admin_stat = admin.stat()
+    return {
+        "device": folder_stat.st_dev, "inode": folder_stat.st_ino, "git_dir": str(admin),
+        "git_device": admin_stat.st_dev, "git_inode": admin_stat.st_ino,
+    }
+
+
+def remove_checkout(repo, path):
+    """Remove a checked linked checkout without forcing Git or deleting its branch."""
+    output(repo, "worktree", "remove", "--", str(path))
+
+
+def move_checkout(repo, path, target):
+    """Move a linked checkout and update its Git registration."""
+    output(repo, "worktree", "move", "--", str(path), str(target))
+
+
+def status(repo):
+    return execute(repo, "status", "--porcelain", "-z", "--untracked-files=all", text=False).stdout
+
+
+def checkout_candidate(path, sha):
+    if status(path):
+        raise RuntimeError(f"QA checkout contains changes: {path}")
+    if head(path) != sha:
+        output(path, "checkout", "--detach", "--no-overwrite-ignore", sha)
+
+
+def changed_paths(path, base):
+    tracked = execute(path, "diff", "--name-only", "--no-renames", "-z", base, "--", text=False).stdout
+    untracked = execute(path, "ls-files", "--others", "--exclude-standard", "-z", text=False).stdout
+    committed = execute(path, "log", "--format=", "--name-only", "--no-renames", "-m", "-z", f"{base}..HEAD", "--", text=False).stdout
+    return sorted(os.fsdecode(file) for file in set((tracked + untracked + committed).split(b"\0")) if file)
+
+
+def stage_result(path, base, branch, allowed, task):
+    if output(path, "symbolic-ref", "--short", "HEAD") != branch:
+        raise RuntimeError("The worker switched away from its assigned branch.")
+    if execute(path, "merge-base", "--is-ancestor", base, "HEAD", check=False).returncode:
+        raise RuntimeError("The worker rewrote the assigned base history.")
+    owned = [PurePosixPath(value) for value in allowed]
+    def verify_ownership():
+        for file in changed_paths(path, base):
+            rel = PurePosixPath(file)
+            if not any(p == rel or p in rel.parents for p in owned):
+                raise RuntimeError(f"Worker modified a path outside its assignment: {file}")
+
+    verify_ownership()
+    if status(path):
+        output(path, "add", "-A", "--")
+        if execute(path, "diff", "--cached", "--quiet", check=False).returncode == 1:
+            output(path, "commit", "-m", f"AWO task {task}")
+        verify_ownership()
+    if status(path):
+        raise RuntimeError("Uncommitted changes remain after collecting task output.")
+    return head(path)
+
+
+def candidate_commit(repo, candidate, proposed, task):
+    if candidate == proposed or execute(repo, "merge-base", "--is-ancestor", proposed, candidate, check=False).returncode == 0:
+        return candidate
+    if execute(repo, "merge-base", "--is-ancestor", candidate, proposed, check=False).returncode == 0:
+        return proposed
+    result = execute(repo, "merge-tree", "--write-tree", candidate, proposed, check=False)
+    if result.returncode:
+        raise RuntimeError(f"Cannot integrate {task} cleanly. Both branches are preserved.")
+    tree = result.stdout.splitlines()[0]
+    return output(repo, "commit-tree", tree, "-p", candidate, "-p", proposed, "-m", f"Integrate AWO task {task}")
+
+
+def reservation(repo, verb, *args):
+    import json
+
+    result = subprocess.run(
+        [sys.executable, "-B", worktree_slots.__file__, "--repo", str(repo), verb, *args],
+        capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip())
+    return json.loads(result.stdout)

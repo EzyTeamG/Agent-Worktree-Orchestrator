@@ -52,7 +52,7 @@ codex exec --worktree "implement the assigned task"
 
 For automation, use `codex exec --json` for structured progress. The official reference documents `--output-last-message` for saving the final natural-language response separately. Check exact flags on the installed version.
 
-Codex-managed worktrees and Herdr worktrees have different owners and lifecycle controls. Use Herdr commands for Herdr workspace/pane orchestration; do not treat a Codex-managed checkout as a Herdr workspace.
+Agent Worktree Orchestrator gives Codex the assigned checkout and manages the Git worktree lifecycle. Reserve the Codex-managed worktree command for separate interactive workflows. Use Herdr commands when managing a Herdr workspace. [Agent adapters](agent-adapters.md)
 
 ## Configuration and safety
 

@@ -14,6 +14,13 @@ description: Deliver and review changes across Product Studio engineering teams 
 
 Work from the assigned base in the reserved worktree. Read repository rules and current interfaces. Keep shared contracts, schema, and lockfiles under their named owner. Implement and test the requested paths, preserving supported behavior. Handoff a diff or SHA, commands and test outcomes, compatibility, and outstanding risks. Supply a pinned candidate to QA. Coordinate deployment and recovery with the authorized release owner.
 
+## Prepare a task and its handoff
+
+- **Lead.** Assign an outcome and observable acceptance criteria, one specialist owner, an eligible monitor, a reviewer when needed, disjoint write paths, and a pinned base and upstream evidence. Include the permitted provider, expected checks, and escalation trigger. Estimate remaining time through review and validation when planning the critical path. Approve concurrent writing only where ownership and dependencies make it safe.
+- **Engineer.** Deliver a focused diff or pinned commit. Record the actual base and result SHAs, relevant paths, upstream contract version, commands, outcomes, blockers, and verification limits. Call out which consumer can proceed and which evidence applies to it. Send the handoff to the monitor and reviewer as soon as its condition is met.
+- **Monitor.** Verify the relevant checkout, SHA, ownership, and required evidence before releasing work that depends on the handoff. Flag a changed contract, lost ownership, failed check, or ambiguous session. Record the affected consumers and the decision owner. Move work without an affected dependency forward within the run's limits.
+- **Integration owner.** Integrate reviewed results in dependency order with one writer for the integration branch. Give QA a pinned candidate. If review or integration is accumulating work, raise the bottleneck with the engineering manager. Shift available specialists to review, verification, or a conflict fix within their assigned scope.
+
 ## Run a bounded engineering experiment
 
 Use the team's normal checks for routine, reversible fixes. For a material change, record the user or system problem, a hypothesis, comparable baseline and evidence source, owned paths, the smallest useful experiment, success and stop thresholds, a recovery path, and when and by whom to review the result. Consider affected users or systems, reversibility, uncertainty, and gaps in monitoring when deciding review and rollout scope. If a deadline requires a temporary workaround, name the debt owner and review date while preserving the public contract.

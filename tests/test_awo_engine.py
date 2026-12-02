@@ -1,0 +1,389 @@
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from awo import engine
+from awo.execution import native
+
+
+CODEX_SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+CLAUDE_SESSION = "ac87641f-d792-4fe1-ab54-2e064b44ef53"
+PROJECT = Path(__file__).resolve().parents[1]
+
+PROVIDER_FIXTURE = """
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+provider = Path(sys.argv[0]).name.split('-')[1]
+task = sys.stdin.read().splitlines()[-1]
+assert all(not key.startswith('HERDR_') for key in os.environ)
+assert subprocess.check_output(['git', 'branch', '--show-current'], text=True).strip().endswith('/' + task)
+with (fixtures / f'{task}.starts').open('a') as starts:
+    starts.write(json.dumps(sys.argv[1:]) + '\\n')
+
+if provider == 'codex':
+    started = {'type': 'thread.started', 'thread_id': codex_session}
+    completed = {'type': 'turn.completed', 'usage': {'input_tokens': 1, 'cached_input_tokens': 0, 'output_tokens': 1}}
+else:
+    started = {'type': 'system', 'subtype': 'init', 'session_id': claude_session}
+    completed = {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': claude_session, 'result': 'Done'}
+print(json.dumps(started), flush=True)
+
+if task in {'api', 'ui'}:
+    assert (fixtures / 'baseline.json').exists()
+    other = 'api' if task == 'ui' else 'ui'
+    deadline = time.monotonic() + 5
+    while not (fixtures / f'{other}.starts').exists():
+        assert time.monotonic() < deadline, 'Independent worker did not start concurrently'
+        time.sleep(0.025)
+
+if task == 'slow' and '--resume' not in sys.argv:
+    time.sleep(30)
+if task == 'slow':
+    assert sys.argv[sys.argv.index('--resume') + 1] == claude_session
+if task == 'finishing':
+    while not (fixtures / 'finish').exists():
+        time.sleep(0.025)
+
+Path(f'{task}.txt').write_text(f'{provider} completed {task}\\n', encoding='utf-8')
+if task in {'intruder', 'reverted'}:
+    Path('control.txt').write_text('unauthorized change\\n', encoding='utf-8')
+    subprocess.run(['git', 'add', '--', 'control.txt', f'{task}.txt'], check=True)
+    subprocess.run(['git', 'commit', '-m', 'Commit unauthorized change'], check=True)
+if task == 'reverted':
+    Path('control.txt').write_text('original\\n', encoding='utf-8')
+    subprocess.run(['git', 'commit', '-m', 'Restore original content', '--', 'control.txt'], check=True)
+print(json.dumps(completed), flush=True)
+"""
+
+CHECK_FIXTURE = """
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+witness, *expected = sys.argv[1:]
+assert all(not key.startswith('HERDR_') for key in os.environ)
+
+if '--wait-for-release' in expected:
+    expected.remove('--wait-for-release')
+    with Path(witness).with_suffix('.starts').open('a', encoding='utf-8') as starts:
+        starts.write('started\\n')
+    while not Path(witness).with_suffix('.release').exists():
+        time.sleep(0.025)
+
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True).strip()
+
+assert not git('status', '--porcelain')
+assert Path('control.txt').read_text(encoding='utf-8') == 'original\\n'
+assert sorted(git('ls-files').splitlines()) == sorted(['control.txt', *expected])
+with Path(witness).open('x', encoding='utf-8') as record:
+    json.dump({'sha': git('rev-parse', 'HEAD'), 'checkout': str(Path.cwd())}, record)
+"""
+
+
+@unittest.skipUnless(native.supported(), "Native execution requires Linux process supervision")
+class NativeEngineAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.fixtures = self.root / "fixtures"
+        self.fixtures.mkdir()
+
+        git_environment = patch.dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                                     CODEX_SESSION_ID="", CODEX_THREAD_ID="", CLAUDECODE="")
+        git_environment.start()
+        self.addCleanup(git_environment.stop)
+        self.git("init", "-b", "main")
+        self.git("config", "user.name", "AWO QA Fixture")
+        self.git("config", "user.email", "awo-qa@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+        (self.repo / "control.txt").write_text("original\n", encoding="utf-8")
+        self.git("add", "--", "control.txt")
+        self.git("commit", "-m", "Baseline")
+        self.base = self.git("rev-parse", "HEAD")
+
+        providers = {}
+        for provider in ("codex", "claude"):
+            binary = self.fixtures / f"fake-{provider}"
+            binary.write_text(
+                f"#!{sys.executable}\n"
+                "from pathlib import Path\n"
+                f"fixtures = Path({str(self.fixtures)!r})\n"
+                f"codex_session = {CODEX_SESSION!r}\n"
+                f"claude_session = {CLAUDE_SESSION!r}\n"
+                + PROVIDER_FIXTURE,
+                encoding="utf-8",
+            )
+            binary.chmod(0o700)
+            providers[f"{provider}_bin"] = str(binary)
+
+        self.verifier = self.fixtures / "verify.py"
+        self.verifier.write_text(CHECK_FIXTURE, encoding="utf-8")
+        self.config = {
+            "execution": {"backend": "native"},
+            "agents": {"default": "codex", **providers},
+            "capacity": {"max_worktrees": 3, "initial_parallelism": 2, "min_free_disk_gib": 0},
+            "supervision": {
+                "poll_seconds": 0.025, "timeout_seconds": 8, "max_transient_retries": 0,
+                "retry_backoff_seconds": 0,
+            },
+            "herdr": {"binary": str(self.fixtures / "herdr-is-unavailable")},
+        }
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, *args], text=True, timeout=10).strip()
+
+    def check(self, name, *expected):
+        return [sys.executable, str(self.verifier), str(self.fixtures / f"{name}.json"), *expected]
+
+    def witness(self, name):
+        return json.loads((self.fixtures / f"{name}.json").read_text(encoding="utf-8"))
+
+    def starts(self, task):
+        return [json.loads(line) for line in (self.fixtures / f"{task}.starts").read_text().splitlines()]
+
+    def task(self, task, seat, *, provider="codex", needs=()):
+        return {
+            "id": task, "product": "acceptance", "seat": seat, "monitor": "EMP-002",
+            "mode": "worktree", "status": "queued", "needs": list(needs), "writes": [f"{task}.txt"],
+            "provider": provider, "prompt": f"Run the assigned test fixture for this task.\n{task}",
+        }
+
+    def plan(self, run, tasks, *, final_files, parallel=False):
+        return {
+            "run": run, "base_sha": self.base, "worktree_limit": 3,
+            "parallel_implementation": parallel, "tasks": tasks,
+            "final_checks": [self.check("final", *final_files)],
+        }
+
+    @contextmanager
+    def background_run(self, plan, **authorization):
+        launcher = """
+import json
+import sys
+from awo import engine
+repo, plan, config, authorization = json.load(sys.stdin)
+print(json.dumps(engine.run(repo, plan, config, **authorization)))
+"""
+        with subprocess.Popen(
+            [sys.executable, "-B", "-c", launcher], cwd=PROJECT, text=True,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as supervisor:
+            supervisor.stdin.write(json.dumps([str(self.repo), plan, self.config, authorization]))
+            supervisor.stdin.close()
+            supervisor.stdin = None
+            try:
+                yield supervisor
+            finally:
+                if supervisor.poll() is None:
+                    supervisor.terminate()
+                    supervisor.wait(timeout=5)
+                    if any(run["run"] == plan["run"] for run in engine.status(self.repo)["runs"]):
+                        engine.stop(self.repo, plan["run"])
+
+    def wait_for_receipt(self, supervisor, run, task, predicate):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if supervisor.poll() is not None:
+                self.fail(f"Supervisor exited before recording the provider receipt: {supervisor.communicate()}")
+            if (self.fixtures / f"{task}.starts").exists():
+                attempt = engine.status(self.repo, run)["tasks"][task]["attempts"][-1]
+                receipt = native.poll(Path(attempt["job"]))
+                if predicate(receipt):
+                    return
+            time.sleep(0.025)
+        self.fail(f"Provider fixture did not record the expected receipt for {task}")
+
+    def test_parallel_providers_integrate_then_verify_one_candidate_in_isolated_checkout(self):
+        api = self.task("api", "EMP-008")
+        api["checks"] = [self.check("api", "api.txt")]
+        ui = self.task("ui", "EMP-009", provider="claude")
+        qa = self.task("qa", "EMP-047", needs=("api", "ui"))
+        del qa["prompt"]
+        qa["writes"] = []
+        qa["checks"] = [self.check("qa", "api.txt", "ui.txt")]
+        plan = self.plan("mixed", [api, ui, qa], final_files=("api.txt", "ui.txt"), parallel=True)
+        plan["baseline_checks"] = [self.check("baseline")]
+
+        (self.repo / "control.txt").write_text("staged local edit\n", encoding="utf-8")
+        self.git("add", "--", "control.txt")
+        (self.repo / "control.txt").write_text("unstaged local edit\n", encoding="utf-8")
+        (self.repo / "personal.txt").write_text("untracked local data\n", encoding="utf-8")
+        control_status = self.git("status", "--porcelain")
+        with patch.dict(os.environ, HERDR_ENV="fixture-herdr-session"):
+            result = engine.run(self.repo, plan, self.config, allow_mixed_providers=True)
+
+        self.assertEqual(result["status"], "accepted", result)
+        candidate = result["candidate_sha"]
+        self.assertNotEqual(candidate, self.base)
+        self.assertEqual(self.git("rev-parse", "awo/mixed/integration"), candidate)
+        self.assertEqual(self.git("show", f"{candidate}:api.txt"), "codex completed api")
+        self.assertEqual(self.git("show", f"{candidate}:ui.txt"), "claude completed ui")
+        self.assertEqual(self.witness("baseline")["sha"], self.base)
+        self.assertEqual(self.witness("api")["sha"], result["tasks"]["api"]["result_sha"])
+        self.assertEqual(self.witness("qa"), self.witness("final"))
+        self.assertEqual(self.witness("qa")["sha"], candidate)
+        self.assertNotEqual(self.witness("qa")["checkout"], str(self.repo))
+        self.assertNotEqual(self.witness("qa")["checkout"], self.witness("api")["checkout"])
+        self.assertEqual(self.git("branch", "--show-current"), "main")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertEqual(self.git("status", "--porcelain"), control_status)
+        self.assertEqual(self.git("show", ":control.txt"), "staged local edit")
+        self.assertEqual((self.repo / "control.txt").read_text(), "unstaged local edit\n")
+        self.assertEqual((self.repo / "personal.txt").read_text(), "untracked local data\n")
+        self.assertEqual(engine.status(self.repo, "mixed")["candidate_sha"], candidate)
+        self.assertEqual(engine.resume(self.repo, "mixed")["status"], "accepted")
+        self.assertEqual(len(self.starts("api")), 1)
+        self.assertEqual(len(self.starts("ui")), 1)
+
+    def test_rejects_out_of_scope_commit_and_integrates_independent_task(self):
+        intruder = self.task("intruder", "EMP-008")
+        independent = self.task("independent", "EMP-009")
+        dependent = self.task("dependent", "EMP-010", needs=("intruder",))
+        plan = self.plan("ownership", [intruder, independent, dependent], final_files=("independent.txt",))
+
+        result = engine.run(self.repo, plan, self.config)
+
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["tasks"]["intruder"]["status"], "failed")
+        self.assertIn("control.txt", result["tasks"]["intruder"]["reason"])
+        self.assertEqual(result["tasks"]["independent"]["status"], "integrated")
+        self.assertEqual(result["tasks"]["dependent"]["status"], "blocked")
+        self.assertFalse((self.fixtures / "dependent.starts").exists())
+        self.assertFalse((self.fixtures / "final.json").exists())
+        candidate = self.git("rev-parse", "awo/ownership/integration")
+        self.assertEqual(self.git("ls-tree", "--name-only", candidate), "control.txt\nindependent.txt")
+        self.assertEqual(self.git("show", f"{candidate}:control.txt"), "original")
+        self.assertEqual(self.git("show", "awo/ownership/intruder:control.txt"), "unauthorized change")
+
+    def test_restoring_out_of_scope_file_does_not_add_unauthorized_history_to_candidate(self):
+        reverted = self.task("reverted", "EMP-008")
+        plan = self.plan("restore", [reverted], final_files=("reverted.txt",))
+
+        result = engine.run(self.repo, plan, self.config)
+
+        candidate = self.git("rev-parse", "awo/restore/integration")
+        self.assertEqual(self.git("log", "--format=%s", candidate, "--", "control.txt"), "Baseline")
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("control.txt", result["tasks"]["reverted"]["reason"])
+
+    def test_disk_reserve_blocks_before_launching_qa_or_implementation(self):
+        task = self.task("first", "EMP-008")
+        plan = self.plan("disk-pressure", [task], final_files=("first.txt",))
+        plan["baseline_checks"] = [self.check("baseline")]
+        self.config["capacity"]["min_free_disk_gib"] = shutil.disk_usage(self.repo).total // (1024**3) + 1
+        worktrees = self.git("worktree", "list", "--porcelain")
+
+        result = engine.run(self.repo, plan, self.config)
+
+        self.assertEqual(result["status"], "blocked", result)
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), worktrees)
+        self.assertFalse((self.fixtures / "baseline.json").exists())
+        self.assertFalse((self.fixtures / "first.starts").exists())
+        self.assertFalse((self.fixtures / "final.json").exists())
+
+    def test_stop_and_resume_continue_saved_provider_session_without_repeating_completed_work(self):
+        first = self.task("first", "EMP-008")
+        slow = self.task("slow", "EMP-009", provider="claude", needs=("first",))
+        plan = self.plan("restart", [first, slow], final_files=("first.txt", "slow.txt"))
+        with self.background_run(plan, allow_mixed_providers=True) as supervisor:
+            self.wait_for_receipt(supervisor, "restart", "slow", lambda receipt: receipt.get("session_id") == CLAUDE_SESSION)
+            stopped = engine.stop(self.repo, "restart")
+            self.assertIn(stopped["status"], {"stopping", "stopped"}, stopped)
+            output, error = supervisor.communicate(timeout=10)
+
+        self.assertEqual(supervisor.returncode, 0, error)
+        self.assertEqual(json.loads(output)["status"], "stopped", output)
+        self.assertEqual(engine.status(self.repo, "restart")["tasks"]["slow"]["status"], "cancelled")
+        self.assertFalse((self.fixtures / "final.json").exists())
+
+        result = engine.resume(self.repo, "restart")
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(self.witness("final")["sha"], result["candidate_sha"])
+        self.assertEqual(len(self.starts("first")), 1)
+        initial, resumed = self.starts("slow")
+        self.assertNotIn("--resume", initial)
+        self.assertEqual(resumed[resumed.index("--resume") + 1], CLAUDE_SESSION)
+
+    def test_stop_preserves_terminal_success_and_resume_does_not_dispatch_it_again(self):
+        task = self.task("finishing", "EMP-008")
+        plan = self.plan("finish-before-stop", [task], final_files=("finishing.txt",))
+        with self.background_run(plan) as supervisor:
+            self.wait_for_receipt(supervisor, plan["run"], "finishing", lambda receipt: receipt.get("session_id") == CODEX_SESSION)
+            supervisor.send_signal(signal.SIGSTOP)
+            try:
+                _, child_status = os.waitpid(supervisor.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(child_status))
+                (self.fixtures / "finish").touch()
+                self.wait_for_receipt(supervisor, plan["run"], "finishing", lambda receipt: receipt["status"] == "succeeded")
+                stopped = engine.stop(self.repo, plan["run"])
+                self.assertEqual(stopped["status"], "stopping", stopped)
+            finally:
+                supervisor.send_signal(signal.SIGCONT)
+            output, error = supervisor.communicate(timeout=10)
+
+        self.assertEqual(supervisor.returncode, 0, error)
+        self.assertEqual(json.loads(output)["status"], "stopped", output)
+        result = engine.resume(self.repo, plan["run"])
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(len(self.starts("finishing")), 1)
+
+    def test_resume_accepts_exact_sha_after_final_check_outlives_supervisor(self):
+        task = self.task("first", "EMP-008")
+        plan = self.plan("check-recovery", [task], final_files=("first.txt",))
+        plan["final_checks"][0].append("--wait-for-release")
+        started = self.fixtures / "final.starts"
+        release = self.fixtures / "final.release"
+
+        with self.background_run(plan) as supervisor:
+            try:
+                deadline = time.monotonic() + 8
+                while not started.exists():
+                    self.assertIsNone(supervisor.poll(), "Supervisor exited before starting its final check")
+                    self.assertLess(time.monotonic(), deadline, "Final check did not start")
+                    time.sleep(0.025)
+                state = engine.status(self.repo, plan["run"])
+                candidate = state["candidate_sha"]
+                check_key = f"final/{candidate}"
+                job = Path(state["checks"][check_key]["results"][0]["job"])
+                self.assertEqual(native.poll(job)["status"], "running")
+                supervisor.kill()
+                self.assertEqual(supervisor.wait(timeout=5), -signal.SIGKILL)
+            finally:
+                release.touch()
+
+        deadline = time.monotonic() + 8
+        while (receipt := native.poll(job))["status"] == "running":
+            self.assertLess(time.monotonic(), deadline, "Final check did not write an independent receipt")
+            time.sleep(0.025)
+        self.assertEqual(receipt["status"], "succeeded", receipt)
+        self.assertEqual(engine.status(self.repo, plan["run"])["checks"][check_key]["status"], "running")
+
+        result = engine.resume(self.repo, plan["run"])
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["candidate_sha"], candidate)
+        self.assertEqual(self.git("rev-parse", result["candidate_branch"]), candidate)
+        self.assertEqual(self.witness("final")["sha"], candidate)
+        self.assertEqual(started.read_text(encoding="utf-8").splitlines(), ["started"])

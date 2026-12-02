@@ -19,6 +19,8 @@ Record each acceptance criterion or risk, the changed behavior and affected cons
 3. **Defect retest** — Return the defect to its owner. When the fix arrives on a pinned SHA, rerun the reproducer and regression checks affected by the fix. Reassess impact before selecting any additional checks.
 4. **Final integrated candidate** — Verify all required checks on the exact integrated SHA and use full regression when policy or risk requires it. Reassess impacted areas after any candidate change. Verify the SHA actually tested by CI, including a test merge commit if applicable. A PR head check and a merge candidate check may cover different commits.
 
+For dependency release, identify whether the consumer needs the interface, a checked producer commit, integrated behavior, or an independently checked intermediate candidate. Record the specific requirement, owner, observed SHA, checks and affected consumers. Treat an intermediate acceptance receipt as evidence for its stated dependency. Run required final gates on the final integrated SHA. When a new contract invalidates a receipt, revalidate the affected consumer before its integration and keep independent work moving.
+
 ### Validate a narrower selection before adopting it
 
 1. **Observe** — Use the existing selection and record avoidable duplicates, time to reliable feedback, runner time, and required-gate completion per candidate. Record diagnostic retries separately from waste.
