@@ -117,7 +117,12 @@ def _same_checkout_files(path, identity):
         return False
     try:
         prefix = "gitdir: "
-        link = _pointer(path / ".git")
+        original = path / ".git"
+        saved = path.parent / "git-pointer"
+        if _exists(original) and _exists(saved):
+            return False
+        link = _pointer(saved if _exists(saved) else original)
+        # A relative Git pointer is still interpreted from its original parent.
         return link.startswith(prefix) and (path / link.removeprefix(prefix)).resolve() == Path(identity["git_dir"])
     except (OSError, KeyError, RuntimeError, TypeError):
         return False
@@ -139,7 +144,8 @@ def _unregister(repo, folder, registered, identity):
     admin = Path(identity["git_dir"])
     entry = git.worktrees(repo).get(registered)
     if entry is None:
-        if _exists(admin):
+        # Git can assign this admin directory name to a different checkout after removal.
+        if _exists(admin) and (admin / _pointer(admin / "gitdir")).resolve() == registered / ".git":
             raise RuntimeError("The retired checkout has an unexpected Git registration.")
         return
     info = admin.lstat()
@@ -176,12 +182,22 @@ def retire_checkout(repo, path, identity):
         _private_directory(folder.parent, identity["device"])
         _private_directory(folder, identity["device"])
     if _exists(registered):
-        if _exists(retained) or git.checkout_identity(registered) != identity or registered not in git.worktrees(repo):
+        if _exists(retained) or not _same_checkout_files(registered, identity):
             raise RuntimeError("The relocated checkout does not match its original Git registration.")
         if checkout_in_use(registered):
             raise RuntimeError("A local process still uses the relocated checkout.")
+        pointer = registered / ".git"
+        if _exists(pointer):
+            if git.checkout_identity(registered) != identity or registered not in git.worktrees(repo):
+                raise RuntimeError("The relocated checkout does not match its original Git registration.")
+            # Save the original pointer bytes before the checkout becomes an archive.
+            pointer.rename(folder / "git-pointer")
         registered.rename(retained)
     if not _same_checkout_files(retained, identity):
         raise RuntimeError("The retained checkout data could not be verified.")
+    pointer = retained / ".git"
+    if _exists(pointer):
+        # Resume archives created before retirement detached Git metadata.
+        pointer.rename(folder / "git-pointer")
     _unregister(repo, folder, registered, identity)
     return retained

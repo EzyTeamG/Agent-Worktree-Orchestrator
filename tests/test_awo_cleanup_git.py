@@ -100,12 +100,34 @@ class SafeCheckoutTests(unittest.TestCase):
         self.assertEqual(tuple(git.worktrees(self.repo)), (self.repo,))
         self.assertEqual(git.ref_value(self.repo, self.branch), self.sha)
 
+    def test_retired_files_do_not_open_a_later_worktree_that_reuses_git_metadata(self):
+        pointer = (self.checkout / ".git").read_bytes()
+        retained = lifecycle.retire_checkout(self.repo, self.checkout, self.identity)
+        marker = retained.parent / "git-pointer"
+        self.assertEqual(marker.read_bytes(), pointer)
+
+        replacement = self.workspace / "next-job" / self.checkout.name
+        git.ensure_checkout(self.repo, replacement, self.sha, "awo/next/task")
+        self.assertEqual(git.checkout_identity(replacement)["git_dir"], self.identity["git_dir"])
+        self.assertNotEqual(git.execute(retained, "rev-parse", "--git-dir", check=False).returncode, 0)
+
+        # Simulate an archive created by a preview that left the original pointer in place.
+        marker.rename(retained / ".git")
+        self.assertEqual(lifecycle.retire_checkout(self.repo, self.checkout, self.identity), retained)
+        self.assertFalse((retained / ".git").exists())
+        self.assertEqual(marker.read_bytes(), pointer)
+        self.assertNotEqual(git.execute(retained, "rev-parse", "--git-dir", check=False).returncode, 0)
+        self.assertIn(replacement, git.worktrees(self.repo))
+        self.assertEqual(git.output(replacement, "symbolic-ref", "--short", "HEAD"), "awo/next/task")
+
     def test_retries_after_archive_move_before_git_unregister(self):
         with patch.object(git, "remove_checkout", side_effect=RuntimeError("injected interruption")):
             with self.assertRaisesRegex(RuntimeError, "injected interruption"):
                 lifecycle.retire_checkout(self.repo, self.checkout, self.identity)
         retained = lifecycle.retained_checkout(self.checkout, self.identity)
         self.assertIsNotNone(retained)
+        self.assertFalse((retained / ".git").exists())
+        self.assertTrue((retained.parent / "git-pointer").is_file())
         self.assertEqual(len(git.worktrees(self.repo)), 2)
         self.assertEqual(lifecycle.retire_checkout(self.repo, self.checkout, self.identity), retained)
         self.assertEqual(lifecycle.retire_checkout(self.repo, self.checkout, self.identity), retained)
@@ -125,6 +147,30 @@ class SafeCheckoutTests(unittest.TestCase):
         self.assertIsNone(lifecycle.retained_checkout(self.checkout, self.identity))
         self.assertIsNotNone(lifecycle.retire_checkout(self.repo, self.checkout, self.identity))
         self.assertEqual(tuple(git.worktrees(self.repo)), (self.repo,))
+
+    def test_retries_after_detaching_metadata_before_archive_move(self):
+        folder, registered, retained = lifecycle._retirement_paths(self.checkout)
+        rename = Path.rename
+
+        def interrupt(source, target):
+            if source == registered and target == retained:
+                raise RuntimeError("injected interruption")
+            return rename(source, target)
+
+        with patch.object(Path, "rename", interrupt):
+            with self.assertRaisesRegex(RuntimeError, "injected interruption"):
+                lifecycle.retire_checkout(self.repo, self.checkout, self.identity)
+        self.assertTrue((folder / "git-pointer").is_file())
+        self.assertFalse((registered / ".git").exists())
+        git.output(self.repo, "worktree", "prune", "--expire=now")
+        replacement = self.workspace / "next-job" / self.checkout.name
+        git.ensure_checkout(self.repo, replacement, self.sha, "awo/next/task")
+        self.assertEqual(git.checkout_identity(replacement)["git_dir"], self.identity["git_dir"])
+        self.assertNotEqual(git.execute(registered, "rev-parse", "--git-dir", check=False).returncode, 0)
+
+        self.assertEqual(lifecycle.retire_checkout(self.repo, self.checkout, self.identity), retained)
+        self.assertNotEqual(git.execute(retained, "rev-parse", "--git-dir", check=False).returncode, 0)
+        self.assertEqual(set(git.worktrees(self.repo)), {self.repo, replacement})
 
     def test_retirement_refuses_a_symlinked_archive_location(self):
         foreign = self.workspace / "foreign"

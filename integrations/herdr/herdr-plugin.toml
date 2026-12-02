@@ -1,6 +1,6 @@
 id = "awo"
 name = "Agent Worktree Orchestrator"
-version = "0.1.0"
+version = "0.0.6"
 min_herdr_version = "0.9.5"
 description = "Read-only AWO diagnostics and run status for the active Git repository."
 platforms = ["linux", "macos"]

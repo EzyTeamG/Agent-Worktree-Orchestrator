@@ -31,7 +31,10 @@ class HerdrAdapterTests(unittest.TestCase):
         self.endpoint = self.root / "s"
         self.socket.bind(str(self.endpoint))
         self.addCleanup(patch.stopall)
-        patch.dict(os.environ, {"HERDR_ENV": "1", "HERDR_SOCKET_PATH": str(self.endpoint)}).start()
+        patch.dict(os.environ, {"HERDR_ENV": "1", "HERDR_SOCKET_PATH": str(self.endpoint),
+                                "HERDR_WORKSPACE_ID": ""}).start()
+        self.common = self.repo / ".git"
+        patch.object(herdr.git, "layout", side_effect=lambda path: (path, self.common)).start()
         patch.object(herdr.shutil, "which", return_value="/usr/bin/herdr").start()
         self.cli = patch.object(herdr.subprocess, "run", side_effect=self.command).start()
         self.identity = {"workspace_id": "wAB", "pane_id": "wAB:p9", "terminal_id": "term-1"}
@@ -42,7 +45,8 @@ class HerdrAdapterTests(unittest.TestCase):
         }
         self.workspace = {
             "workspace_id": "wAB", "active_tab_id": "wAB:t1", "pane_count": 1, "tab_count": 1,
-            "focused": False, "worktree": {"is_linked_worktree": True, "checkout_path": str(self.cwd)},
+            "focused": False, "worktree": {"is_linked_worktree": True, "checkout_path": str(self.cwd),
+                                          "repo_root": str(self.repo), "repo_key": str(self.common)},
         }
         self.root_pane = {**self.identity, "tab_id": "wAB:t1", "cwd": str(self.cwd), "focused": False}
         self.workspaces = []
@@ -51,6 +55,10 @@ class HerdrAdapterTests(unittest.TestCase):
         self.prompt_timeout = False
         self.preexisting_workspace = False
         self.open_race = False
+        self.opened = False
+        self.live_workspace_id = "wAB"
+        self.live_pane = {}
+        self.caller_repo = self.repo
         self.server_version = "0.9.5"
 
     def command(self, argv, **kwargs):
@@ -62,14 +70,24 @@ class HerdrAdapterTests(unittest.TestCase):
                 "server": {"version": self.server_version, "compatible": True, "running": True,
                            "socket": str(self.endpoint)},
             }
-        elif args == ["worktree", "list", "--cwd", str(self.repo)]:
-            entry = {"path": str(self.cwd), "is_linked_worktree": True}
+        elif args[:2] == ["worktree", "list"]:
+            self.assertIn(args[2:], (["--cwd", str(self.repo)], ["--workspace", "wLead"]))
+            repo = self.caller_repo if args[2] == "--workspace" else self.repo
+            entry = {"path": str(self.cwd), "is_linked_worktree": True, "is_bare": False,
+                     "is_prunable": False, "branch": "worker"}
             if self.preexisting_workspace:
                 entry["open_workspace_id"] = "wBefore"
-            response = {"result": {"type": "worktree_list", "worktrees": [entry]}}
+            elif self.opened:
+                entry["open_workspace_id"] = self.live_workspace_id
+            source = {"repo_key": str(repo / ".git"), "repo_root": str(repo),
+                      "source_checkout_path": str(repo),
+                      "source_workspace_id": args[3] if args[2] == "--workspace" else "wParent" if self.opened else None}
+            response = {"result": {"type": "worktree_list", "worktrees": [entry], "source": source}}
         elif args[:2] == ["worktree", "open"]:
-            self.assertEqual(args[2:7], ["--cwd", str(self.repo), "--path", str(self.cwd), "--label"])
+            self.assertIn(args[2:4], (["--cwd", str(self.repo)], ["--workspace", "wLead"]))
+            self.assertEqual(args[4:7], ["--path", str(self.cwd), "--label"])
             self.assertEqual(args[8:], ["--no-focus"])
+            self.opened = True
             self.workspace["label"] = args[7]
             self.workspaces = [self.workspace]
             self.panes = [self.root_pane]
@@ -79,6 +97,10 @@ class HerdrAdapterTests(unittest.TestCase):
                 "worktree": {"path": str(self.cwd)},
                 "root_pane": self.root_pane,
             }}
+        elif args == ["workspace", "get", "wAB"]:
+            response = {"result": {"type": "workspace_info", "workspace": self.workspace}}
+        elif args == ["pane", "get", "wAB:p9"]:
+            response = {"result": {"type": "pane_info", "pane": {**self.root_pane, **self.live_pane}}}
         elif args[:2] == ["agent", "start"]:
             self.assertEqual(args[3:], ["--kind", "codex", "--pane", "wAB:p9", "--timeout", "20000"])
             self.agent["name"] = args[2]
@@ -153,6 +175,18 @@ class HerdrAdapterTests(unittest.TestCase):
             self.assertEqual(herdr.poll(self.job)["status"], "unknown")
         self.cli.assert_not_called()
 
+    def test_temporary_unknown_status_waits_for_the_same_agent_until_deadline(self):
+        self.start()
+        self.agent.update(agent_status="unknown", state_change_seq=5)
+        self.assertEqual(herdr.poll(self.job)["status"], "running")
+        with patch.object(herdr.time, "time", return_value=10**10):
+            expired = herdr.poll(self.job)
+        self.assertEqual(expired["status"], "unknown")
+        self.assertIn("deadline", expired["reason"])
+        self.agent.update(agent_status="done", completion_seq=6, state_change_seq=6)
+        self.assertEqual(herdr.poll(self.job)["status"], "succeeded")
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
     def test_preexisting_workspace_or_open_race_cannot_be_targeted(self):
         self.preexisting_workspace = True
         with self.assertRaisesRegex(herdr.HerdrError, "already open"):
@@ -164,6 +198,46 @@ class HerdrAdapterTests(unittest.TestCase):
             self.start()
         self.assertEqual(herdr.poll(self.job)["status"], "unknown")
         self.assertFalse(any(call.args[0][1:2] == ["agent"] for call in self.cli.call_args_list))
+
+    def test_matching_caller_workspace_is_pinned_instead_of_using_cwd(self):
+        with patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "wLead"}):
+            self.start()
+        calls = [call.args[0][1:] for call in self.cli.call_args_list]
+        opened = next(args for args in calls if args[:2] == ["worktree", "open"])
+        self.assertEqual(opened[2:4], ["--workspace", "wLead"])
+        self.assertIn(["pane", "get", "wAB:p9"], calls)
+        self.assertEqual(json.loads((self.job / "herdr.json").read_text())["source_workspace_id"], "wLead")
+
+    def test_unrelated_caller_workspace_uses_the_requested_repository(self):
+        self.caller_repo = self.root / "other"
+        with patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "wLead"}):
+            self.start()
+        opened = next(call.args[0][1:] for call in self.cli.call_args_list if call.args[0][1:3] == ["worktree", "open"])
+        self.assertEqual(opened[2:4], ["--cwd", str(self.repo)])
+
+    def test_inventory_cannot_redirect_dispatch_after_open(self):
+        self.live_workspace_id = "wOther"
+        with self.assertRaisesRegex(herdr.HerdrError, "live inventory"):
+            self.start()
+        self.assertFalse(any(call.args[0][1:2] == ["agent"] for call in self.cli.call_args_list))
+
+    def test_pane_with_a_different_foreground_cwd_is_rejected_before_start(self):
+        self.live_pane["foreground_cwd"] = str(self.repo)
+        with self.assertRaisesRegex(herdr.HerdrError, "live pane"):
+            self.start()
+        self.assertFalse(any(call.args[0][1:2] == ["agent"] for call in self.cli.call_args_list))
+
+    def test_workspace_from_a_different_repository_is_rejected_before_start(self):
+        self.workspace["worktree"]["repo_key"] = str(self.root / "other" / ".git")
+        with self.assertRaisesRegex(herdr.HerdrError, "live workspace"):
+            self.start()
+        self.assertFalse(any(call.args[0][1:2] == ["agent"] for call in self.cli.call_args_list))
+
+    def test_agent_in_a_different_cwd_does_not_receive_prompt(self):
+        self.agent["cwd"] = str(self.repo)
+        with self.assertRaisesRegex(herdr.HerdrError, "ready for input"):
+            self.start()
+        self.assertFalse(any(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list))
 
     def test_job_metadata_cannot_select_herdr_executable(self):
         self.start()
