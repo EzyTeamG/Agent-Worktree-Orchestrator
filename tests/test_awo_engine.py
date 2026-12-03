@@ -38,6 +38,10 @@ assert subprocess.check_output(['git', 'branch', '--show-current'], text=True).s
 with (fixtures / f'{task}.starts').open('a') as starts:
     starts.write(json.dumps(sys.argv[1:]) + '\\n')
 
+if provider == 'codex' and 'resume' in sys.argv[1:3] and (fixtures / f'{task}.resume-missing').exists():
+    print(f'Error: thread/resume: thread/resume failed: no rollout found for thread id {codex_session} (code -32600)', file=sys.stderr)
+    sys.exit(1)
+
 session_absent = (fixtures / f'{task}.no-session').exists()
 if provider == 'codex':
     started = {'type': 'thread.started', 'thread_id': codex_session}

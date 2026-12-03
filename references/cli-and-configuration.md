@@ -141,13 +141,13 @@ Run `awo status` or `awo report` with the run ID and find the task in `waiting_i
 Use the reply form that matches the request. Choice numbers start at 1 and follow the order shown in the report.
 
 ```bash
-awo answer --repo . --run my-run --task api --text 'Use the existing response schema.'
-awo answer --repo . --run my-run --task frontend --choice 2
+awo answer --repo . --run my-run --task api --request-id 1 --text 'Use the existing response schema.'
+awo answer --repo . --run my-run --task frontend --request-id 1 --choice 2
 ```
 
-Pass `--request-id` with the ID shown in the report to ensure the reply cannot reach a later request for the same task. Record one reply per request. A Native permission failure can receive alternative instructions with `--text` under the existing permission profile.
+Use the ID shown in the report to bind the reply to that request. Record one reply per request. A Native permission failure can receive alternative instructions with `--text` under the existing permission profile.
 
-If the supervisor has returned while waiting, run `awo resume --repo . --run my-run` to continue. Native prefers the recorded provider session when it can resume it and otherwise starts a new attempt with the reply in the same assignment. Herdr sends a structured reply as a new turn after verifying the original agent in its checkout. For a live interactive Herdr dialog, respond in the verified worker pane and resume monitoring there. [Herdr worker dialogs](herdr-cli.md#respond-to-a-worker-dialog)
+If the supervisor has returned while waiting, run `awo resume --repo . --run my-run` to continue. Native reuses the recorded provider session when available. If there is no recorded session, or the provider confirms at startup that the saved session is missing, AWO starts a fresh attempt in the same checkout with the same reply and permissions. Herdr sends a structured reply as a new turn after verifying the original agent in its checkout. For a live interactive Herdr dialog, respond in the verified worker pane and resume monitoring there. A dialog during an active turn holds its execution slot because the worker can resume from the pane. [Herdr worker dialogs](herdr-cli.md#respond-to-a-worker-dialog)
 
 The CLI records task replies. Tool and permission decisions remain in the provider's interface and require the person authorized to approve them. Keep credentials out of worker questions and replies. The worker prompt specifies an outcome file for each attempt, which AWO checks before integration. A plain question in a provider's final output leaves the task waiting for a verified outcome or clarification.
 

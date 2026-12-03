@@ -18,7 +18,7 @@ from awo.agents import stdin_command, valid_model_id, valid_session_id
 _TERMINAL = ("succeeded", "failed", "cancelled")
 _COMPLETION_EVENTS = ("result.success", "turn.completed", "check.exit")
 _FAILURE_KINDS = (
-    "auth", "check_failed", "launch_error", "missing_receipt", "permission", "provider_error",
+    "auth", "check_failed", "launch_error", "missing_receipt", "permission", "provider_error", "session_unavailable",
     "rate_limit", "supervisor_error", "timeout",
 )
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
@@ -278,12 +278,18 @@ class _Observation:
         self.reported_cost = None
         self.retry_after = None
         self.final_response = None
+        self.turn_started = False
 
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
             return
         if stream == "stderr":
-            kind = _failure_kind(line.decode(errors="replace"))
+            message = line.decode(errors="replace")
+            if (self.provider == "codex" and not self.turn_started
+                    and message.startswith("Error: thread/resume: thread/resume failed: no rollout found for thread id ")):
+                self.failure_hint = "session_unavailable"
+                return
+            kind = _failure_kind(message)
             if kind != "provider_error":
                 self.failure_hint = kind
             return
@@ -294,6 +300,10 @@ class _Observation:
         if not isinstance(event, dict):
             return
         event_type = event.get("type")
+        if event_type in {"turn.started", "item.started", "item.completed", "assistant", "user"}:
+            self.turn_started = True
+            if self.failure_hint == "session_unavailable":
+                self.failure_hint = None
         if ((self.provider == "codex" and event_type == "thread.started")
                 or (self.provider == "claude" and event_type == "system" and event.get("subtype") == "init")):
             if valid_model_id(event.get("model")):
@@ -331,6 +341,9 @@ class _Observation:
                 if event.get("subtype") == "success" and event.get("is_error") is False:
                     self.completion = "result.success"
                     self.final_response = _final_excerpt(event.get("result"))
+                elif (not self.turn_started and event.get("startup_failure_reason") == "resume_target_not_found"
+                      and event.get("num_turns") == 0 and event.get("duration_api_ms") == 0):
+                    self.failure = "session_unavailable"
                 else:
                     self.failure = _failure_kind(_error_text(event))
 

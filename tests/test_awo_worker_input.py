@@ -86,6 +86,7 @@ class WorkerInputTests(unittest.TestCase):
         report = self.run_plan(self.plan(asking))
         self.assertEqual(report["status"], "waiting_input", report)
         self.assertEqual(report["tasks"]["asking"]["input_request"]["kind"], "unclassified")
+        self.assertEqual(report["tasks"]["asking"]["input_request"]["question"], "Which branch?")
         self.assertEqual(report["candidate_sha"], self.fixture.base)
         self.assertFalse((self.fixture.fixtures / "final.json").exists())
 
@@ -119,6 +120,31 @@ class WorkerInputTests(unittest.TestCase):
             self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
             self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertEqual(resumed[resumed.index("--resume") + 1], fixtures.CLAUDE_SESSION)
+
+    def test_missing_codex_rollout_retries_once_with_same_reply_and_scope(self):
+        self.request("asking", {"status": "waiting_input", "kind": "text", "question": "Which label?"})
+        (self.fixture.fixtures / "asking.resume-missing").touch()
+        asking = self.fixture.task("asking", "EMP-008")
+        report = self.run_plan(self.plan(asking))
+        self.assertEqual(report["status"], "waiting_input", report)
+        reply = "Keep the reviewed label from the previous question."
+        engine.answer(self.repo, "questions", "asking", text=reply)
+
+        final = engine.resume(self.repo, "questions")
+
+        self.assertEqual(final["status"], "accepted", final)
+        first, rejected, fresh = self.fixture.starts("asking")
+        self.assertEqual(first[0], "exec")
+        self.assertEqual(rejected[:2], ["exec", "resume"])
+        self.assertIn(fixtures.CODEX_SESSION, rejected)
+        self.assertNotIn("resume", fresh[:2])
+        self.assertNotIn(fixtures.CODEX_SESSION, fresh)
+        self.assertIn("--sandbox", fresh)
+        self.assertEqual(fresh[fresh.index("--sandbox") + 1], "workspace-write")
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", fresh)
+        self.assertIn(reply, (self.fixture.fixtures / "asking.reply").read_text(encoding="utf-8"))
+        self.assertNotIn(reply, json.dumps(final))
+        self.assertEqual(self.fixture.witness("final")["sha"], final["candidate_sha"])
 
     def test_reply_can_be_recorded_while_an_independent_worker_is_running(self):
         self.request("asking", {"status": "waiting_input", "kind": "text", "question": "Which label?"})

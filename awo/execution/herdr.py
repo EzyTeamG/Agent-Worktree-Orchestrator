@@ -325,7 +325,8 @@ def _request_input(path, state, binary, agent, evidence):
                      "Inspect the original Herdr pane for the question or permission dialog.")
         _save(path, state)
     return {"status": "waiting_input", "reason": "The Herdr job agent is waiting for input.",
-            "input_request": {"kind": "interactive", "question": state["waiting_question"]}, **evidence}
+            "input_request": {"kind": "interactive", "question": state["waiting_question"],
+                              "turn_in_progress": state["stage"] == "dispatched"}, **evidence}
 
 
 def _end_wait(path, state):

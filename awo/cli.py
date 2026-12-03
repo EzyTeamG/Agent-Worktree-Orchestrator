@@ -85,7 +85,7 @@ def make_parser() -> argparse.ArgumentParser:
     _add_repo(answer)
     answer.add_argument("--run", required=True, metavar="ID")
     answer.add_argument("--task", required=True, metavar="ID")
-    answer.add_argument("--request-id", metavar="ID", help="Require the reported request ID to match")
+    answer.add_argument("--request-id", required=True, metavar="ID", help="Match the request ID shown in the report")
     response = answer.add_mutually_exclusive_group(required=True)
     response.add_argument("--text", help="Reply to a text request")
     response.add_argument("--choice", type=int, metavar="N", help="Select a listed option by its 1-based number")

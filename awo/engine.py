@@ -512,6 +512,15 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     previous = task["attempts"][-1] if task["attempts"] else {}
     previous_receipt = previous.get("receipt", {})
     attempt = {"job": str(job), "started_at": timestamp()}
+    fresh_reply_from = task.get("fresh_reply_from")
+    session = None
+    if state["backend"] == "native":
+        if reply is not None and not fresh_reply_from:
+            session = previous_receipt.get("session_id")
+            if session:
+                attempt["resumed_reply_from"] = previous["job"]
+        elif reply is None and previous_receipt.get("status") == "cancelled":
+            session = previous_receipt.get("session_id")
     if reply is not None:
         prompt += "\n\nContinue the same assignment with this operator response. It does not change your access or scope.\n"
         prompt += json.dumps(reply, ensure_ascii=False)
@@ -520,6 +529,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         prompt += worker_input.instructions(attempt["outcome_file"])
     task.pop("input_request", None)
     task.pop("reason", None)
+    task.pop("fresh_reply_from", None)
     task["attempts"].append(attempt)
     store.write_progress(state, task, "starting")
     config = state["config"]
@@ -528,7 +538,6 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     timeout = config["supervision"]["timeout_seconds"]
     try:
         if state["backend"] == "native":
-            session = previous_receipt.get("session_id") if reply is not None or previous_receipt.get("status") == "cancelled" else None
             argv = agents.command(provider, state["executables"][provider], prompt, session, model=model,
                                   full_access=state.get("worker_access") == "full")
             adapter.start(job, path, argv, timeout, provider, outcome_file=attempt.get("outcome_file"))
@@ -591,12 +600,18 @@ def _wait_for_input(store, state, task, attempt, request):
         store.write_progress(state, task, "waiting_input", input_request=request)
 
 
-def _observe(store, state, repo, task, spec, adapter, stopping, required):
+def _uses_active_slot(task):
+    return task["status"] in ACTIVE or (
+        task["status"] == "waiting_input" and task.get("input_request", {}).get("turn_in_progress") is True
+    )
+
+
+def _observe(store, state, repo, task, spec, adapter, stopping, required, *, allow_submit=False):
     attempt = task["attempts"][-1]
     job = Path(attempt["job"])
     options = {}
     if state["backend"] == "herdr":
-        options = {"binary": state["config"]["herdr"]["binary"], "allow_submit": not stopping}
+        options = {"binary": state["config"]["herdr"]["binary"], "allow_submit": allow_submit and not stopping}
     receipt = attempt.get("receipt") if task["status"] == "settling" else adapter.poll(job, **options)
     phase = receipt["status"]
     if phase == "running" and stopping:
@@ -660,6 +675,11 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required):
             store.write_progress(state, task, "failed", reason=str(exc))
     elif phase == "cancelled":
         store.write_progress(state, task, "cancelled")
+    elif (not stopping and phase == "failed" and receipt.get("failure_kind") == "session_unavailable"
+          and attempt.get("resumed_reply_from")):
+        # Both providers report this startup failure before taking a new turn.
+        store.write_progress(state, task, "reserved", fresh_reply_from=attempt["resumed_reply_from"])
+        return
     else:
         max_retries = state["config"]["supervision"]["max_transient_retries"]
         path = Path(task["worktree"])
@@ -792,14 +812,22 @@ def _drive(store, state, repo):
         state["baseline_complete"] = True
         store.record(state, "baseline-completed")
 
+    parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
     while True:
         stopping = store.stop_file.exists()
+        available = parallelism - sum(_uses_active_slot(task) for task in tasks.values())
         for task in ordered:
             # Recover a terminal receipt after a stopped supervisor without dispatching it again.
+            was_active = _uses_active_slot(task)
             if task["status"] in ACTIVE | {"settling"} or (
                 task["status"] == "waiting_input" and task.get("input_request", {}).get("kind") == "interactive"
             ):
-                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping, gates.get(task["id"], ()))
+                allow_submit = available + int(was_active) > 0
+                if allow_submit and not stopping and task["status"] == "waiting_input" and not was_active:
+                    allow_submit = _capacity_problem(state) is None
+                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping,
+                         gates.get(task["id"], ()), allow_submit=allow_submit)
+                available += int(was_active) - int(_uses_active_slot(task))
             elif stopping and task["status"] == "reserved":
                 store.write_progress(state, task, "cancelled")
                 _release(state, repo, task["id"])
@@ -817,15 +845,17 @@ def _drive(store, state, repo):
             _release(state, repo, "qa-checkout")
             return "stopped"
 
-        parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
-        available = parallelism - sum(task["status"] in ACTIVE for task in tasks.values())
         acceptance = _advance_acceptance(store, state, repo, specs, gates, early_qa)
         launched = False
         for task in ordered:
             if task["status"] not in {"queued", "reserved", "retry_wait", "blocked", "waiting_input"} or task["qa"]:
                 continue
             reply = None
-            if task.get("input_request"):
+            if task.get("fresh_reply_from"):
+                reply = worker_input.load_reply(Path(task["fresh_reply_from"]))
+                if reply is None:
+                    raise RuntimeError("The original reply is missing. The worker checkout was preserved.")
+            elif task.get("input_request"):
                 if task["input_request"]["kind"] == "interactive":
                     continue
                 reply = worker_input.load_reply(Path(task["attempts"][-1]["job"]))
