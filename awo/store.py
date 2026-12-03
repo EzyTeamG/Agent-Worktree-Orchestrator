@@ -72,6 +72,7 @@ class RunStore:
     def write_progress(self, state, task, phase, **evidence):
         task.update(evidence)
         task["status"] = phase
+        state.get("dispatch_waits", {}).pop(task["id"], None)
         self.record(state, "task", task=task["id"], status=phase)
 
 
@@ -109,7 +110,11 @@ def _worker_timeline(history):
 
 def public_report(state):
     """Return evidence and identities without serializing prompts or config into reports."""
-    report = {key: value for key, value in state.items() if key not in {"plan", "config"}}
+    report = {key: value for key, value in state.items() if key not in {"plan", "config", "dispatch_waits"}}
+    waits = state.get("dispatch_waits", {})
+    if waits:
+        report["tasks"] = {key: dict(task, dispatch_wait=waits[key]) if key in waits else task
+                           for key, task in state["tasks"].items()}
     tasks = list(state["tasks"].values())
     workers = [task for task in tasks if task["mode"] == "worktree" and not task["qa"]]
     attempts = [attempt.get("receipt", {}) for task in tasks for attempt in task["attempts"]]

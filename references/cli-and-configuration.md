@@ -13,6 +13,8 @@ awo run --repo . --plan /path/to/plan.json --dry-run
 
 Set `--repo` to the project or an existing checkout of it. The validator checks the plan and resolves its base. The dry run also checks inputs required for dispatch. Review the Git base, repository instructions, plan, provider settings, and intended tests before using `awo run` without `--dry-run`.
 
+The `dispatch_preview` estimates the first worker assignments in `first_wave`, shows per-task delays in `waiting`, and indicates when the QA worktree is needed in `qa_worktree`. Review `warnings` for serial plans with independent work. The preview creates no worktrees or reservations. Actual scheduling rechecks capacity and dependency evidence.
+
 ## Configure execution
 
 The runner layers built-in defaults, `${XDG_CONFIG_HOME:-~/.config}/awo/config.toml`, and the Git project's root `awo.toml`. The allowed `AWO_BACKEND` environment variable overrides the project setting. An explicit `--backend` on `doctor` or `run` takes precedence. Use `awo config show` to see the effective configuration.
@@ -96,6 +98,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 | `worktree_limit` | Plan capacity between 1 and 50, further limited by the runner configuration and open reservations. |
 | `parallel_implementation` | Enables parallel implementation and requires a dedicated QA assignment. |
 | `base_sha` | Optional starting commit. Review the selected Git base before launch. |
+| `goal` | Optional text describing the CEO's intended outcome for the project. Keep secrets out of the goal. |
 | `baseline_checks` | Optional check commands for the starting state. |
 | `final_checks` | Required check commands for the integration candidate on a real run. |
 | `tasks` | Task array containing the work and QA assignments. |
@@ -130,9 +133,20 @@ awo stop --repo . --run my-run
 
 Without `--run`, `status` and `report` list recorded runs. A report shows the candidate SHA, dependency pins, gate receipts, check exit status and duration, and whether QA accepted the run. A configured engineering assignment reports the model ID or provider alias passed to the CLI. Use recorded worker overlap, estimated critical path, observed wait from worker settlement to integration, and gate counts to compare pilots with equivalent work and checks. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
 
+When the scheduler has evaluated a waiting assignment, `tasks[ID].dispatch_wait` records the latest reason, such as an unmet dependency gate, shared ownership, or unavailable capacity. Use it with the task's execution state and check evidence.
+
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
+
+## Revise an existing plan
+
+```bash
+awo plan export --repo . --run my-run
+awo plan repair --repo . --run my-run --file revised.json --expect-revision 1
+```
+
+Copy the exported `plan` object into the input file and use the exported `revision` in the command. The repair previews by default. Add `--apply` when the CEO authorizes the change and the supervisor lock is available. The revision preserves the run base, permissions, assigned worktrees, started assignments, and required checks. Resume separately to execute the revised work. [CEO plan repair procedure](orchestration.md#repair-the-current-project-plan-and-goal)
 
 ## Handle worker input
 
