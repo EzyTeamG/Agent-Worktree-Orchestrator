@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from scripts import studio_plan
+from scripts import studio_plan, worktree_slots
 
 from . import agents, git, lifecycle, worker_input
 from .provider_policy import validate_providers
@@ -21,6 +21,7 @@ from .store import RunStore, public_report, timestamp
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
 OWNING = ACTIVE | {"reserved", "settling", "waiting_input"}
+AWAITING_DISPATCH = {"queued", "reserved", "retry_wait", "blocked", "waiting_input"}
 ENGINEERING_ROLES = {"Backend Engineer", "Frontend Engineer", "Full Stack Engineer"}
 GATE_COMMANDS = {
     "contract_verified": "contract_checks",
@@ -59,6 +60,100 @@ def _gate_requirements(plan):
     return required
 
 
+def _dependency_wait(upstream, gate):
+    return {"code": "dependency", "task": upstream, "gate": gate,
+            "message": f"Waiting for {upstream} to reach {gate}."}
+
+
+def _ownership_wait(task, paths, owners):
+    for other in owners:
+        if task["seat"] == other["seat"]:
+            return {"code": "seat_occupied", "task": other["id"],
+                    "message": f"Seat {task['seat']} is assigned to {other['id']}."}
+        if studio_plan.overlaps(paths[task["id"]], paths[other["id"]]):
+            return {"code": "write_overlap", "task": other["id"],
+                    "message": f"Writes overlap the scope assigned to {other['id']}."}
+    return None
+
+
+def _ordered(tasks, specs, critical_path):
+    return sorted(tasks, key=lambda task: (-critical_path[task["id"]], -specs[task["id"]].get("priority", 0)))
+
+
+def _dispatch_preview(plan, config, roster, preview, gates, paths, common):
+    specs = {task["id"]: task for task in plan["tasks"]}
+    queue = _ordered(specs.values(), specs, studio_plan.critical_path_minutes(specs))
+    parallelism = config["capacity"]["initial_parallelism"]
+    early_qa = plan["parallel_implementation"] and preview["worktree_limit"] > 1
+    baseline = plan.get("baseline_checks") or any("contract_verified" in required for required in gates.values())
+    qa = "before_implementation" if early_qa else "baseline_then_release" if baseline else "final_only"
+    worker_limit = parallelism if plan["parallel_implementation"] else 1
+    worktree_limit = preview["worktree_limit"]
+    reservation_problem = None
+    try:
+        reserved = len(worktree_slots.read_slots(common))
+    except (OSError, RuntimeError):
+        reserved = None
+        reservation_problem = {"code": "worktree_capacity", "message": "Worktree reservations could not be read."}
+    free_worktrees = max(0, worktree_limit - reserved) if reserved is not None else 0
+    worker_worktrees = max(0, free_worktrees - int(early_qa))
+    if reserved is not None and free_worktrees == 0 and (early_qa or baseline):
+        reservation_problem = {"code": "qa_capacity", "message": "No worktree slot is available for baseline QA."}
+    resources = {"config": config, "checkouts": preview["checkout_directory"]}
+    try:
+        resource_problem = _capacity_problem(resources)
+    except OSError:
+        resource_problem = "Resource reserves could not be measured in this preview."
+    wave = []
+    waiting = {}
+    writable = []
+    for task in queue:
+        task_id = task["id"]
+        if studio_plan.is_qa(task, roster):
+            waiting[task_id] = reservation_problem or {
+                "code": "final_candidate", "message": "QA acceptance waits for the integrated candidate.",
+            }
+            continue
+        if task["mode"] != "worktree":
+            waiting[task_id] = {"code": "manual_handoff", "message": "Coordination needs a human handoff."}
+            continue
+        for upstream in task["needs"]:
+            gate = studio_plan.dependency_gate(task, upstream, default="integrated")
+            if gate != "contract_verified":
+                waiting[task_id] = _dependency_wait(upstream, gate)
+                break
+        if task_id in waiting:
+            continue
+        if paths[task_id]:
+            writable.append(task)
+        if resource_problem:
+            waiting[task_id] = {"code": "resources", "message": resource_problem}
+        elif reservation_problem:
+            waiting[task_id] = reservation_problem
+        elif conflict := _ownership_wait(task, paths, wave):
+            waiting[task_id] = conflict
+        elif len(wave) >= worker_worktrees:
+            waiting[task_id] = {"code": "worktree_capacity", "message": "The available worktree slots would be occupied."}
+        elif len(wave) >= worker_limit:
+            waiting[task_id] = {"code": "worker_capacity", "message": "The initial worker limit would be reached."}
+        else:
+            wave.append(task)
+
+    warnings = []
+    if (not plan["parallel_implementation"] and parallelism > 1 and free_worktrees >= 3
+            and not resource_problem and any(
+                _ownership_wait(task, paths, [other]) is None
+                for index, task in enumerate(writable) for other in writable[index + 1:]
+            )):
+        warnings.append("The plan has independent writable tasks and capacity for two workers plus QA, but parallel implementation is disabled.")
+    if plan["parallel_implementation"] and min(worker_limit, worktree_limit - int(early_qa)) < 2:
+        warnings.append("The configured worker and worktree limits permit at most one implementation worker at a time.")
+    return {"first_wave": [task["id"] for task in wave], "waiting": waiting,
+            "qa_worktree": qa, "warnings": warnings, "resources": resources.get("resources", {}),
+            "existing_reservations": reserved,
+            "basis": "Estimate after baseline and published contract checks pass, using the current reservation snapshot."}
+
+
 def _require_full_lead(lead_provider):
     from .worker_permissions import verified_full_access
 
@@ -92,7 +187,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     preview["worktree_limit"] = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
     gate_requirements = _gate_requirements(plan)
-    writes = [studio_plan.relative_path(path) for task in plan["tasks"] for path in task["writes"]]
+    paths_by_task = {task["id"]: [studio_plan.relative_path(path) for path in task["writes"]] for task in plan["tasks"]}
+    writes = [path for task_paths in paths_by_task.values() for path in task_paths]
     executables = {}
     engineering_models = {}
     for phase in ("baseline_checks", "final_checks"):
@@ -163,6 +259,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         if not plan["tasks"] or not plan.get("final_checks"):
             raise ValueError("Supply at least one task and the final candidate checks.")
         preview["executables"] = executables
+        preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
     preview["engineering_models"] = engineering_models
     return preview
 
@@ -185,15 +282,14 @@ def _backend(state):
     return importlib.import_module(f"awo.execution.{state['backend']}")
 
 
-def _new_state(root, plan, config, preview, models):
+def _planned_tasks(plan, providers, models):
     roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
-    branch = f"awo/{plan['run']}/integration"
     tasks = {
         item["id"]: {
             "id": item["id"], "seat": item["seat"], "monitor": item["monitor"],
             "role": roster[item["seat"]]["title"], "skill": roster[item["seat"]]["skill"],
             "status": "queued", "qa": studio_plan.is_qa(item, roster),
-            "mode": item["mode"], "provider": preview["providers"][item["id"]],
+            "mode": item["mode"], "provider": providers[item["id"]],
             "attempts": [],
         }
         for item in plan["tasks"]
@@ -203,12 +299,18 @@ def _new_state(root, plan, config, preview, models):
             tasks[item["id"]]["reviewer"] = item["reviewer"]
         if item["id"] in models:
             tasks[item["id"]]["model"] = models[item["id"]]
+    return tasks
+
+
+def _new_state(root, plan, config, preview, models):
+    branch = f"awo/{plan['run']}/integration"
     return {
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
         "worktree_limit": preview["worktree_limit"], "checkouts": preview["checkout_directory"],
-        "tasks": tasks, "plan": plan, "config": config, "checks": {}, "history": [],
+        "tasks": _planned_tasks(plan, preview["providers"], models),
+        "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
@@ -448,9 +550,9 @@ def _inputs(task, specs, tasks):
         gate = studio_plan.dependency_gate(specs[task["id"]], upstream, default="integrated")
         result = producer.get("gates", {}).get(gate)
         if result and result["status"] == "failed":
-            return None, f"{upstream}: {gate} failed."
+            return None, f"{upstream}: {gate} failed.", _dependency_wait(upstream, gate)
         if producer["status"] in {"failed", "blocked"}:
-            return None, f"{upstream}: the upstream task needs attention."
+            return None, f"{upstream}: the upstream task needs attention.", _dependency_wait(upstream, gate)
         if gate == "integrated" and producer["status"] == "integrated":
             evidence[upstream] = {"gate": gate, "sha": producer["integrated_sha"]}
         elif gate == "integrated" and producer["qa"] and producer["status"] == "verified":
@@ -458,10 +560,10 @@ def _inputs(task, specs, tasks):
         elif result and producer["status"] not in {"cancelled", "unknown"}:
             evidence[upstream] = {"gate": gate, "sha": result["sha"]}
         else:
-            pending = upstream
+            pending = pending or _dependency_wait(upstream, gate)
     if pending:
-        return None, None
-    return evidence, None
+        return None, None, pending
+    return evidence, None, None
 
 
 def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
@@ -708,7 +810,8 @@ def _final_checks(store, state, repo):
     sha = state["candidate_sha"]
     checkout = _qa_checkout(state, repo, sha)
     if checkout is None:
-        return "blocked"
+        return _dispatch_blocked(state, "qa_capacity", "No worktree slot is available for final QA.")
+    state.pop("dispatch_waits", None)
     try:
         specs = {item["id"]: item for item in state["plan"]["tasks"]}
         inherited_checks = {}
@@ -730,10 +833,10 @@ def _final_checks(store, state, repo):
                 qa_ok = False
                 store.write_progress(state, task, "blocked", reason=f"{unverified_qa}: prerequisite QA did not pass.")
                 continue
-            evidence, blocker = _inputs(task, specs, state["tasks"])
+            evidence, blocker, wait = _inputs(task, specs, state["tasks"])
             if evidence is None:
                 qa_ok = False
-                store.write_progress(state, task, "blocked", reason=blocker or "A prerequisite has no passing evidence.")
+                store.write_progress(state, task, "blocked", reason=blocker or wait["message"])
                 continue
             task["dependency_evidence"] = evidence
             checks = specs[task_id].get("checks", [])
@@ -777,34 +880,42 @@ def _advance_acceptance(store, state, repo, specs, gates, keep_qa):
     return "idle"
 
 
+def _dispatch_blocked(state, code, reason):
+    state["reason"] = reason
+    state["dispatch_waits"] = {task["id"]: {"code": code, "message": reason}
+                               for task in state["tasks"].values() if task["status"] in AWAITING_DISPATCH}
+    return "blocked"
+
+
 def _drive(store, state, repo):
     config = state["config"]
     plan = state["plan"]
     tasks = state["tasks"]
     specs = {item["id"]: item for item in plan["tasks"]}
+    paths = {key: list(map(studio_plan.relative_path, item["writes"])) for key, item in specs.items()}
     gates = _gate_requirements(plan)
     critical_path = state.get("scheduler", {}).get("critical_path_minutes")
     if critical_path is None:
         critical_path = studio_plan.critical_path_minutes(specs)
-    ordered = sorted(tasks.values(), key=lambda task: (-critical_path[task["id"]], -specs[task["id"]].get("priority", 0)))
+    ordered = _ordered(tasks.values(), specs, critical_path)
     adapter = _backend(state)
     creating = not state.get("baseline_complete") and not any(task["attempts"] for task in tasks.values())
     if creating and not store.stop_file.exists() and (problem := _capacity_problem(state)):
-        state["reason"] = problem
-        return "blocked"
+        return _dispatch_blocked(state, "resources", problem)
     state.pop("reason", None)
+    state.pop("dispatch_waits", None)
     if not store.stop_file.exists():
         _candidate(store, state, repo)
     early_qa = plan["parallel_implementation"] and state["worktree_limit"] > 1
     if early_qa and state.get("baseline_complete") and not store.stop_file.exists():
         path = Path(state["checkouts"]) / "qa-checkout"
         if not _reservation(state, repo, "qa-checkout", path, "qa"):
-            return "blocked"
+            return _dispatch_blocked(state, "qa_capacity", "No worktree slot is available to reserve independent QA.")
     contract_tasks = [task_id for task_id, required in gates.items() if "contract_verified" in required]
     if not store.stop_file.exists() and (early_qa or plan.get("baseline_checks") or contract_tasks) and not state.get("baseline_complete"):
         checkout = _qa_checkout(state, repo, state["base_sha"])
         if checkout is None:
-            return "blocked"
+            return _dispatch_blocked(state, "qa_capacity", "No worktree slot is available for baseline QA.")
         baseline = _check(store, state, "baseline", checkout, state["base_sha"], plan.get("baseline_checks", []))
         if baseline:
             for task_id in contract_tasks:
@@ -812,6 +923,7 @@ def _drive(store, state, repo):
         if not early_qa or not baseline:
             _release(state, repo, "qa-checkout")
         if not baseline:
+            state.pop("dispatch_waits", None)
             return "failed"
         state["baseline_complete"] = True
         store.record(state, "baseline-completed")
@@ -840,6 +952,7 @@ def _drive(store, state, repo):
                 _release(state, repo, task["id"])
         running = [task for task in tasks.values() if task["status"] in {"starting", "running"}]
         if stopping:
+            state.pop("dispatch_waits", None)
             _stop_checks(store, state)
             if any(task["status"] == "unknown" or (
                 task["status"] == "waiting_input" and task.get("input_request", {}).get("kind") == "interactive"
@@ -852,9 +965,16 @@ def _drive(store, state, repo):
 
         acceptance = _advance_acceptance(store, state, repo, specs, gates, early_qa)
         launched = False
+        waits = {}
         for task in ordered:
-            if (task["status"] not in {"queued", "reserved", "retry_wait", "blocked", "waiting_input"}
-                    or task["qa"] or task["id"] in deferred_replies):
+            task_id = task["id"]
+            if task["status"] not in AWAITING_DISPATCH:
+                continue
+            if task["qa"]:
+                waits[task_id] = {"code": "final_candidate", "message": "QA acceptance waits for the integrated candidate."}
+                continue
+            if task_id in deferred_replies:
+                waits[task_id] = {"code": "worker_input", "message": task["reason"]}
                 continue
             reply = None
             if task.get("fresh_reply_from"):
@@ -863,39 +983,58 @@ def _drive(store, state, repo):
                     raise RuntimeError("The original reply is missing. The worker checkout was preserved.")
             elif task.get("input_request"):
                 if task["input_request"]["kind"] == "interactive":
+                    waits[task_id] = {"code": "worker_input", "message": "Waiting for an answer in the verified worker pane."}
                     continue
                 reply = worker_input.load_reply(Path(task["attempts"][-1]["job"]))
                 if reply is None:
+                    waits[task_id] = {"code": "worker_input", "message": "Waiting for an answer to the worker's request."}
                     continue
-            spec = specs[task["id"]]
-            evidence, blocker = _inputs(task, specs, tasks)
+            spec = specs[task_id]
+            evidence, blocker, wait = _inputs(task, specs, tasks)
             if blocker:
                 if task["status"] != "blocked" or task.get("reason") != blocker:
                     store.write_progress(state, task, "blocked", reason=blocker)
+                waits[task_id] = {**wait, "message": blocker}
                 continue
             if evidence is None:
+                if (acceptance == "waiting-capacity" and wait["gate"] == "accepted"
+                        and tasks[wait["task"]]["status"] == "integrated"):
+                    wait = {**wait, "code": "qa_capacity",
+                            "message": f"No QA slot is available to verify {wait['task']}."}
+                waits[task_id] = wait
                 continue
             if task["mode"] == "pane":
+                reason = "Coordination needs a human handoff."
                 if task["status"] != "blocked":
-                    store.write_progress(state, task, "blocked", reason="Coordination needs a human handoff.")
+                    store.write_progress(state, task, "blocked", reason=reason)
+                waits[task_id] = {"code": "manual_handoff", "message": reason}
                 continue
-            if available <= 0 or (task["status"] == "retry_wait" and task["retry_after"] > time.time()):
+            if task["status"] == "retry_wait" and task["retry_after"] > time.time():
+                waits[task_id] = {"code": "retry_backoff", "message": "Waiting for the scheduled retry."}
+                continue
+            if available <= 0:
+                waits[task_id] = {"code": "worker_capacity", "message": "All configured worker slots are occupied."}
                 continue
             if problem := _capacity_problem(state):
                 state["reason"] = problem
+                waits[task_id] = {"code": "resources", "message": problem}
                 continue
-            if any(other is not task and other["status"] in OWNING and (
-                other["seat"] == task["seat"] or studio_plan.overlaps(
-                    list(map(studio_plan.relative_path, spec["writes"])),
-                    list(map(studio_plan.relative_path, specs[other["id"]]["writes"])),
-                )
-            ) for other in tasks.values()):
+            owners = (other for other in tasks.values() if other is not task and other["status"] in OWNING)
+            if conflict := _ownership_wait(task, paths, owners):
+                waits[task_id] = conflict
                 continue
             if _launch(store, state, repo, task, spec, adapter, evidence, reply):
                 available -= 1
                 launched = True
             elif reply is not None and task["status"] == "waiting_input" and task.get("reason"):
-                deferred_replies.add(task["id"])
+                deferred_replies.add(task_id)
+                waits[task_id] = {"code": "worker_input", "message": task["reason"]}
+            else:
+                waits[task_id] = {"code": "worktree_capacity", "message": "The repository worktree reservation limit was reached."}
+
+        if waits != state.get("dispatch_waits", {}):
+            state["dispatch_waits"] = waits
+            store.save(state)
 
         pending = [task for task in tasks.values() if not task["qa"]]
         if acceptance == "idle" and all(task["status"] == "integrated" for task in pending):

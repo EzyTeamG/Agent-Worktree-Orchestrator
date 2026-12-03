@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reserve worktree capacity across orchestrators that share a Git repository."""
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import subprocess
 import sys
 
 MAX_WORKTREES = 50
+DATABASE = "herdr-worktree-slots.sqlite3"
 
 
 def git_output(repo, *command):
@@ -54,6 +56,27 @@ def check_coverage(slots, run_id, group_file):
     }
 
 
+def list_slots(database):
+    rows = database.execute("SELECT task, path, role FROM slots ORDER BY task")
+    return [dict(row) for row in rows]
+
+
+def read_slots(common):
+    """Read a reservation snapshot without creating or modifying the registry."""
+    path = common / DATABASE
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return []
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=15)) as database:
+            database.row_factory = sqlite3.Row
+            exists = database.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slots'").fetchone()
+            return list_slots(database) if exists else []
+    except sqlite3.Error as error:
+        raise RuntimeError(f"Cannot read worktree reservations: {error}") from error
+
+
 def run(args, database, common):
     database.row_factory = sqlite3.Row
     # Serialize the count, validation and mutation across processes and linked checkouts.
@@ -84,10 +107,10 @@ def run(args, database, common):
         else:
             database.execute("DELETE FROM slots WHERE task = ? AND path = ? AND role = ?",
                              (args.task, str(args.expected_path), args.expected_role))
-    slots = database.execute("SELECT task, path, role FROM slots ORDER BY task").fetchall()
+    slots = list_slots(database)
     if args.action == "coverage":
         return check_coverage(slots, args.run, args.groups)
-    return {"active": len(slots), "maximum": MAX_WORKTREES, "slots": [dict(row) for row in slots]}
+    return {"active": len(slots), "maximum": MAX_WORKTREES, "slots": slots}
 
 
 def main():
@@ -118,7 +141,7 @@ def main():
     try:
         common_path = git_output(args.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         common = Path(common_path.rstrip("\n")).resolve()
-        with sqlite3.connect(common / "herdr-worktree-slots.sqlite3", timeout=15) as database:
+        with sqlite3.connect(common / DATABASE, timeout=15) as database:
             result = run(args, database, common)
     except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError) as error:
         print(f"ERROR {error}", file=sys.stderr)

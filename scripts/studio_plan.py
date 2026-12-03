@@ -94,6 +94,8 @@ def validate_dispatch_metadata(task, roster):
 def validate(plan, roster):
     if not isinstance(plan, dict) or not identifier(plan.get("run")):
         raise ValueError("Supply a plan object with a run identifier.")
+    if "goal" in plan and (not isinstance(plan["goal"], str) or not plan["goal"].strip() or "\0" in plan["goal"]):
+        raise ValueError("The optional goal must be nonblank text without NUL characters.")
     limit = plan["worktree_limit"]
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("worktree_limit must be an integer between 1 and 50.")

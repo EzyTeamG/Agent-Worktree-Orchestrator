@@ -53,11 +53,22 @@ def make_parser() -> argparse.ArgumentParser:
     _add_repo(config_commands.add_parser("show", help="Show the effective configuration"))
 
     plan = commands.add_parser("plan", help="Work with orchestration plans")
-    plan_commands = plan.add_subparsers(required=True)
+    plan_commands = plan.add_subparsers(dest="plan_command", required=True)
     validate = plan_commands.add_parser("validate", help="Validate a JSON plan without running it")
     _add_repo(validate)
     _add_provider_policy(validate)
     validate.add_argument("--file", type=Path, required=True, help="JSON plan file")
+
+    export = plan_commands.add_parser("export", help="Read a run's goal, saved plan and revision")
+    _add_repo(export)
+    export.add_argument("--run", required=True, metavar="ID")
+
+    repair = plan_commands.add_parser("repair", help="Preview or apply a revised goal and plan to an existing run")
+    _add_repo(repair)
+    repair.add_argument("--run", required=True, metavar="ID")
+    repair.add_argument("--file", type=Path, required=True, help="Revised JSON plan file")
+    repair.add_argument("--expect-revision", type=int, required=True, metavar="N", help="Revision from plan export")
+    repair.add_argument("--apply", action="store_true", help="Apply at a supervisor checkpoint instead of previewing")
 
     run = commands.add_parser("run", help="Start and supervise an orchestration run")
     _add_repo(run)
@@ -190,7 +201,13 @@ def _dispatch(args) -> tuple[dict, int]:
     from . import engine
 
     if command == "plan":
-        return engine.validate_plan(repo, _read_plan(args.file), load_config(repo), **_provider_policy(args)), 0
+        if args.plan_command == "validate":
+            return engine.validate_plan(repo, _read_plan(args.file), load_config(repo), **_provider_policy(args)), 0
+        from . import plan_repair
+
+        if args.plan_command == "export":
+            return plan_repair.export_plan(repo, args.run), 0
+        return plan_repair.repair(repo, args.run, _read_plan(args.file), args.expect_revision, apply=args.apply), 0
     if command == "run":
         plan = _read_plan(args.plan)
         policy = _provider_policy(args)
