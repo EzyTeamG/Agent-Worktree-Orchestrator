@@ -13,14 +13,14 @@ import time
 
 from scripts import studio_plan
 
-from . import agents, git, lifecycle
+from . import agents, git, lifecycle, worker_input
 from .provider_policy import validate_providers
 from .store import RunStore, public_report, timestamp
 
 
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
-OWNING = ACTIVE | {"reserved", "settling"}
+OWNING = ACTIVE | {"reserved", "settling", "waiting_input"}
 ENGINEERING_ROLES = {"Backend Engineer", "Frontend Engineer", "Full Stack Engineer"}
 GATE_COMMANDS = {
     "contract_verified": "contract_checks",
@@ -210,7 +210,7 @@ def _new_state(root, plan, config, preview, models):
         "worktree_limit": preview["worktree_limit"], "checkouts": preview["checkout_directory"],
         "tasks": tasks, "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
-        "worker_access": preview["worker_access"], "checkout_identities": {},
+        "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
     }
@@ -464,7 +464,7 @@ def _inputs(task, specs, tasks):
     return evidence, None
 
 
-def _launch(store, state, repo, task, spec, adapter, evidence):
+def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if store.stop_file.exists():
         raise StopRequested
     task_id = task["id"]
@@ -509,8 +509,28 @@ def _launch(store, state, repo, task, spec, adapter, evidence):
         "Do not push, deploy, broaden permissions, or switch checkout. Report the result and checks.\n\n"
         + context + spec["prompt"]
     )
-    previous = task["attempts"][-1].get("receipt", {}) if task["attempts"] else {}
-    task["attempts"].append({"job": str(job), "started_at": timestamp()})
+    previous = task["attempts"][-1] if task["attempts"] else {}
+    previous_receipt = previous.get("receipt", {})
+    attempt = {"job": str(job), "started_at": timestamp()}
+    fresh_reply_from = task.get("fresh_reply_from")
+    session = None
+    if state["backend"] == "native":
+        if reply is not None and not fresh_reply_from:
+            session = previous_receipt.get("session_id")
+            if session:
+                attempt["resumed_reply_from"] = previous["job"]
+        elif reply is None and previous_receipt.get("status") == "cancelled":
+            session = previous_receipt.get("session_id")
+    if reply is not None:
+        prompt += "\n\nContinue the same assignment with this operator response. It does not change your access or scope.\n"
+        prompt += json.dumps(reply, ensure_ascii=False)
+    if state.get("worker_outcomes"):
+        attempt["outcome_file"] = worker_input.new_outcome()
+        prompt += worker_input.instructions(attempt["outcome_file"])
+    pending_request = task.pop("input_request", None)
+    task.pop("reason", None)
+    task.pop("fresh_reply_from", None)
+    task["attempts"].append(attempt)
     store.write_progress(state, task, "starting")
     config = state["config"]
     provider = task["provider"]
@@ -518,16 +538,24 @@ def _launch(store, state, repo, task, spec, adapter, evidence):
     timeout = config["supervision"]["timeout_seconds"]
     try:
         if state["backend"] == "native":
-            session = previous.get("session_id") if previous.get("status") == "cancelled" else None
             argv = agents.command(provider, state["executables"][provider], prompt, session, model=model,
                                   full_access=state.get("worker_access") == "full")
-            adapter.start(job, path, argv, timeout, provider)
+            adapter.start(job, path, argv, timeout, provider, outcome_file=attempt.get("outcome_file"))
         else:
             herdr = config["herdr"]
-            adapter.start(job, path, provider, prompt, herdr["binary"], repo, timeout=timeout,
-                          startup_timeout=herdr.get("startup_timeout_seconds", 30),
-                          request_timeout=herdr.get("request_timeout_seconds", 5), model=model)
+            if reply is None:
+                adapter.start(job, path, provider, prompt, herdr["binary"], repo, timeout=timeout,
+                              startup_timeout=herdr.get("startup_timeout_seconds", 30),
+                              request_timeout=herdr.get("request_timeout_seconds", 5), model=model)
+            else:
+                adapter.continue_turn(job, Path(previous["job"]), prompt, binary=herdr["binary"], checkout=path,
+                                      receipt=previous_receipt, timeout=timeout,
+                                      request_timeout=herdr.get("request_timeout_seconds", 5))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        if state["backend"] == "herdr" and pending_request and isinstance(exc, adapter.HerdrContinuationUnavailable):
+            task["attempts"].pop()
+            store.write_progress(state, task, "waiting_input", input_request=pending_request, reason=str(exc))
+            return False
         # A failure may arrive after dispatch. Leave the reservation until poll proves otherwise.
         store.write_progress(state, task, "unknown", reason=str(exc))
     else:
@@ -569,24 +597,72 @@ def _integrate(store, state, repo, task, spec, required):
     _candidate(store, state, repo)
 
 
-def _observe(store, state, repo, task, spec, adapter, stopping, required):
+def _wait_for_input(store, state, task, attempt, request):
+    request = {**request, "id": Path(attempt["job"]).name}
+    if task["status"] != "waiting_input" or task.get("input_request") != request:
+        task.pop("reason", None)
+        store.write_progress(state, task, "waiting_input", input_request=request)
+
+
+def _uses_active_slot(task):
+    return task["status"] in ACTIVE or (
+        task["status"] == "waiting_input" and task.get("input_request", {}).get("turn_in_progress") is True
+    )
+
+
+def _observe(store, state, repo, task, spec, adapter, stopping, required, *, allow_submit=False):
     attempt = task["attempts"][-1]
     job = Path(attempt["job"])
-    options = {"binary": state["config"]["herdr"]["binary"]} if state["backend"] == "herdr" else {}
+    options = {}
+    if state["backend"] == "herdr":
+        options = {"binary": state["config"]["herdr"]["binary"], "allow_submit": allow_submit and not stopping}
     receipt = attempt.get("receipt") if task["status"] == "settling" else adapter.poll(job, **options)
     phase = receipt["status"]
     if phase == "running" and stopping:
         adapter.stop(job)
         receipt = adapter.poll(job, **options)
         phase = receipt["status"]
+    if phase == "waiting_input":
+        request = {**receipt["input_request"], **{
+            field: receipt[field] for field in ("name", "workspace_id", "pane_id") if field in receipt
+        }}
+        _wait_for_input(store, state, task, attempt, request)
+        return
     if phase in {"running", "unknown"}:
         if task["status"] != phase:
+            task.pop("input_request", None)
+            task.pop("reason", None)
             detail = {"reason": receipt["reason"]} if "reason" in receipt else {}
             store.write_progress(state, task, phase, **detail)
         return
     if task["status"] != "settling":
-        attempt["receipt"] = receipt
+        attempt["receipt"] = {key: value for key, value in receipt.items() if key != "final_response"}
+        filename = attempt.get("outcome_file")
+        permission = receipt.get("failure_kind") == "permission" and phase == "failed"
+        if filename and (phase == "succeeded" or permission):
+            request, identity = worker_input.read_outcome(Path(task["worktree"]), filename)
+            attempt["outcome_identity"] = identity
+            if permission and (not request or request["kind"] != "permission"):
+                request = {"kind": "permission",
+                           "question": "The provider denied an action. Resolve permissions in the provider, "
+                                       "or give the worker an instruction that fits the current scope."}
+            if request and request["kind"] == "unclassified":
+                excerpt = receipt.get("final_response")
+                if state["backend"] == "herdr":
+                    excerpt = adapter.visible_outcome(job, binary=options["binary"], receipt=receipt)
+                if excerpt:
+                    request["question"] = excerpt
+            if request and state["backend"] == "herdr":
+                request.update({field: receipt[field] for field in ("name", "workspace_id", "pane_id")
+                                if field in receipt})
+            attempt["outcome_request"] = request
         store.write_progress(state, task, "settling")
+    if "outcome_identity" in attempt:
+        worker_input.remove_outcome(Path(task["worktree"]), attempt["outcome_file"], attempt["outcome_identity"])
+        if request := attempt.get("outcome_request"):
+            _wait_for_input(store, state, task, attempt, request)
+            return
+    task.pop("input_request", None)
     if phase == "succeeded":
         if stopping:
             # Preserve complete worker output for integration on explicit resume.
@@ -603,6 +679,11 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required):
             store.write_progress(state, task, "failed", reason=str(exc))
     elif phase == "cancelled":
         store.write_progress(state, task, "cancelled")
+    elif (not stopping and phase == "failed" and receipt.get("failure_kind") == "session_unavailable"
+          and attempt.get("resumed_reply_from")):
+        # Both providers report this startup failure before taking a new turn.
+        store.write_progress(state, task, "reserved", fresh_reply_from=attempt["resumed_reply_from"])
+        return
     else:
         max_retries = state["config"]["supervision"]["max_transient_retries"]
         path = Path(task["worktree"])
@@ -735,12 +816,23 @@ def _drive(store, state, repo):
         state["baseline_complete"] = True
         store.record(state, "baseline-completed")
 
+    parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
+    deferred_replies = set()
     while True:
         stopping = store.stop_file.exists()
+        available = parallelism - sum(_uses_active_slot(task) for task in tasks.values())
         for task in ordered:
             # Recover a terminal receipt after a stopped supervisor without dispatching it again.
-            if task["status"] in ACTIVE | {"settling"}:
-                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping, gates.get(task["id"], ()))
+            was_active = _uses_active_slot(task)
+            if task["status"] in ACTIVE | {"settling"} or (
+                task["status"] == "waiting_input" and task.get("input_request", {}).get("kind") == "interactive"
+            ):
+                allow_submit = available + int(was_active) > 0
+                if allow_submit and not stopping and task["status"] == "waiting_input" and not was_active:
+                    allow_submit = _capacity_problem(state) is None
+                _observe(store, state, repo, task, specs[task["id"]], adapter, stopping,
+                         gates.get(task["id"], ()), allow_submit=allow_submit)
+                available += int(was_active) - int(_uses_active_slot(task))
             elif stopping and task["status"] == "reserved":
                 store.write_progress(state, task, "cancelled")
                 _release(state, repo, task["id"])
@@ -749,20 +841,32 @@ def _drive(store, state, repo):
         running = [task for task in tasks.values() if task["status"] in {"starting", "running"}]
         if stopping:
             _stop_checks(store, state)
-            if any(task["status"] == "unknown" for task in tasks.values()) or running or any(
+            if any(task["status"] == "unknown" or (
+                task["status"] == "waiting_input" and task.get("input_request", {}).get("kind") == "interactive"
+            ) for task in tasks.values()) or running or any(
                 item["status"] == "running" for item in state["checks"].values()
             ):
                 return "blocked"
             _release(state, repo, "qa-checkout")
             return "stopped"
 
-        parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
-        available = parallelism - sum(task["status"] in ACTIVE for task in tasks.values())
         acceptance = _advance_acceptance(store, state, repo, specs, gates, early_qa)
         launched = False
         for task in ordered:
-            if task["status"] not in {"queued", "reserved", "retry_wait", "blocked"} or task["qa"]:
+            if (task["status"] not in {"queued", "reserved", "retry_wait", "blocked", "waiting_input"}
+                    or task["qa"] or task["id"] in deferred_replies):
                 continue
+            reply = None
+            if task.get("fresh_reply_from"):
+                reply = worker_input.load_reply(Path(task["fresh_reply_from"]))
+                if reply is None:
+                    raise RuntimeError("The original reply is missing. The worker checkout was preserved.")
+            elif task.get("input_request"):
+                if task["input_request"]["kind"] == "interactive":
+                    continue
+                reply = worker_input.load_reply(Path(task["attempts"][-1]["job"]))
+                if reply is None:
+                    continue
             spec = specs[task["id"]]
             evidence, blocker = _inputs(task, specs, tasks)
             if blocker:
@@ -787,9 +891,11 @@ def _drive(store, state, repo):
                 )
             ) for other in tasks.values()):
                 continue
-            if _launch(store, state, repo, task, spec, adapter, evidence):
+            if _launch(store, state, repo, task, spec, adapter, evidence, reply):
                 available -= 1
                 launched = True
+            elif reply is not None and task["status"] == "waiting_input" and task.get("reason"):
+                deferred_replies.add(task["id"])
 
         pending = [task for task in tasks.values() if not task["qa"]]
         if acceptance == "idle" and all(task["status"] == "integrated" for task in pending):
@@ -811,6 +917,8 @@ def _drive(store, state, repo):
             failed = any(task["status"] == "failed" for task in pending) or any(
                 evidence["status"] == "failed" for task in tasks.values() for evidence in task.get("gates", {}).values()
             )
+            if any(task["status"] == "waiting_input" for task in pending):
+                return "waiting_input"
             return "failed" if failed else "blocked"
         time.sleep(config["supervision"]["poll_seconds"])
 
@@ -982,7 +1090,7 @@ def resume(repo, run_id):
             return _after_acceptance(store, state, root)
         if state.get("worker_access") == "full" and state["status"] != "failed":
             _require_full_lead(state.get("lead_provider"))
-        if state["status"] == "stopped":
+        if state["status"] in {"stopped", "blocked"} and store.stop_file.exists():
             for task in state["tasks"].values():
                 if task["status"] == "cancelled":
                     store.write_progress(state, task, "queued")
@@ -990,6 +1098,18 @@ def resume(repo, run_id):
         if state["status"] in {"failed"}:
             return public_report(state)
         return _supervise(store, state, root)
+
+
+def answer(repo, run_id, task_id, *, text=None, choice=None, request_id=None):
+    _, common = git.layout(repo)
+    store = RunStore(common, name(run_id))
+    task = store.load()["tasks"].get(name(task_id))
+    request = task.get("input_request") if task and task["status"] == "waiting_input" else None
+    if not request or (request_id is not None and request_id != request["id"]):
+        raise ValueError("No matching current worker request. Check the run report.")
+    body = worker_input.resolve_reply(request, text, choice)
+    worker_input.save_reply(Path(task["attempts"][-1]["job"]), {"question": request["question"], "reply": body})
+    return {"run": run_id, "task": task_id, "request_id": request["id"], "status": "reply_recorded"}
 
 
 def cleanup(repo, run_id, *, dry_run=False):
