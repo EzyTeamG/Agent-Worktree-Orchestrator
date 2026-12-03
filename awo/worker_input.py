@@ -1,0 +1,133 @@
+"""Record explicit worker outcomes and deliver replies to the exact attempt."""
+
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+
+_LIMIT = 16 * 1024
+_OUTCOME = r"\.awo-outcome-[a-f0-9]{32}\.json"
+
+
+def new_outcome():
+    return f".awo-outcome-{uuid4().hex}.json"
+
+
+def instructions(filename):
+    return (
+        f"\nOutcome file: {filename}\n"
+        "Before ending the turn, write one JSON object to that exact file in the checkout. "
+        "It is runner metadata and the only exception to the assigned write paths. Keep it out of Git. Use "
+        '{"status":"completed"} only when the assignment is ready for verification. '
+        'If a decision is needed, use {"status":"waiting_input","kind":"text","question":"..."} '
+        'or use kind "choice" with an "options" array of option strings. '
+        'For an unavailable permission, use kind "permission" and describe the exact action needed in "question". '
+        "Keep all work and wait for a reply. Never assume that a reply expands your permissions.\n"
+    )
+
+
+def _valid_text(value, limit):
+    return (isinstance(value, str) and 0 < len(value.strip()) <= limit and len(value) <= limit
+            and all(char.isprintable() or char in "\n\t" for char in value))
+
+
+def _outcome_path(checkout, filename):
+    if re.fullmatch(_OUTCOME, filename) is None:
+        raise ValueError("Invalid worker outcome path.")
+    return checkout / filename
+
+
+def _identity(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def read_outcome(checkout, filename):
+    """Read only the assigned sidecar. Return a request or completed, with file identity."""
+    path = _outcome_path(checkout, filename)
+    fallback = {"kind": "unclassified",
+                "question": "The worker ended without confirming completion or recording a structured question. "
+                            "Review the worker and provide instructions to continue."}
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return fallback, None
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("The worker outcome is not an independent regular file.")
+        content = stream.read(_LIMIT + 1)
+    identity = _identity(info)
+    try:
+        outcome = json.loads(content) if len(content) <= _LIMIT else None
+    except (ValueError, RecursionError):
+        outcome = None
+    if not isinstance(outcome, dict):
+        return fallback, identity
+    if outcome == {"status": "completed"}:
+        return None, identity
+    kind = outcome.get("kind")
+    question = outcome.get("question")
+    if (outcome.get("status") != "waiting_input" or kind not in ("text", "choice", "permission")
+            or not _valid_text(question, 2000)):
+        return fallback, identity
+    request = {"kind": kind, "question": question.strip()}
+    if kind == "choice":
+        options = outcome.get("options")
+        if (not isinstance(options, list) or not 2 <= len(options) <= 10
+                or any(not _valid_text(option, 300) or "\n" in option for option in options)):
+            return fallback, identity
+        request["options"] = [option.strip() for option in options]
+        if len(set(request["options"])) != len(options):
+            return fallback, identity
+    return request, identity
+
+
+def remove_outcome(checkout, filename, identity):
+    path = _outcome_path(checkout, filename)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or _identity(info) != identity:
+        raise ValueError("The worker outcome changed after verification.")
+    path.unlink()
+
+
+def resolve_reply(request, text=None, choice=None):
+    kind = request["kind"]
+    if kind == "interactive" or request.get("manual"):
+        raise ValueError("This request needs a response in the original Herdr pane.")
+    if kind == "choice":
+        options = request["options"]
+        if text is not None or type(choice) is not int or not 1 <= choice <= len(options):
+            raise ValueError(f"Select a listed choice from 1 to {len(options)} with --choice.")
+        return options[choice - 1]
+    if choice is not None or not _valid_text(text, 4000):
+        raise ValueError("Provide a nonempty response with --text (up to 4000 characters).")
+    return text.strip()
+
+
+def save_reply(job, reply):
+    """Publish a complete reply once, without contending with the run supervisor."""
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=job, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            json.dump(reply, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(temp, job / "reply.json")
+        except FileExistsError as exc:
+            raise ValueError("A reply is already recorded for this request.") from exc
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def load_reply(job):
+    try:
+        return json.loads((job / "reply.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None

@@ -80,6 +80,15 @@ def make_parser() -> argparse.ArgumentParser:
     _add_repo(cleanup)
     cleanup.add_argument("--run", required=True, metavar="ID", help="Run ID")
     cleanup.add_argument("--dry-run", action="store_true", help="Preview cleanup without removing checkouts")
+
+    answer = commands.add_parser("answer", help="Record a reply to a worker's input request")
+    _add_repo(answer)
+    answer.add_argument("--run", required=True, metavar="ID")
+    answer.add_argument("--task", required=True, metavar="ID")
+    answer.add_argument("--request-id", metavar="ID", help="Require the reported request ID to match")
+    response = answer.add_mutually_exclusive_group(required=True)
+    response.add_argument("--text", help="Reply to a text request")
+    response.add_argument("--choice", type=int, metavar="N", help="Select a listed option by its 1-based number")
     return parser
 
 
@@ -198,11 +207,14 @@ def _dispatch(args) -> tuple[dict, int]:
         return engine.status(repo, args.run), 0
     elif command == "resume":
         result = engine.resume(repo, args.run)
+    elif command == "answer":
+        return engine.answer(repo, args.run, args.task, text=args.text, choice=args.choice,
+                             request_id=args.request_id), 0
     elif command == "cleanup":
         result = engine.cleanup(repo, args.run, dry_run=args.dry_run)
     else:
         return engine.stop(repo, args.run), 0
-    return result, int(result.get("status") in {"failed", "blocked"})
+    return result, int(result.get("status") in {"failed", "blocked", "waiting_input"})
 
 
 def main(argv: list[str] | None = None) -> int:

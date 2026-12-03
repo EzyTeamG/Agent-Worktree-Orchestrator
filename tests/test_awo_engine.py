@@ -23,24 +23,48 @@ PROVIDER_FIXTURE = """
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 provider = Path(sys.argv[0]).name.split('-')[1]
-task = sys.stdin.read().splitlines()[-1]
+prompt = sys.stdin.read()
+assignment = next(line for line in prompt.splitlines() if line.startswith("Work only in this assigned checkout on branch "))
+task = assignment.split(",")[0].rsplit("/", 1)[-1]
+outcome_match = re.search(r'(?m)^Outcome file: (\\.awo-outcome-[0-9a-f]{32}\\.json)$', prompt)
 assert all(not key.startswith('HERDR_') for key in os.environ)
 assert subprocess.check_output(['git', 'branch', '--show-current'], text=True).strip().endswith('/' + task)
 with (fixtures / f'{task}.starts').open('a') as starts:
     starts.write(json.dumps(sys.argv[1:]) + '\\n')
 
+session_absent = (fixtures / f'{task}.no-session').exists()
 if provider == 'codex':
     started = {'type': 'thread.started', 'thread_id': codex_session}
     completed = {'type': 'turn.completed', 'usage': {'input_tokens': 1, 'cached_input_tokens': 0, 'output_tokens': 1}}
 else:
     started = {'type': 'system', 'subtype': 'init', 'session_id': claude_session}
     completed = {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': claude_session, 'result': 'Done'}
+if session_absent:
+    started.pop('thread_id', None)
+    started.pop('session_id', None)
+    completed.pop('session_id', None)
 print(json.dumps(started), flush=True)
+
+ask = fixtures / f'{task}.outcome'
+if ask.exists() and len((fixtures / f'{task}.starts').read_text().splitlines()) == 1:
+    response = ask.read_text()
+    if response and outcome_match:
+        Path(outcome_match.group(1)).write_text(response, encoding='utf-8')
+    if not response:
+        if provider == 'codex':
+            print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Which branch?'}}), flush=True)
+        else:
+            completed['result'] = 'Which branch?'
+    print(json.dumps(completed), end='\\n', flush=True)
+    sys.exit(0)
+if ask.exists():
+    (fixtures / f'{task}.reply').write_text(prompt, encoding='utf-8')
 
 if task in {'api', 'ui'}:
     assert (fixtures / 'baseline.json').exists()
@@ -66,6 +90,8 @@ if task in {'intruder', 'reverted'}:
 if task == 'reverted':
     Path('control.txt').write_text('original\\n', encoding='utf-8')
     subprocess.run(['git', 'commit', '-m', 'Restore original content', '--', 'control.txt'], check=True)
+if outcome_match:
+    Path(outcome_match.group(1)).write_text('{"status":"completed"}', encoding='utf-8')
 print(json.dumps(completed), flush=True)
 """
 

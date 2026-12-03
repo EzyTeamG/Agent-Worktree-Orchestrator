@@ -102,6 +102,8 @@ def _terminal(job: Path) -> dict:
         return {}
     if sanitized["status"] == "failed" and "failure_kind" not in sanitized:
         return {}
+    if sanitized["status"] == "succeeded" and (text := _final_excerpt(result.get("final_response"))):
+        sanitized["final_response"] = text
     return sanitized
 
 
@@ -128,7 +130,7 @@ def supported() -> bool:
     return True
 
 
-def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str) -> None:
+def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str, *, outcome_file=None) -> None:
     """Reserve a fresh attempt directory and start its independent supervisor.
 
     Existing launch claims are never recycled. An ambiguous attempt must be
@@ -139,7 +141,8 @@ def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str) 
     if not supported():
         raise RuntimeError("native execution requires Linux /proc, pidfds, and memfd support")
     job = job.resolve()
-    request = json.dumps({"cwd": str(cwd.resolve()), "argv": argv, "timeout": timeout, "provider": provider})
+    request = json.dumps({"cwd": str(cwd.resolve()), "argv": argv, "timeout": timeout,
+                          "provider": provider, "outcome_file": outcome_file})
     job.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (job / "identity.json").exists() or (job / "receipt.json").exists():
         raise FileExistsError("native attempt already has execution state")
@@ -245,6 +248,12 @@ def _error_text(event: dict) -> str:
     return " ".join(value for value in values if isinstance(value, str))
 
 
+def _final_excerpt(value):
+    if not isinstance(value, str):
+        return None
+    return "".join(char for char in value[-2000:] if char.isprintable() or char in "\n\t").strip()
+
+
 def _usage(value):
     if not isinstance(value, dict):
         return {}
@@ -268,6 +277,7 @@ class _Observation:
         self.usage = {}
         self.reported_cost = None
         self.retry_after = None
+        self.final_response = None
 
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
@@ -296,6 +306,10 @@ class _Observation:
                 if _delay(delay):
                     self.retry_after = max(self.retry_after or 0, delay)
         if self.provider == "codex":
+            if event_type == "item.completed":
+                item = event.get("item")
+                if isinstance(item, dict) and item.get("type") == "agent_message":
+                    self.final_response = _final_excerpt(item.get("text"))
             if event_type == "thread.started" and valid_session_id(event.get("thread_id")):
                 self.session_id = event["thread_id"]
             if event_type == "turn.completed":
@@ -316,6 +330,7 @@ class _Observation:
                 self.reported_cost = event.get("total_cost_usd")
                 if event.get("subtype") == "success" and event.get("is_error") is False:
                     self.completion = "result.success"
+                    self.final_response = _final_excerpt(event.get("result"))
                 else:
                     self.failure = _failure_kind(_error_text(event))
 
@@ -473,6 +488,9 @@ def _worker() -> None:
         result["reported_model"] = observation.reported_model
     if observation is not None and observation.usage:
         result["usage"] = observation.usage
+    if (observation is not None and observation.final_response and result.get("status") == "succeeded"
+            and request.get("outcome_file") and not (Path(request["cwd"]) / request["outcome_file"]).exists()):
+        result["final_response"] = observation.final_response
     if observation is not None and observation.retry_after is not None:
         result["retry_after_seconds"] = observation.retry_after
     if observation is not None and type(observation.reported_cost) in (int, float) and 0 <= observation.reported_cost <= 1_000_000:

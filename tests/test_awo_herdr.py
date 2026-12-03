@@ -53,6 +53,9 @@ class HerdrAdapterTests(unittest.TestCase):
         self.panes = []
         self.reopen_after_close = False
         self.prompt_timeout = False
+        self.start_blocked = False
+        self.read_error = False
+        self.visible = "Choose a target branch:\nA. stable\nB. experimental"
         self.preexisting_workspace = False
         self.open_race = False
         self.opened = False
@@ -104,15 +107,22 @@ class HerdrAdapterTests(unittest.TestCase):
         elif args[:2] == ["agent", "start"]:
             self.assertEqual(args[3:], ["--kind", "codex", "--pane", "wAB:p9", "--timeout", "20000"])
             self.agent["name"] = args[2]
+            if self.start_blocked:
+                self.agent.update(agent_status="blocked", state_change_seq=5, interactive_ready=False)
+                return subprocess.CompletedProcess(argv, 1, "", '{"error":{"code":"agent_not_ready"}}')
             response = {"result": {"type": "agent_started", "agent": self.agent}}
         elif args[:2] == ["agent", "prompt"]:
-            self.assertEqual(args[2:], [self.agent["name"], "One\nTwo; $()"])
+            self.assertEqual(args[2], self.agent["name"])
+            self.assertIn(args[3], ("One\nTwo; $()", "The selected backend is A."))
             if self.prompt_timeout:
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             response = {"result": {"type": "agent_prompted", "agent": self.agent}}
         elif args[:2] == ["agent", "get"]:
             self.assertEqual(args[2:], [self.agent["name"]])
             response = {"result": {"type": "agent_info", "agent": self.agent}}
+        elif args[:2] == ["agent", "read"]:
+            self.assertEqual(args[2:], [self.agent["name"], "--source", "visible", "--format", "text"])
+            return subprocess.CompletedProcess(argv, int(self.read_error), self.visible, "")
         elif args == ["workspace", "list"]:
             response = {"result": {"type": "workspace_list", "workspaces": self.workspaces}}
         elif args == ["pane", "list"]:
@@ -166,14 +176,114 @@ class HerdrAdapterTests(unittest.TestCase):
         self.assertFalse(herdr.stop(self.job))
         self.cli.assert_not_called()
 
-    def test_blocked_or_unavailable_session_keeps_job_unknown(self):
+    def test_interactive_question_reports_visible_choices_and_resumes_the_same_worker(self):
         self.start()
-        self.agent.update(agent_status="blocked")
-        self.assertEqual(herdr.poll(self.job)["status"], "unknown")
+        self.agent.update(agent_status="blocked", state_change_seq=5)
+        with patch.object(herdr.time, "time", return_value=10**10):
+            receipt = herdr.poll(self.job)
+            self.assertEqual(receipt["status"], "waiting_input")
+            self.assertEqual(receipt["input_request"], {"kind": "interactive", "question": self.visible})
+            self.assertEqual(receipt["pane_id"], self.agent["pane_id"])
+            self.assertEqual(herdr.poll(self.job), receipt)
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "read"] for call in self.cli.call_args_list), 1)
+        self.agent.update(agent_status="done", completion_seq=6, state_change_seq=6)
+        self.assertEqual(herdr.poll(self.job)["status"], "succeeded")
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
+    def test_interactive_question_survives_a_failed_visible_read(self):
+        self.start()
+        self.agent.update(agent_status="blocked", state_change_seq=5)
+        self.read_error = True
+        receipt = herdr.poll(self.job)
+        self.assertEqual(receipt["status"], "waiting_input")
+        self.assertIn("original Herdr pane", receipt["input_request"]["question"])
+        self.read_error = False
+        self.agent.update(state_change_seq=6)
+        self.visible = "x" * 2400 + "\0\x1b\nChoose 1 or 2"
+        question = herdr.poll(self.job)["input_request"]["question"]
+        self.assertEqual(len(question), 1800)
+        self.assertTrue(question.endswith("Choose 1 or 2"))
+        self.assertNotIn("\x1b", question)
+        self.assertNotIn("\0", question)
+
+    def test_interactive_wait_pauses_the_running_deadline(self):
+        with patch.object(herdr.time, "time", return_value=100):
+            self.start()
+        self.agent.update(agent_status="blocked", state_change_seq=5)
+        with patch.object(herdr.time, "time", return_value=110):
+            self.assertEqual(herdr.poll(self.job)["status"], "waiting_input")
+        self.agent.update(agent_status="working", state_change_seq=6)
+        with patch.object(herdr.time, "time", return_value=200):
+            self.assertEqual(herdr.poll(self.job)["status"], "running")
+        with patch.object(herdr.time, "time", return_value=211):
+            self.assertEqual(herdr.poll(self.job)["status"], "unknown")
+
+    def test_unavailable_session_keeps_job_unknown(self):
+        self.start()
         self.cli.reset_mock()
         with patch.dict(os.environ, {"HERDR_SOCKET_PATH": ""}):
             self.assertEqual(herdr.poll(self.job)["status"], "unknown")
         self.cli.assert_not_called()
+
+    def test_startup_question_submits_only_once_after_manual_resolution_and_authorized_poll(self):
+        self.start_blocked = True
+        self.start()
+        self.assertEqual(herdr.poll(self.job, allow_submit=True)["status"], "waiting_input")
+        self.agent.update(agent_status="idle", interactive_ready=True, state_change_seq=6)
+        self.assertEqual(herdr.poll(self.job)["status"], "waiting_input")
+        self.assertFalse(any(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list))
+        self.assertEqual(herdr.poll(self.job, allow_submit=True)["status"], "running")
+        self.assertEqual(herdr.poll(self.job, allow_submit=True)["status"], "running")
+        self.assertFalse((self.job / "herdr-pending-prompt.json").exists())
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
+    def test_startup_prompt_timeout_cannot_replay(self):
+        self.start_blocked = True
+        self.start()
+        self.agent.update(agent_status="idle", interactive_ready=True, state_change_seq=6)
+        self.prompt_timeout = True
+        self.assertEqual(herdr.poll(self.job, allow_submit=True)["status"], "unknown")
+        self.prompt_timeout = False
+        self.assertEqual(herdr.poll(self.job, allow_submit=True)["status"], "unknown")
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
+    def test_continuation_uses_original_verified_agent_and_never_replays(self):
+        previous = self.finish()
+        reply = self.root / "reply"
+        herdr.continue_turn(reply, self.job, "The selected backend is A.", binary="herdr", checkout=self.cwd,
+                            timeout=20, request_timeout=5, receipt=previous)
+        self.assertEqual(herdr.poll(reply)["status"], "running")
+        self.agent.update(completion_seq=8, state_change_seq=8, revision=12)
+        self.assertEqual(herdr.poll(reply)["status"], "succeeded")
+        with self.assertRaisesRegex(herdr.HerdrError, "already has a Herdr dispatch record"):
+            herdr.continue_turn(reply, self.job, "The selected backend is A.", binary="herdr", checkout=self.cwd,
+                                timeout=20, request_timeout=5, receipt=previous)
+        calls = [call.args[0][1:3] for call in self.cli.call_args_list]
+        self.assertEqual(calls.count(["agent", "prompt"]), 2)
+        self.assertEqual(calls.count(["agent", "start"]), 1)
+
+    def test_continuation_refuses_a_revised_agent_or_different_turn(self):
+        previous = self.finish()
+        for update in ({"revision": 11}, {"completion_seq": 7, "state_change_seq": 7},
+                       {"agent_status": "blocked"}, {"terminal_id": "term-other"},
+                       {"cwd": str(self.repo)}):
+            with self.subTest(update=update), patch.dict(self.agent, update):
+                with self.assertRaises(herdr.HerdrError):
+                    herdr.continue_turn(self.root / "reply", self.job, "The selected backend is A.", binary="herdr",
+                                        checkout=self.cwd, timeout=20, request_timeout=5, receipt=previous)
+        self.assertFalse((self.root / "reply").exists())
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
+    def test_visible_outcome_reads_only_the_same_verified_completed_turn(self):
+        previous = self.finish()
+        self.assertEqual(herdr.visible_outcome(self.job, binary="herdr", receipt=previous), self.visible)
+        self.read_error = True
+        self.assertIsNone(herdr.visible_outcome(self.job, binary="herdr", receipt=previous))
+        self.read_error = False
+        self.cli.reset_mock()
+        self.agent.update(completion_seq=7, state_change_seq=7, revision=11)
+        self.assertIsNone(herdr.visible_outcome(self.job, binary="herdr", receipt=previous))
+        self.assertFalse(any(call.args[0][1:3] == ["agent", "read"] for call in self.cli.call_args_list))
 
     def test_temporary_unknown_status_waits_for_the_same_agent_until_deadline(self):
         self.start()

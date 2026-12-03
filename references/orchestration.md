@@ -42,7 +42,8 @@ Ownership restrictions should cover shared manifest/lockfile, schema/migrations,
 ## Agent lifecycle
 
 - Before prompting, inspect state and recent output to avoid duplicate assignments. `working`: observe; `idle/done`: verify prior output; `blocked`: inspect prompt/question and request human intervention when appropriate; `unknown`: probe once and avoid destructive input.
-- Use `awo status` and `awo report` to inspect a native run. When supervising Herdr manually, use bounded `herdr agent prompt --wait` for a single assignment or independent parallel waiters. Submit ready prompts once and reconcile activity afterward. On timeout inspect state and diff before any retry.
+- Use `awo status` and `awo report` to inspect a run. For `waiting_input`, present the task, its exact question or permission request, the options, and the work waiting on the decision. Answer within your delegation or ask the decision maker. Keep independent work moving while the waiting task retains its assignment. [Worker input](cli-and-configuration.md#handle-worker-input)
+- When supervising Herdr manually, use bounded `herdr agent prompt --wait` for a single assignment or independent parallel waiters. Submit ready prompts once and reconcile activity afterward. On timeout inspect state and diff before any retry.
 - When a worker reports completion, review diff, changed paths, tests and evidence; compare acceptance criteria. If incomplete, send **one narrow follow-up** with exact remaining criteria.
 - Reuse the same checkout on context exhaustion or process crash after confirming the old process has exited and no active equivalent agent exists. Provide a compact handoff, not an exhaustive transcript.
 - On repeated identical failures: at most two targeted repair attempts; after a third failing verification, change the hypothesis with evidence, reduce scope or record a blocker. Keep a retry ledger.

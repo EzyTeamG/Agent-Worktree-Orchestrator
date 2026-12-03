@@ -21,6 +21,17 @@ After final acceptance, AWO closes a workspace it created only when the current 
 
 Herdr TUI 0.9.5 does not provide a verified worker stop through this adapter. If `awo stop` cannot confirm cancellation, inspect the agent, pane, and checkout in Herdr before deciding how to continue. Preserve the checkout and any unmerged changes. See [Local Herdr plugin](local-plugins.md) for optional Herdr workspace diagnostics and run status.
 
+## Respond to a worker dialog
+
+When AWO reports a live Herdr dialog as `waiting_input`, compare the task's recorded worker with the live agent and read its current screen. Use the confirmed pane to answer a question or let the authorized user handle a permission request. If the supervisor returned while waiting, use `awo resume` from the original Herdr session to observe the existing turn.
+
+```bash
+herdr agent get WORKER
+herdr agent read WORKER --source visible
+```
+
+For a structured text or choice request in the AWO report, use `awo answer` instead of typing a new turn into the pane. AWO verifies the original agent before delivering the reply. [Worker input](cli-and-configuration.md#handle-worker-input)
+
 ## Inside a Herdr pane
 
 ```bash

@@ -92,7 +92,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 | Field | Use |
 | --- | --- |
-| `run` | Unique run ID. Use it with `status`, `report`, `resume`, `stop`, and `cleanup`. |
+| `run` | Unique run ID. Use it with `status`, `report`, `answer`, `resume`, `stop`, and `cleanup`. |
 | `worktree_limit` | Plan capacity between 1 and 50, further limited by the runner configuration and open reservations. |
 | `parallel_implementation` | Enables parallel implementation and requires a dedicated QA assignment. |
 | `base_sha` | Optional starting commit. Review the selected Git base before launch. |
@@ -133,6 +133,23 @@ Without `--run`, `status` and `report` list recorded runs. A report shows the ca
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
+
+## Handle worker input
+
+Run `awo status` or `awo report` with the run ID and find the task in `waiting_input`. Its `input_request` identifies the kind of input, the question, and any available options. The runner keeps the assignment and checkout available for the reply. Independent work can continue when capacity is available.
+
+Use the reply form that matches the request. Choice numbers start at 1 and follow the order shown in the report.
+
+```bash
+awo answer --repo . --run my-run --task api --text 'Use the existing response schema.'
+awo answer --repo . --run my-run --task frontend --choice 2
+```
+
+Pass `--request-id` with the ID shown in the report to ensure the reply cannot reach a later request for the same task. Record one reply per request. A Native permission failure can receive alternative instructions with `--text` under the existing permission profile.
+
+If the supervisor has returned while waiting, run `awo resume --repo . --run my-run` to continue. Native prefers the recorded provider session when it can resume it and otherwise starts a new attempt with the reply in the same assignment. Herdr sends a structured reply as a new turn after verifying the original agent in its checkout. For a live interactive Herdr dialog, respond in the verified worker pane and resume monitoring there. [Herdr worker dialogs](herdr-cli.md#respond-to-a-worker-dialog)
+
+The CLI records task replies. Tool and permission decisions remain in the provider's interface and require the person authorized to approve them. Keep credentials out of worker questions and replies. The worker prompt specifies an outcome file for each attempt, which AWO checks before integration. A plain question in a provider's final output leaves the task waiting for a verified outcome or clarification.
 
 ## Clean up an accepted run
 

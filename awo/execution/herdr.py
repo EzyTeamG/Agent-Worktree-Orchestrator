@@ -18,6 +18,8 @@ from awo.agents import model_options
 _MIN_VERSION = (0, 9, 5)
 _PROBE_TIMEOUT = 5
 _METADATA = "herdr.json"
+_PENDING_PROMPT = "herdr-pending-prompt.json"
+_VISIBLE_LIMIT = 1800
 
 
 class HerdrError(RuntimeError):
@@ -50,7 +52,7 @@ def _object(value):
     return value
 
 
-def _command(binary, *args, timeout=_PROBE_TIMEOUT):
+def _invoke(binary, *args, timeout=_PROBE_TIMEOUT):
     try:
         process = subprocess.run(
             [binary, *args], stdin=subprocess.DEVNULL, capture_output=True,
@@ -70,8 +72,13 @@ def _command(binary, *args, timeout=_PROBE_TIMEOUT):
         if isinstance(candidate, str) and re.fullmatch(r"[a-z0-9_]{1,64}", candidate):
             code = candidate
         raise HerdrError(f"Herdr {' '.join(args[:2])} failed ({code}).", code=code)
+    return process.stdout
+
+
+def _command(binary, *args, timeout=_PROBE_TIMEOUT):
+    output = _invoke(binary, *args, timeout=timeout)
     try:
-        return _object(json.loads(process.stdout))
+        return _object(json.loads(output))
     except ValueError as exc:
         raise HerdrError(f"Herdr {' '.join(args[:2])} returned invalid JSON.") from exc
 
@@ -234,17 +241,108 @@ def _sequence(value):
     return value if type(value) is int and value >= 0 else 0
 
 
+def _create_record(path, state):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Reserve dispatch before any mutation. A crash or timeout cannot replay the prompt.
+    try:
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                       "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+            stream.write("\n")
+    except FileExistsError as exc:
+        raise HerdrError("This job already has a Herdr dispatch record.") from exc
+
+
+def _check_prompt(prompt, *timeouts):
+    if not all(math.isfinite(value) and value > 0 for value in timeouts):
+        raise HerdrError("Herdr timeouts must be positive and finite.")
+    if not prompt.strip() or "\0" in prompt:
+        raise HerdrError("A nonempty Herdr prompt without NUL characters is required.")
+
+
+def _verified_executable(state, binary):
+    if _context() != state["context"]:
+        raise HerdrError("The original Herdr session is unavailable. Inspect the job workspace.")
+    executable = _executable(binary or os.environ.get("HERDR_BIN_PATH") or "herdr")
+    if executable != state["binary"]:
+        raise HerdrError("The configured Herdr executable differs from the original job.")
+    if not re.fullmatch(r"awo-[0-9a-f]{28}", state["name"]):
+        raise HerdrError("The Herdr job name is invalid.")
+    return executable
+
+
+def _verified_agent(binary, state):
+    result = _result(binary, "agent_info", "agent", "get", state["name"])
+    agent = _object(result.get("agent"))
+    if (not _same_agent(agent, state) or agent.get("tab_id") != state["tab_id"]
+            or not _in_checkout(agent, Path(state["checkout"]))
+            or _context() != state["context"]):
+        raise HerdrError("Herdr could not verify the original job agent.")
+    return agent
+
+
+def _ready(agent):
+    return (agent.get("agent_status") in {"idle", "done"}
+            and agent.get("interactive_ready") is True and agent.get("launch_pending") is not True)
+
+
+def _submit(path, state, binary, agent, prompt, request_timeout, *, pending=None):
+    baseline = max(_sequence(agent.get("completion_seq")), _sequence(agent.get("state_change_seq")))
+    state.update(stage="submitting", baseline=baseline)
+    _save(path, state)
+    if pending is not None:
+        pending.unlink()
+    # Address the unique live agent instead of the raw pane. Never retry a prompt on timeout.
+    submitted = _result(binary, "agent_prompted", "agent", "prompt", state["name"], prompt,
+                        timeout=request_timeout)
+    if not _same_agent(_object(submitted.get("agent")), state):
+        raise HerdrError("Herdr did not verify prompt acknowledgement from the job agent.")
+    state["stage"] = "dispatched"
+    _save(path, state)
+
+
+def _visible_text(binary, state):
+    try:
+        output = _invoke(binary, "agent", "read", state["name"], "--source", "visible", "--format", "text",
+                         timeout=2)
+    except HerdrError:
+        return None
+    # Keep only the useful end of the plain terminal snapshot and discard control characters.
+    lines = ["".join(char for char in line.expandtabs(4) if char.isprintable()).strip()
+             for line in output[-4 * _VISIBLE_LIMIT:].splitlines()]
+    excerpt = "\n".join(line for line in lines if line)[-_VISIBLE_LIMIT:]
+    return excerpt or None
+
+
+def _request_input(path, state, binary, agent, evidence):
+    sequence = _sequence(agent.get("state_change_seq"))
+    if "waiting_since" not in state or sequence != state.get("waiting_sequence"):
+        text = _visible_text(binary, state)
+        if _context() != state["context"]:
+            raise HerdrError("The Herdr session changed during the input check.")
+        state.setdefault("waiting_since", time.time())
+        state.update(waiting_sequence=sequence, waiting_question=text or
+                     "Inspect the original Herdr pane for the question or permission dialog.")
+        _save(path, state)
+    return {"status": "waiting_input", "reason": "The Herdr job agent is waiting for input.",
+            "input_request": {"kind": "interactive", "question": state["waiting_question"]}, **evidence}
+
+
+def _end_wait(path, state):
+    if "waiting_since" in state:
+        state["deadline"] += max(0, time.time() - state.pop("waiting_since"))
+        del state["waiting_sequence"], state["waiting_question"]
+        _save(path, state)
+
+
 def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
           repo: Path, *, timeout: float, startup_timeout: float = 30, request_timeout: float = 5,
           model: str | None = None) -> None:
     """Open a dedicated workspace for an existing checkout and submit one turn."""
-    if not all(math.isfinite(value) and value > 0 for value in (timeout, startup_timeout, request_timeout)):
-        raise HerdrError("Herdr timeouts must be positive and finite.")
+    _check_prompt(prompt, timeout, startup_timeout, request_timeout)
     if provider not in {"codex", "claude"}:
         raise HerdrError("The Herdr adapter supports Codex and Claude.")
     agent_args = ["--", *model_options(model)] if model is not None else []
-    if not prompt.strip() or "\0" in prompt:
-        raise HerdrError("A nonempty Herdr prompt without NUL characters is required.")
     path = job / _METADATA
     if path.exists():
         raise HerdrError("This job already has a Herdr dispatch record.")
@@ -262,20 +360,13 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     if target.get("open_workspace_id"):
         raise HerdrError("This checkout is already open in Herdr. Its existing workspace was preserved.")
 
-    job.mkdir(parents=True, exist_ok=True)
     name = "awo-" + uuid.uuid4().hex[:28]
     state = {
         "stage": "opening", "binary": binary, "context": context, "name": name,
         "provider": provider, "deadline": time.time() + timeout,
         "source_workspace_id": parent, "checkout": str(checkout),
     }
-    # Reserve dispatch before any mutation. A crash or timeout cannot trigger an automatic replay.
-    try:
-        with path.open("x", encoding="utf-8") as stream:
-            json.dump(state, stream)
-            stream.write("\n")
-    except FileExistsError as exc:
-        raise HerdrError("This job already has a Herdr dispatch record.") from exc
+    _create_record(path, state)
 
     opened = _result(
         binary, "worktree_opened", "worktree", "open", *selector,
@@ -303,58 +394,120 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     state.update(stage="starting", source_workspace_id=verified_parent)
     _save(path, state)
     startup_timeout = min(startup_timeout, timeout)
-    started = _result(
-        binary, "agent_started", "agent", "start", name, "--kind", provider,
-        "--pane", pane_id, "--timeout", str(math.ceil(startup_timeout * 1000)), *agent_args,
-        timeout=startup_timeout + 2,
-    )
+    try:
+        started = _result(
+            binary, "agent_started", "agent", "start", name, "--kind", provider,
+            "--pane", pane_id, "--timeout", str(math.ceil(startup_timeout * 1000)), *agent_args,
+            timeout=startup_timeout + 2,
+        )
+    except HerdrError as exc:
+        if exc.code != "agent_not_ready":
+            raise
+        agent = _verified_agent(binary, state)
+        if agent.get("agent_status") != "blocked":
+            raise
+        _save(job / _PENDING_PROMPT, {"prompt": prompt})
+        state.update(stage="startup_waiting", startup_completion=_sequence(agent.get("completion_seq")),
+                     request_timeout=min(request_timeout, timeout))
+        _save(path, state)
+        return
     agent = _object(started.get("agent"))
     if (not _same_agent(agent, state) or agent.get("tab_id") != tab_id or not _in_checkout(agent, checkout)
-            or _context() != context or agent.get("agent_status") not in {"idle", "done"}
-            or agent.get("interactive_ready") is not True):
+            or _context() != context or not _ready(agent)):
         raise HerdrError("Herdr did not verify the job agent was ready for input.")
 
-    baseline = max(_sequence(agent.get("completion_seq")), _sequence(agent.get("state_change_seq")))
-    state.update(stage="submitting", baseline=baseline)
-    _save(path, state)
-    # Address the unique live agent instead of the raw pane. Never retry a prompt on timeout.
-    submitted = _result(binary, "agent_prompted", "agent", "prompt", name, prompt, timeout=min(request_timeout, timeout))
-    if not _same_agent(_object(submitted.get("agent")), state):
-        raise HerdrError("Herdr did not verify prompt acknowledgement from the job agent.")
-    state["stage"] = "dispatched"
-    _save(path, state)
+    _submit(path, state, binary, agent, prompt, min(request_timeout, timeout))
 
 
-def poll(job: Path, *, binary: str | None = None) -> dict:
+def _completed_turn(executable, state, receipt):
+    completion = _sequence(receipt.get("completion_seq"))
+    revision = receipt.get("revision")
+    if (state.get("stage") != "dispatched" or receipt.get("status") != "succeeded"
+            or any(state[field] != receipt.get(field) for field in ("name", "pane_id", "workspace_id"))
+            or completion <= _sequence(state.get("baseline"))
+            or type(revision) is not int or revision < 0):
+        raise HerdrError("Herdr could not verify the completed turn.")
+    agent = _verified_agent(executable, state)
+    if (not _ready(agent) or agent.get("revision") != revision
+            or _sequence(agent.get("completion_seq")) != completion
+            or _sequence(agent.get("state_change_seq")) != completion):
+        raise HerdrError("The Herdr worker has changed or become active since the verified turn.")
+    return agent
+
+
+def visible_outcome(job: Path, *, binary: str, receipt: dict) -> str | None:
+    """Return a visible excerpt only while the same verified completed turn is current."""
+    try:
+        state = _object(json.loads((job / _METADATA).read_text(encoding="utf-8")))
+        executable = _verified_executable(state, binary)
+        receipt = _object(receipt)
+        _completed_turn(executable, state, receipt)
+        text = _visible_text(executable, state)
+        if text:
+            _completed_turn(executable, state, receipt)
+        return text
+    except (HerdrError, OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def continue_turn(job: Path, previous_job: Path, prompt: str, *, binary: str, checkout: Path,
+                  timeout: float, request_timeout: float, receipt: dict) -> None:
+    """Submit one follow-up to the exact verified worker that requested input."""
+    _check_prompt(prompt, timeout, request_timeout)
+    try:
+        path = job / _METADATA
+        if path.exists():
+            raise HerdrError("This job already has a Herdr dispatch record.")
+        state = _object(json.loads((previous_job / _METADATA).read_text(encoding="utf-8")))
+        receipt = _object(receipt)
+        executable = _verified_executable(state, binary)
+        if state.get("checkout") != str(checkout.resolve(strict=True)):
+            raise HerdrError("Herdr could not verify the checkout that requested input.")
+        agent = _completed_turn(executable, state, receipt)
+        state.update(stage="continuing", deadline=time.time() + timeout)
+        _create_record(path, state)
+        _submit(path, state, executable, agent, prompt, min(request_timeout, timeout))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise HerdrError("The original Herdr workspace and completion could not be verified.") from exc
+
+
+def poll(job: Path, *, binary: str | None = None, allow_submit: bool = False) -> dict:
     """Observe a completed interactive turn without using pane output as evidence."""
     evidence = {}
     try:
-        state = _object(json.loads((job / _METADATA).read_text(encoding="utf-8")))
+        path = job / _METADATA
+        state = _object(json.loads(path.read_text(encoding="utf-8")))
         evidence = {key: state[key] for key in ("name", "pane_id", "workspace_id") if key in state}
-        if state.get("stage") != "dispatched":
+        if state.get("stage") not in {"dispatched", "startup_waiting"}:
             raise HerdrError("Herdr dispatch could not be confirmed. Inspect the job workspace.")
-        if _context() != state["context"]:
-            raise HerdrError("The original Herdr session is unavailable. Inspect the job workspace.")
-        executable = _executable(binary or os.environ.get("HERDR_BIN_PATH") or "herdr")
-        if executable != state["binary"]:
-            raise HerdrError("The configured Herdr executable differs from the original job.")
-        if not re.fullmatch(r"awo-[0-9a-f]{28}", state["name"]):
-            raise HerdrError("The Herdr job name is invalid.")
-        result = _result(executable, "agent_info", "agent", "get", state["name"])
-        agent = _object(result.get("agent"))
-        if (not _same_agent(agent, state) or agent.get("tab_id") != state["tab_id"]
-                or not _in_checkout(agent, Path(state["checkout"]))):
-            raise HerdrError("Herdr could not verify the original job agent.")
+        executable = _verified_executable(state, binary)
+        agent = _verified_agent(executable, state)
         agent_status = agent.get("agent_status")
         evidence["agent_status"] = agent_status
+        if agent_status == "blocked":
+            return _request_input(path, state, executable, agent, evidence)
         completion = _sequence(agent.get("completion_seq"))
+        if state["stage"] == "startup_waiting":
+            if completion != state["startup_completion"] or agent_status == "working":
+                raise HerdrError("The Herdr worker changed before the initial prompt was submitted.")
+            if _ready(agent) and not allow_submit:
+                return _request_input(path, state, executable, agent, evidence)
+            _end_wait(path, state)
+            if not _ready(agent):
+                if time.time() >= state["deadline"]:
+                    raise HerdrError("Herdr did not finish startup before the job deadline.")
+                return {"status": "running", **evidence}
+            pending = job / _PENDING_PROMPT
+            prompt = _object(json.loads(pending.read_text(encoding="utf-8")))["prompt"]
+            _check_prompt(prompt, state["request_timeout"])
+            _submit(path, state, executable, agent, prompt, state["request_timeout"], pending=pending)
+            return {"status": "running", **evidence}
+        _end_wait(path, state)
         if (agent_status in {"idle", "done"} and completion > state["baseline"]
                 and completion == _sequence(agent.get("state_change_seq"))):
             if type(agent.get("revision")) is int and agent["revision"] >= 0:
                 evidence["revision"] = agent["revision"]
             return {"status": "succeeded", "completion_seq": completion, **evidence}
-        if agent_status == "blocked":
-            raise HerdrError("The Herdr job agent is waiting for input.")
         # Herdr can briefly lose status classification while the same pane is active.
         if agent_status not in {"idle", "done", "working", "unknown"}:
             raise HerdrError("Herdr could not classify the job agent.")
