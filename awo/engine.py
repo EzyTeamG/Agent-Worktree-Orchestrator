@@ -527,7 +527,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
         prompt += worker_input.instructions(attempt["outcome_file"])
-    task.pop("input_request", None)
+    pending_request = task.pop("input_request", None)
     task.pop("reason", None)
     task.pop("fresh_reply_from", None)
     task["attempts"].append(attempt)
@@ -552,6 +552,10 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
                                       receipt=previous_receipt, timeout=timeout,
                                       request_timeout=herdr.get("request_timeout_seconds", 5))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        if state["backend"] == "herdr" and pending_request and isinstance(exc, adapter.HerdrContinuationUnavailable):
+            task["attempts"].pop()
+            store.write_progress(state, task, "waiting_input", input_request=pending_request, reason=str(exc))
+            return False
         # A failure may arrive after dispatch. Leave the reservation until poll proves otherwise.
         store.write_progress(state, task, "unknown", reason=str(exc))
     else:
@@ -813,6 +817,7 @@ def _drive(store, state, repo):
         store.record(state, "baseline-completed")
 
     parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
+    deferred_replies = set()
     while True:
         stopping = store.stop_file.exists()
         available = parallelism - sum(_uses_active_slot(task) for task in tasks.values())
@@ -848,7 +853,8 @@ def _drive(store, state, repo):
         acceptance = _advance_acceptance(store, state, repo, specs, gates, early_qa)
         launched = False
         for task in ordered:
-            if task["status"] not in {"queued", "reserved", "retry_wait", "blocked", "waiting_input"} or task["qa"]:
+            if (task["status"] not in {"queued", "reserved", "retry_wait", "blocked", "waiting_input"}
+                    or task["qa"] or task["id"] in deferred_replies):
                 continue
             reply = None
             if task.get("fresh_reply_from"):
@@ -888,6 +894,8 @@ def _drive(store, state, repo):
             if _launch(store, state, repo, task, spec, adapter, evidence, reply):
                 available -= 1
                 launched = True
+            elif reply is not None and task["status"] == "waiting_input" and task.get("reason"):
+                deferred_replies.add(task["id"])
 
         pending = [task for task in tasks.values() if not task["qa"]]
         if acceptance == "idle" and all(task["status"] == "integrated" for task in pending):

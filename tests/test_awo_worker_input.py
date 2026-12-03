@@ -2,9 +2,11 @@ import json
 from pathlib import Path
 import time
 import unittest
+from unittest.mock import patch
 
 from awo import engine, git
-from awo.execution import native
+from awo.execution import herdr, native
+from awo.store import RunStore
 import test_awo_engine as fixtures
 
 
@@ -145,6 +147,42 @@ class WorkerInputTests(unittest.TestCase):
         self.assertIn(reply, (self.fixture.fixtures / "asking.reply").read_text(encoding="utf-8"))
         self.assertNotIn(reply, json.dumps(final))
         self.assertEqual(self.fixture.witness("final")["sha"], final["candidate_sha"])
+
+    def test_herdr_reply_survives_resume_outside_the_original_session(self):
+        self.request("asking", {"status": "waiting_input", "kind": "text", "question": "Which label?"})
+        report = self.run_plan(self.plan(self.fixture.task("asking", "EMP-008")))
+        request = report["tasks"]["asking"]["input_request"]
+        engine.answer(self.repo, "questions", "asking", text="Use the reviewed label.", request_id=request["id"])
+        _, common = git.layout(self.repo)
+        store = RunStore(common, "questions")
+        with store.supervisor():
+            state = store.load()
+            state["backend"] = "herdr"
+            original = Path(state["tasks"]["asking"]["attempts"][0]["job"])
+            (original / "herdr.json").write_text(json.dumps({"context": {"socket": "original"}}), encoding="utf-8")
+            store.save(state)
+
+        with patch.object(herdr, "_context", return_value={"socket": "other"}), patch.object(herdr, "_submit") as submit:
+            deferred = engine.resume(self.repo, "questions")
+        submit.assert_not_called()
+        self.assertEqual(deferred["status"], "waiting_input", deferred)
+        waiting = store.load()["tasks"]["asking"]
+        self.assertEqual(waiting["input_request"]["id"], request["id"])
+        self.assertIn("original Herdr session", waiting["reason"])
+        self.assertEqual(len(waiting["attempts"]), 1)
+        self.assertFalse((original.parent / "2" / "herdr.json").exists())
+
+        with (patch.object(herdr, "_verified_executable", return_value="herdr"),
+              patch.object(herdr, "_completed_turn", return_value={}),
+              patch.object(herdr, "_submit") as submit,
+              patch.object(herdr, "poll", return_value={"status": "unknown", "reason": "Test dispatch observed"})):
+            (original / "herdr.json").write_text(json.dumps({"checkout": waiting["worktree"]}), encoding="utf-8")
+            continued = engine.resume(self.repo, "questions")
+
+        self.assertEqual(continued["tasks"]["asking"]["status"], "unknown", continued)
+        submit.assert_called_once()
+        self.assertIn("Use the reviewed label.", submit.call_args.args[4])
+        self.assertEqual(len(store.load()["tasks"]["asking"]["attempts"]), 2)
 
     def test_reply_can_be_recorded_while_an_independent_worker_is_running(self):
         self.request("asking", {"status": "waiting_input", "kind": "text", "question": "Which label?"})

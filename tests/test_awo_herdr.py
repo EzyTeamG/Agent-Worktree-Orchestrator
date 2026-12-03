@@ -182,7 +182,9 @@ class HerdrAdapterTests(unittest.TestCase):
         with patch.object(herdr.time, "time", return_value=10**10):
             receipt = herdr.poll(self.job)
             self.assertEqual(receipt["status"], "waiting_input")
-            self.assertEqual(receipt["input_request"], {"kind": "interactive", "question": self.visible})
+            self.assertEqual(receipt["input_request"], {
+                "kind": "interactive", "question": self.visible, "turn_in_progress": True,
+            })
             self.assertEqual(receipt["pane_id"], self.agent["pane_id"])
             self.assertEqual(herdr.poll(self.job), receipt)
         self.assertEqual(sum(call.args[0][1:3] == ["agent", "read"] for call in self.cli.call_args_list), 1)
@@ -228,7 +230,9 @@ class HerdrAdapterTests(unittest.TestCase):
     def test_startup_question_submits_only_once_after_manual_resolution_and_authorized_poll(self):
         self.start_blocked = True
         self.start()
-        self.assertEqual(herdr.poll(self.job, allow_submit=True)["status"], "waiting_input")
+        waiting = herdr.poll(self.job, allow_submit=True)
+        self.assertEqual(waiting["status"], "waiting_input")
+        self.assertFalse(waiting["input_request"]["turn_in_progress"])
         self.agent.update(agent_status="idle", interactive_ready=True, state_change_seq=6)
         self.assertEqual(herdr.poll(self.job)["status"], "waiting_input")
         self.assertFalse(any(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list))

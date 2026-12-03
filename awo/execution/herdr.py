@@ -30,6 +30,10 @@ class HerdrError(RuntimeError):
         self.code = code
 
 
+class HerdrContinuationUnavailable(HerdrError):
+    """The original turn could not be verified before recording a dispatch."""
+
+
 def _context():
     if os.environ.get("HERDR_ENV") != "1":
         raise HerdrError("Run inside a Herdr-managed pane (HERDR_ENV=1).")
@@ -455,21 +459,23 @@ def continue_turn(job: Path, previous_job: Path, prompt: str, *, binary: str, ch
                   timeout: float, request_timeout: float, receipt: dict) -> None:
     """Submit one follow-up to the exact verified worker that requested input."""
     _check_prompt(prompt, timeout, request_timeout)
+    path = job / _METADATA
+    if path.exists():
+        raise HerdrError("This job already has a Herdr dispatch record.")
     try:
-        path = job / _METADATA
-        if path.exists():
-            raise HerdrError("This job already has a Herdr dispatch record.")
         state = _object(json.loads((previous_job / _METADATA).read_text(encoding="utf-8")))
         receipt = _object(receipt)
         executable = _verified_executable(state, binary)
         if state.get("checkout") != str(checkout.resolve(strict=True)):
             raise HerdrError("Herdr could not verify the checkout that requested input.")
         agent = _completed_turn(executable, state, receipt)
-        state.update(stage="continuing", deadline=time.time() + timeout)
-        _create_record(path, state)
-        _submit(path, state, executable, agent, prompt, min(request_timeout, timeout))
+    except HerdrError as exc:
+        raise HerdrContinuationUnavailable(str(exc)) from exc
     except (OSError, ValueError, TypeError, KeyError) as exc:
-        raise HerdrError("The original Herdr workspace and completion could not be verified.") from exc
+        raise HerdrContinuationUnavailable("The original Herdr workspace and completion could not be verified.") from exc
+    state.update(stage="continuing", deadline=time.time() + timeout)
+    _create_record(path, state)
+    _submit(path, state, executable, agent, prompt, min(request_timeout, timeout))
 
 
 def poll(job: Path, *, binary: str | None = None, allow_submit: bool = False) -> dict:
