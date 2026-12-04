@@ -113,6 +113,7 @@ class InstallerTests(unittest.TestCase):
             (project / name).write_text(content, encoding="utf-8")
         snippet = Path("assets/AGENTS_ORCHESTRATION_SNIPPET.md")
         shutil.copyfile(REPOSITORY / snippet, self.source / snippet)
+        self.write_source_file("awo/__init__.py", '__version__ = "0.0.8"\n')
         return project, instructions
 
     def project_install(self, project, *arguments, runner=()):
@@ -197,6 +198,7 @@ class InstallerTests(unittest.TestCase):
         for name, content in original_instructions.items():
             self.assertTrue(linked_instructions[name].startswith(content))
         self.assertEqual(linked_instructions["AGENTS.md"].count("<!-- agent-worktree-orchestrator:start -->"), 1)
+        self.assertIn("AWO instructions version: `0.0.8`.", linked_instructions["AGENTS.md"])
         self.assertEqual(linked_instructions["CLAUDE.md"].count("@AGENTS.md"), 1)
         previous = {path: self.snapshot(path) for path in installed}
 
@@ -211,6 +213,41 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(self.snapshot(backups[0]), previous[path])
         for name, content in linked_instructions.items():
             self.assertEqual((project / name).read_text(encoding="utf-8"), content)
+
+    def test_project_refresh_versions_only_the_managed_block_after_an_upgrade(self):
+        project, _ = self.project_with_existing_instructions()
+        directives = project / "AGENTS.md"
+        prefix = "# Project policy\r\n\r\nKeep the existing checks.\r\n\r\n"
+        suffix = "\r\n\r\nProtect local fixture state.\r\n"
+        old = (
+            prefix + "<!-- agent-worktree-orchestrator:start -->\r\n"
+            "## Previous orchestration guidance\r\n\r\n"
+            "AWO instructions version: `0.0.7`.\r\n"
+            "<!-- agent-worktree-orchestrator:end -->" + suffix
+        ).encode()
+        directives.write_bytes(old)
+        preview = self.project_install(project, "--agents", "codex", "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertEqual(directives.read_bytes(), old)
+
+        initial = self.project_install(project, "--agents", "codex")
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        upgraded = directives.read_bytes()
+        self.assertTrue(upgraded.startswith(prefix.encode()))
+        self.assertTrue(upgraded.endswith(suffix.encode()))
+        self.assertIn(b"AWO instructions version: `0.0.8`.\r\n", upgraded)
+        self.assertIn(b"independent QA", upgraded)
+        self.assertNotIn(b"Previous orchestration guidance", upgraded)
+
+        self.write_source_file("awo/__init__.py", '__version__ = "0.0.9"\n')
+        skipped = self.project_install(project, "--agents", "codex")
+        self.assertEqual(skipped.returncode, 0, skipped.stdout + skipped.stderr)
+        self.assertIn("SKIPPED EXISTS", skipped.stdout)
+        self.assertEqual(directives.read_bytes(), upgraded)
+
+        forced = self.project_install(project, "--agents", "codex", "--force")
+        self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+        self.assertEqual(directives.read_bytes(), upgraded.replace(b"`0.0.8`", b"`0.0.9`"))
 
     def test_failed_project_reinstall_preserves_previous_install(self):
         project, _ = self.project_with_existing_instructions()
