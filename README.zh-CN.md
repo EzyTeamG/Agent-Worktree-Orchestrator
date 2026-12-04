@@ -30,6 +30,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 ## 安装到项目
 
+两个技能目录均收录了 AWO。AgentSkill.sh 沿用原有的收录页面地址。 [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
+
 克隆本仓库，然后运行安装脚本，并将 `--repo` 指向要使用该技能的项目。请从可信的本地克隆运行；不要下载发行包后直接执行其中的安装脚本。
 
 ```bash
@@ -62,6 +64,8 @@ python3 /path/to/checkout/scripts/update_skill.py \
 ```
 
 批准后，脚本会把现有技能目录备份到 Git 元数据中，并调用 [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)，固定安装已批准的发行标签。它不会运行从发行包下载的 `install_project.py`。使用 `--scope global` 更新用户级技能，使用 `--agents codex` 或 `--agents claude` 只更新一个 CLI，使用 `--force-check` 忽略 24 小时缓存。如果最新版本在确认前发生变化，脚本会停止并要求重新批准。Skills CLI 失败时会恢复之前的目录，并保留备份。
+
+完成已批准的项目更新后，更新工具会刷新 `AGENTS.md` 中已有的 AWO 托管区块，并在其中记录获准安装的发行标签。使用 `--scope project` 以包含此步骤。
 
 ## 仓库结构
 

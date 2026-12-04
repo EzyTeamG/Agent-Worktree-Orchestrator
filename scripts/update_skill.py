@@ -8,14 +8,24 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+if __package__:
+    from .install_project import (
+        managed_block, read_instruction_template, read_instructions, refresh_instruction_block, write_instructions,
+    )
+else:
+    from install_project import (
+        managed_block, read_instruction_template, read_instructions, refresh_instruction_block, write_instructions,
+    )
 
-DEFAULT_REPOSITORY = "EzyTeamG/herdr-worktree-orchestrator"
+DEFAULT_REPOSITORY = "EzyTeamG/Agent-Worktree-Orchestrator"
+PREVIOUS_REPOSITORY = "ezyteamg/herdr-worktree-orchestrator"
 SKILL_NAME = "agent-worktree-orchestrator"
 LEGACY_SKILL_NAME = "herdr-worktree-orchestrator"
 LEGACY_RELEASE_TAGS = {"0.0.2", "0.0.3", "0.0.4", "0.0.5"}
@@ -220,8 +230,13 @@ def selected_installs(root, agents, scope, skill_name=SKILL_NAME):
     ]
 
 
+def repository_key(repository):
+    key = repository.casefold()
+    return DEFAULT_REPOSITORY.casefold() if key == PREVIOUS_REPOSITORY else key
+
+
 def release_skill_name(repository, tag):
-    if repository.casefold() == DEFAULT_REPOSITORY.casefold() and tag in LEGACY_RELEASE_TAGS:
+    if repository_key(repository) == DEFAULT_REPOSITORY.casefold() and tag in LEGACY_RELEASE_TAGS:
         return LEGACY_SKILL_NAME
     return SKILL_NAME
 
@@ -259,8 +274,8 @@ def installed_release(path, repository):
         value = marker.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
-    prefix = f"{repository}@"
-    return value[len(prefix):] if value.startswith(prefix) else None
+    source, separator, tag = value.rpartition("@")
+    return tag if separator and repository_key(source) == repository_key(repository) else None
 
 
 def current_version(installs, repository):
@@ -300,7 +315,7 @@ def cached_or_latest(repository, log_path, force_check):
     if (
         not force_check
         and check_is_recent(cached, now)
-        and cached["repository"] == repository
+        and repository_key(cached["repository"]) == repository_key(repository)
         and isinstance(cached.get("release_body"), str)
         and isinstance(cached.get("release_url"), str)
         and cached["release_url"]
@@ -338,11 +353,11 @@ def remove_path(path):
         shutil.rmtree(path)
 
 
-def backup_installs(root, installs, repository, tag, scope):
+def backup_installs(root, installs, repository, tag, scope, *, project_instructions=None):
     now = datetime.now(timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
     backup_root = git_directory(root) / BACKUP_ROOT_PATH / f"{stamp}-{tag}"
-    backup_root.mkdir(parents=True, exist_ok=False)
+    backup_root.mkdir(mode=0o700, parents=True, exist_ok=False)
     states = {}
     try:
         for name, path in installs:
@@ -387,6 +402,9 @@ def backup_installs(root, installs, repository, tag, scope):
             "targets": states,
             "skills_lock": lock_state,
         }
+        if project_instructions is not None:
+            (backup_root / "AGENTS.md").write_bytes(project_instructions.encode("utf-8"))
+            manifest["project_instructions"] = "AGENTS.md"
         (backup_root / "backup-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
@@ -441,6 +459,19 @@ def skills_add_command(repository, tag, agents, scope, cli_base=None):
     return command
 
 
+def linked_project_instructions(path):
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        print(f"Skipping the AGENTS.md refresh for a non-regular file: {path}", file=sys.stderr)
+        return None
+    content = read_instructions(path)
+    block = managed_block(path, content)
+    return content if block and block[0] == SKILL_NAME else None
+
+
 def apply_approved_release(root, agents, scope, repository, approved_tag, log_path):
     release = latest_stable_release(repository)
     installs, blocked = release_targets(root, agents, scope, repository, release["tag"])
@@ -456,11 +487,17 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
     if blocked:
         raise UpdateError(blocked)
 
+    instructions = root / "AGENTS.md"
+    original = None
+    if scope == "project" and release_skill_name(repository, approved_tag) == SKILL_NAME:
+        original = linked_project_instructions(instructions)
+
     command = skills_add_command(repository, approved_tag, agents, scope)
     backup_root, states, lock_state = backup_installs(
-        root, installs, repository, approved_tag, scope
+        root, installs, repository, approved_tag, scope, project_instructions=original,
     )
 
+    updated_instructions = None
     try:
         for _, path in installs:
             remove_path(path)
@@ -472,12 +509,24 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
         for name, path in installs:
             if path.is_symlink() or not path.is_dir() or not (path / "SKILL.md").is_file():
                 raise UpdateError(f"Skills CLI did not install the expected skill for {name}: {path}")
-            (path / RELEASE_MARKER).write_text(f"{repository}@{approved_tag}\n", encoding="utf-8")
-        save_update_log(log_path, repository, release, datetime.now(timezone.utc))
-    except (OSError, subprocess.SubprocessError, UpdateError, KeyboardInterrupt) as exc:
+            marker = path / RELEASE_MARKER
+            if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+                raise UpdateError(f"Skills CLI installed an invalid release marker for {name}: {marker}")
+            marker.write_text(f"{repository}@{approved_tag}\n", encoding="utf-8")
+        if original is not None:
+            templates = {read_instruction_template(path) for _, path in installs}
+            if len(templates) != 1:
+                raise UpdateError("The approved skill copies contain different AGENTS.md templates.")
+            updated = refresh_instruction_block(instructions, original, templates.pop(), approved_tag)
+            if updated != original:
+                updated_instructions = updated
+                write_instructions(instructions, updated, expected=original)
+    except (OSError, ValueError, subprocess.SubprocessError, UpdateError, KeyboardInterrupt) as exc:
         try:
             restore_backup(root, backup_root, installs, states, scope, lock_state)
-        except OSError as restore_exc:
+            if updated_instructions is not None and read_instructions(instructions) == updated_instructions:
+                write_instructions(instructions, original, expected=updated_instructions)
+        except (OSError, ValueError) as restore_exc:
             raise UpdateError(
                 f"Update failed ({exc}); restore also failed ({restore_exc}). "
                 f"The previous skill backup is retained at {backup_root}."
@@ -490,6 +539,9 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
             f"Its backup is retained at {backup_root}."
         ) from exc
 
+    save_update_log(log_path, repository, release, datetime.now(timezone.utc))
+    if updated_instructions is not None:
+        print(f"Refreshed the managed AGENTS.md instructions to {approved_tag}.")
     print(f"Updated to {approved_tag}. Previous skill files are backed up at {backup_root}.")
     return 0
 
@@ -577,7 +629,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("Update interrupted.", file=sys.stderr)
         return 130
-    except (OSError, subprocess.SubprocessError, UpdateError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, UpdateError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

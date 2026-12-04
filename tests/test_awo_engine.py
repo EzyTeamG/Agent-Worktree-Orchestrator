@@ -244,6 +244,33 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
             time.sleep(0.025)
         self.fail(f"Provider fixture did not record the expected receipt for {task}")
 
+    def test_duplicate_check_warning_preserves_phases_and_execution(self):
+        task = self.task("first", "EMP-008")
+        plan = self.plan("repeated-check", [task], final_files=("first.txt",))
+        run_log = self.fixtures / "repeated.log"
+        repeated = [sys.executable, "-c", "import sys; open(sys.argv[1], 'a').write('ran\\n')", str(run_log)]
+        plan["baseline_checks"] = [repeated]
+        task["checks"] = [repeated]
+        task["handoff_checks"] = [repeated, repeated]
+        plan["final_checks"] = [repeated, *plan["final_checks"], repeated]
+
+        for runnable in (False, True):
+            with self.subTest(runnable=runnable):
+                preview = engine.validate_plan(self.repo, plan, self.config, runnable=runnable)
+                self.assertEqual(preview["test_command_warnings"], [
+                    {"scope": "final_checks", "positions": [1, 3]},
+                    {"scope": "handoff_checks", "task": "first", "positions": [1, 2]},
+                ])
+        self.assertFalse(run_log.exists())
+
+        result = engine.run(self.repo, plan, self.config)
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(run_log.read_text(encoding="utf-8").splitlines(), ["ran"] * 4)
+        plan["baseline_checks"] = [["python", {}]]
+        with self.assertRaisesRegex(ValueError, "Check commands must be arrays"):
+            engine.validate_plan(self.repo, plan, self.config)
+
     def test_herdr_display_follows_integration_and_final_qa(self):
         self.config["execution"]["backend"] = "herdr"
         task = self.task("first", "EMP-008")
@@ -294,8 +321,16 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
         (self.repo / "control.txt").write_text("unstaged local edit\n", encoding="utf-8")
         (self.repo / "personal.txt").write_text("untracked local data\n", encoding="utf-8")
         control_status = self.git("status", "--porcelain")
-        with patch.dict(os.environ, HERDR_ENV="fixture-herdr-session"):
+        with (patch.dict(os.environ, HERDR_ENV="fixture-herdr-session"),
+              patch.object(engine.agents, "command", wraps=engine.agents.command) as worker_command):
             result = engine.run(self.repo, plan, self.config, allow_mixed_providers=True)
+
+        self.assertEqual(worker_command.call_count, 2)
+        for call in worker_command.call_args_list:
+            prompt = call.args[2]
+            self.assertIn("inspect existing coverage first", prompt)
+            self.assertIn("unless repository policy or documented risk calls for your own run", prompt)
+            self.assertIn("uncovered behavior or risk behind each added test", prompt)
 
         self.assertEqual(result["status"], "accepted", result)
         candidate = result["candidate_sha"]

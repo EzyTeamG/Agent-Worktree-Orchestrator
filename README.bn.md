@@ -30,6 +30,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 ## কোনো প্রকল্পে ইনস্টল করুন
 
+দুটি স্কিল ডিরেক্টরিতেই AWO পাওয়া যায়। AgentSkill.sh তালিকার পুরোনো ঠিকানাটি রেখেছে। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
+
 এই রিপোজিটরি clone করুন, তারপর `--repo`-তে সেই প্রকল্পের পথ দিয়ে ইনস্টলার চালান যেখানে স্কিলটি ব্যবহার করতে চান। বিশ্বাসযোগ্য স্থানীয় clone থেকে চালান; রিলিজ আর্কাইভ থেকে ইনস্টলার ডাউনলোড করে সরাসরি চালাবেন না।
 
 ```bash
@@ -62,6 +64,8 @@ python3 /path/to/checkout/scripts/update_skill.py \
 ```
 
 অনুমোদনের পর updater Git metadata-তে আগের স্কিল ফোল্ডারের ব্যাকআপ রাখে এবং অনুমোদিত release tag ইনস্টল করতে [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) ব্যবহার করে। এটি ডাউনলোড করা release archive-এর `install_project.py` চালায় না। ব্যবহারকারীর সব প্রকল্পের জন্য `--scope global`, একটি CLI-র জন্য `--agents codex` বা `--agents claude`, এবং ২৪ ঘণ্টার অপেক্ষা এড়াতে `--force-check` ব্যবহার করুন। অনুমোদনের আগে সর্বশেষ সংস্করণ বদলে গেলে এটি থেমে নতুন অনুমতি চায়। Skills CLI ব্যর্থ হলে আগের ফোল্ডার ফিরিয়ে আনে এবং ব্যাকআপ রেখে দেয়।
+
+অনুমোদিত প্রকল্প আপডেটের পর আপডেটার `AGENTS.md`-তে AWO-এর বিদ্যমান পরিচালিত অংশটি হালনাগাদ করে এবং অনুমোদিত রিলিজ ট্যাগটি সেখানে লিখে রাখে। এই হালনাগাদ অন্তর্ভুক্ত করতে `--scope project` ব্যবহার করুন।
 
 ## রিপোজিটরির বিন্যাস
 
