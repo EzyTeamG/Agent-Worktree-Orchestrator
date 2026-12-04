@@ -271,7 +271,21 @@ def _in_checkout(entity, checkout):
             and (foreground is None or _matches_checkout(foreground, checkout)))
 
 
-def _verify_placement(binary, state, checkout, common, source, selector, expected_branch):
+def _get_workspace(binary, workspace_id):
+    return _object(_result(binary, "workspace_info", "workspace", "get", workspace_id).get("workspace"))
+
+
+def _check_placement_workspace(state, workspace, checkout, common, source):
+    worktree = _object(workspace.get("worktree"))
+    if (workspace.get("workspace_id") != state["workspace_id"] or workspace.get("active_tab_id") != state["tab_id"]
+            or worktree.get("is_linked_worktree") is not True
+            or not _matches_checkout(worktree.get("repo_key"), common)
+            or not _matches_checkout(worktree.get("repo_root"), source)
+            or not _matches_checkout(worktree.get("checkout_path"), checkout)):
+        raise HerdrError("Herdr's live workspace does not match the assigned checkout.")
+
+
+def _live_placement(binary, state, checkout, common, source, selector, expected_branch):
     workspace_id = state["workspace_id"]
     current = _worktree_inventory(binary, selector)
     resolved = _object(current.get("source"))
@@ -284,22 +298,15 @@ def _verify_placement(binary, state, checkout, common, source, selector, expecte
                 and parent != state["source_workspace_id"])
             or entry.get("open_workspace_id") != workspace_id or entry.get("branch") != expected_branch):
         raise HerdrError("Herdr's live inventory does not link the job to the expected repository and workspace.")
-    workspace = _object(_result(binary, "workspace_info", "workspace", "get", workspace_id).get("workspace"))
-    worktree = _object(workspace.get("worktree"))
-    if (workspace.get("workspace_id") != workspace_id or workspace.get("label") != state["name"]
-            or workspace.get("active_tab_id") != state["tab_id"]
-            or worktree.get("is_linked_worktree") is not True
-            or not _matches_checkout(worktree.get("repo_key"), common)
-            or not _matches_checkout(worktree.get("repo_root"), source)
-            or not _matches_checkout(worktree.get("checkout_path"), checkout)):
-        raise HerdrError("Herdr's live workspace does not match the assigned checkout.")
+    workspace = _get_workspace(binary, workspace_id)
+    _check_placement_workspace(state, workspace, checkout, common, source)
     pane = _object(_result(binary, "pane_info", "pane", "get", state["pane_id"]).get("pane"))
     if (any(pane.get(field) != state[field] for field in ("workspace_id", "tab_id", "pane_id", "terminal_id"))
             or not _in_checkout(pane, checkout)):
         raise HerdrError("Herdr's live pane does not match the assigned workspace and checkout.")
     if _context() != state["context"]:
         raise HerdrError("The Herdr session changed during workspace verification.")
-    return parent
+    return parent, workspace.get("label")
 
 
 def _same_agent(agent, state):
@@ -441,6 +448,7 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
         "stage": "opening", "binary": binary, "context": context, "name": name,
         "provider": provider, "deadline": time.time() + timeout,
         "source_workspace_id": parent, "source_checkout_path": str(source), "checkout": str(checkout),
+        "repo_key": str(common), "branch": target.get("branch"),
     }
     _create_record(path, state)
 
@@ -466,7 +474,9 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     state.update(stage="verifying", pane_id=pane_id, terminal_id=terminal_id,
                  workspace_id=workspace_id, tab_id=tab_id)
     _save(path, state)
-    verified_parent = _verify_placement(binary, state, checkout, common, source, selector, target.get("branch"))
+    verified_parent, label = _live_placement(binary, state, checkout, common, source, selector, state["branch"])
+    if label != name:
+        raise HerdrError("Herdr's live workspace does not match the assigned checkout label.")
     state.update(stage="starting", source_workspace_id=verified_parent)
     _save(path, state)
     startup_timeout = min(startup_timeout, timeout)
@@ -604,6 +614,73 @@ def stop(job: Path) -> bool:
     return False
 
 
+def _managed_labels(state):
+    labels = {state.get("workspace_label", state["name"])}
+    if "pending_workspace_label" in state:
+        labels.add(state["pending_workspace_label"])
+    return labels
+
+
+def update_workspace_label(job, *, binary, checkout, label):
+    """Show a label on the verified job workspace. Return False for a user rename."""
+    if (not isinstance(label, str) or not 1 <= len(label) <= 120 or not label.isprintable()
+            or label != label.strip() or label.startswith("-")):
+        raise HerdrError("Herdr display labels must contain 1–120 printable characters and cannot start with a dash.")
+    path = Path(job) / _METADATA
+    try:
+        state = _object(json.loads(path.read_text(encoding="utf-8")))
+        executable = _verified_executable(state, binary)
+        checkout = Path(checkout).resolve(strict=True)
+        if (state.get("stage") not in {"starting", "startup_waiting", "continuing", "submitting", "dispatched"}
+                or state.get("checkout") != str(checkout)
+                or not all(_safe_id(state.get(field)) for field in
+                           ("source_workspace_id", "workspace_id", "tab_id", "pane_id", "terminal_id"))):
+            raise HerdrError("The original Herdr workspace could not be verified for labeling.")
+        root, common = git.layout(checkout)
+        if (root != checkout or state.get("repo_key") != str(common)
+                or not isinstance(state.get("source_checkout_path"), str)):
+            raise HerdrError("The original Herdr repository could not be verified for labeling.")
+        source = Path(state["source_checkout_path"])
+        _, current = _live_placement(executable, state, checkout, common, source,
+                                     ("--workspace", state["source_workspace_id"]), state["branch"])
+        if state.get("workspace_label_overridden"):
+            return False
+        if not isinstance(current, str) or current not in _managed_labels(state):
+            state["workspace_label_overridden"] = True
+            _save(path, state)
+            return False
+        # Reconcile an interrupted rename against live state before making another one.
+        if "pending_workspace_label" in state:
+            state["workspace_label"] = current
+            del state["pending_workspace_label"]
+            _save(path, state)
+        if current == label:
+            return True
+        state["pending_workspace_label"] = label
+        _save(path, state)
+        workspace_id = state["workspace_id"]
+        latest = _get_workspace(executable, workspace_id)
+        _check_placement_workspace(state, latest, checkout, common, source)
+        if latest.get("label") != current:
+            state["workspace_label_overridden"] = True
+            del state["pending_workspace_label"]
+            _save(path, state)
+            return False
+        require_session(state["context"])
+        result = _result(executable, "workspace_info", "workspace", "rename", workspace_id, label)
+        require_session(state["context"])
+        workspace = _object(result.get("workspace"))
+        if workspace.get("workspace_id") != workspace_id or workspace.get("label") != label:
+            raise HerdrError("Herdr did not confirm the workspace rename.")
+        state["workspace_label"] = state.pop("pending_workspace_label")
+        _save(path, state)
+        return True
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, HerdrError):
+            raise
+        raise HerdrError("The original Herdr workspace could not be verified for labeling.") from None
+
+
 def _inventory(binary, result_type, field, entity):
     values = _result(binary, result_type, entity, "list").get(field)
     if not isinstance(values, list):
@@ -641,6 +718,21 @@ def ensure_checkout_closed(checkout, *, binary):
     _check_other_users(workspaces, panes, Path(checkout).resolve())
 
 
+def _verify_idle_workspace(state, workspace, checkout):
+    worktree = _object(workspace.get("worktree"))
+    label = workspace.get("label")
+    if (state.get("workspace_label_overridden") or not isinstance(label, str) or label not in _managed_labels(state)):
+        raise HerdrError("The original Herdr workspace label was changed outside AWO.")
+    if (workspace.get("workspace_id") != state["workspace_id"] or workspace.get("active_tab_id") != state["tab_id"]
+            or workspace.get("focused") is not False or workspace.get("pane_count") != 1
+            or workspace.get("tab_count") != 1 or worktree.get("is_linked_worktree") is not True
+            or ("repo_key" in state and not _matches_checkout(worktree.get("repo_key"), Path(state["repo_key"])))
+            or ("source_checkout_path" in state and not _matches_checkout(worktree.get("repo_root"),
+                                                                         Path(state["source_checkout_path"])))
+            or not _matches_checkout(worktree.get("checkout_path"), checkout)):
+        raise HerdrError("The original Herdr workspace no longer matches the idle job checkout.")
+
+
 def _finished_workspace(binary, state, receipt, checkout):
     workspace_id = state["workspace_id"]
     workspaces = _inventory(binary, "workspace_list", "workspaces", "workspace")
@@ -654,14 +746,8 @@ def _finished_workspace(binary, state, receipt, checkout):
         raise HerdrError("The original Herdr workspace or pane layout changed.")
     workspace, = matching
     pane, = own_panes
-    worktree = _object(workspace.get("worktree"))
-    if (workspace.get("label") != state["name"] or workspace.get("active_tab_id") != state["tab_id"]
-            or workspace.get("focused") is not False or pane.get("focused") is not False
-            or workspace.get("pane_count") != 1 or workspace.get("tab_count") != 1
-            or worktree.get("is_linked_worktree") is not True
-            or not _matches_checkout(worktree.get("checkout_path"), checkout)
-            or not _matches_checkout(pane.get("cwd"), checkout)
-            or (pane.get("foreground_cwd") is not None and not _matches_checkout(pane["foreground_cwd"], checkout))
+    _verify_idle_workspace(state, workspace, checkout)
+    if (pane.get("focused") is not False or not _in_checkout(pane, checkout)
             or any(pane.get(field) != state[field] for field in ("tab_id", "pane_id", "terminal_id"))):
         raise HerdrError("The original Herdr workspace no longer matches the idle job checkout.")
     result = _result(binary, "agent_info", "agent", "get", state["name"])
@@ -699,6 +785,8 @@ def close_finished(job, receipt, *, binary, checkout, dry_run=False):
         if _context() != context:
             raise HerdrError("The Herdr session changed during workspace verification.")
         if workspace is not None and not dry_run:
+            _verify_idle_workspace(state, _get_workspace(executable, workspace), checkout)
+            require_session(context)
             _result(executable, "ok", "workspace", "close", workspace)
             ensure_checkout_closed(checkout, binary=executable)
             if _context() != context:

@@ -67,6 +67,15 @@ def critical_path_minutes(tasks):
 
 def validate_dispatch_metadata(task, roster):
     key = task["id"]
+    if "title" in task:
+        title = task["title"]
+        if (not isinstance(title, str) or not 1 <= len(title) <= 48 or title != title.strip()
+                or not title.isprintable()):
+            raise ValueError(f"{key}: title must be 1–48 printable characters without leading or trailing whitespace.")
+    if "retire_after_integration" in task and (
+        type(task["retire_after_integration"]) is not bool or task["mode"] != "worktree" or is_qa(task, roster)
+    ):
+        raise ValueError(f"{key}: retire_after_integration is a boolean for implementation worktrees only.")
     gates = task.get("dependency_gates", {})
     if not isinstance(gates, dict) or any(
         parent not in task["needs"] or not isinstance(gate, str) or gate not in DEPENDENCY_GATES
@@ -207,7 +216,7 @@ def validate(plan, roster):
         if is_qa_task:
             hold_for_qa = False
 
-    return {
+    preview = {
         "run": plan["run"],
         "active_worktrees": worktrees,
         "worktree_limit": limit,
@@ -215,6 +224,10 @@ def validate(plan, roster):
         "dispatchable": dispatchable,
         "blocked": [key for key, task in tasks.items() if task["status"] == "blocked"],
     }
+    retiring = [key for key, task in tasks.items() if task.get("retire_after_integration")]
+    if retiring:
+        preview["retire_after_integration"] = retiring
+    return preview
 
 
 def main():

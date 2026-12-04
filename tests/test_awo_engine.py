@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from awo import engine
-from awo.execution import native
+from awo.execution import herdr, native
 
 
 CODEX_SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
@@ -243,6 +243,40 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
                     return
             time.sleep(0.025)
         self.fail(f"Provider fixture did not record the expected receipt for {task}")
+
+    def test_herdr_display_follows_integration_and_final_qa(self):
+        self.config["execution"]["backend"] = "herdr"
+        task = self.task("first", "EMP-008")
+        task["title"] = "الفواتير"
+        plan = self.plan("label-workspace", [task], final_files=("first.txt",))
+
+        def start(job, checkout, *_args, **_kwargs):
+            outcome = engine.status(self.repo, plan["run"])["tasks"]["first"]["attempts"][-1]["outcome_file"]
+            (checkout / outcome).write_text('{"status": "completed"}', encoding="utf-8")
+            (checkout / "first.txt").write_text("completed\n", encoding="utf-8")
+
+        waiting = {"status": "waiting_input", "input_request": {"kind": "interactive", "turn_in_progress": True}}
+        with (patch.object(herdr, "start", side_effect=start),
+              patch.object(herdr, "poll", side_effect=[waiting, {"status": "succeeded"}]),
+              patch.object(herdr, "update_workspace_label", side_effect=[
+                  True, herdr.HerdrError("Rename timed out."), True, True, True, True,
+              ]) as rename,
+              patch.object(herdr, "close_finished") as close,
+              patch.object(herdr, "ensure_checkout_closed")):
+            pending = engine.run(self.repo, plan, self.config)
+            self.assertEqual(pending["status"], "waiting_input", pending)
+            self.assertEqual(pending["tasks"]["first"]["attempts"][-1]["workspace_display"]["status"], "unavailable")
+            result = engine.resume(self.repo, plan["run"])
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual([call.kwargs["label"] for call in rename.call_args_list], [
+            f"{phase} — first · الفواتير"
+            for phase in ("RUNNING", "WAITING INPUT", "WAITING INPUT", "DONE", "MERGED", "ACCEPTED")
+        ])
+        display = result["tasks"]["first"]["attempts"][-1]["workspace_display"]
+        self.assertEqual(display, {"status": "applied", "phase": "ACCEPTED", "label": "ACCEPTED — first · الفواتير"})
+        self.assertEqual(result["cleanup"]["first"]["status"], "removed")
+        close.assert_called_once()
 
     def test_parallel_providers_integrate_then_verify_one_candidate_in_isolated_checkout(self):
         api = self.task("api", "EMP-008")

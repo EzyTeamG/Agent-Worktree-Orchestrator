@@ -32,7 +32,7 @@ def checkout_in_use(path):
 def safe_checkout(repo, path, identity, sha, branch=None):
     """Return a retention reason, or None if Git can try unforced removal.
 
-    The caller verifies the run acceptance, worker liveness, and reservation.
+    The caller verifies integration, worker liveness, and the applicable cleanup gate and reservation.
     """
     if not identity:
         return "The run did not record checkout ownership."

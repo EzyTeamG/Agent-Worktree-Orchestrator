@@ -63,7 +63,7 @@ Ownership restrictions should cover shared manifest/lockfile, schema/migrations,
 - Reuse the same checkout on context exhaustion or process crash after confirming the old process has exited and no active equivalent agent exists. Provide a compact handoff, not an exhaustive transcript.
 - On repeated identical failures: at most two targeted repair attempts; after a third failing verification, change the hypothesis with evidence, reduce scope or record a blocker. Keep a retry ledger.
 - On merge conflicts, pause integration and inspect base/ours/theirs. Never discard unrelated edits to clear conflicts. If a conflict requires contract decisions, return to responsible owner or user.
-- After final acceptance, verify the cleanup report. The runner closes eligible worktrees it created and preserves their contents at the reported recovery paths. Review remaining checkouts and their reasons, including dirty files, active sessions, and unverifiable ownership. [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run)
+- Mark an implementation task with `retire_after_integration` only when the CTO confirms that its physical checkout will no longer be needed once integrated. Review the run report for cleanup results and recovery paths. Check the reason when a checkout is retained. [Worktree cleanup](cli-and-configuration.md#retire-an-integrated-tasks-worktree)
 
 ## State and status board
 

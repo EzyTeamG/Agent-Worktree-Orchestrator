@@ -28,6 +28,11 @@ GATE_COMMANDS = {
     "handoff_verified": "handoff_checks",
     "accepted": "acceptance_checks",
 }
+WORKSPACE_STATUSES = {
+    "starting": "STARTING", "running": "RUNNING", "waiting_input": "WAITING INPUT", "settling": "DONE",
+    "integrated": "MERGED", "accepted": "ACCEPTED", "failed": "FAILED", "blocked": "BLOCKED",
+    "cancelled": "STOPPED", "unknown": "UNKNOWN",
+}
 GIB = 1024**3
 MIB = 1024**2
 
@@ -299,6 +304,33 @@ def _backend(state):
     return importlib.import_module(f"awo.execution.{state['backend']}")
 
 
+def _sync_herdr_label(store, state, task, *, phase=None, retry_unavailable=False):
+    if state["backend"] != "herdr" or not task["attempts"] or not task.get("worktree"):
+        return
+    status = WORKSPACE_STATUSES.get(phase or task["status"])
+    if status is None or state.get("cleanup", {}).get(task["id"], {}).get("status") == "removed":
+        return
+    attempt = task["attempts"][-1]
+    previous = attempt.get("workspace_display", {})
+    if previous.get("phase") == status and not (retry_unavailable and previous["status"] == "unavailable"):
+        return
+    label = f"{status} — {task['id']}"
+    if title := task.get("title"):
+        label = f"{label} · {title}"[:120].rstrip()
+    display = {"phase": status, "label": label}
+    try:
+        applied = _backend(state).update_workspace_label(
+            Path(attempt["job"]), binary=state["config"]["herdr"]["binary"],
+            checkout=Path(task["worktree"]), label=label,
+        )
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        display.update(status="unavailable", reason=str(exc))
+    else:
+        display["status"] = "applied" if applied else "preserved"
+    attempt["workspace_display"] = display
+    store.record(state, "herdr-workspace-display", task=task["id"], **display)
+
+
 def _planned_tasks(plan, providers, models):
     roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
     tasks = {
@@ -312,8 +344,9 @@ def _planned_tasks(plan, providers, models):
         for item in plan["tasks"]
     }
     for item in plan["tasks"]:
-        if "reviewer" in item:
-            tasks[item["id"]]["reviewer"] = item["reviewer"]
+        for field in ("reviewer", "title"):
+            if field in item:
+                tasks[item["id"]][field] = item[field]
         if item["id"] in models:
             tasks[item["id"]]["model"] = models[item["id"]]
     return tasks
@@ -686,6 +719,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         store.write_progress(state, task, "unknown", reason=str(exc))
     else:
         store.write_progress(state, task, "running")
+    _sync_herdr_label(store, state, task)
     return True
 
 
@@ -796,6 +830,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
             return
     task.pop("input_request", None)
     if phase == "succeeded":
+        _sync_herdr_label(store, state, task)
         if stopping:
             # Preserve complete worker output for integration on explicit resume.
             return
@@ -966,6 +1001,10 @@ def _drive(store, state, repo):
 
     parallelism = state["worker_limit"]
     deferred_replies = set()
+    if state["backend"] == "herdr":
+        for task in ordered:
+            if task["attempts"] and task["attempts"][-1].get("workspace_display", {}).get("status") == "unavailable":
+                _sync_herdr_label(store, state, task, retry_unavailable=True)
     while True:
         stopping = store.stop_file.exists()
         available = parallelism - sum(_uses_active_slot(task) for task in tasks.values())
@@ -986,6 +1025,9 @@ def _drive(store, state, repo):
                 _release(state, repo, task["id"])
             elif task["status"] in {"integrated", "retry_wait", "failed", "cancelled"} and task.get("worktree"):
                 _release(state, repo, task["id"])
+            _sync_herdr_label(store, state, task)
+            if not stopping and task["status"] == "integrated" and specs[task["id"]].get("retire_after_integration"):
+                _retire_integrated(store, state, repo, task)
         running = [task for task in tasks.values() if task["status"] in {"starting", "running"}]
         if stopping:
             state.pop("dispatch_waits", None)
@@ -1120,7 +1162,7 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
         git.ref_value(repo, state["candidate_branch"]) != candidate or not sha
         or git.execute(repo, "merge-base", "--is-ancestor", sha, candidate, check=False).returncode != 0
     ):
-        return {**result, "reason": "The checkout result is not pinned in the accepted candidate."}
+        return {**result, "reason": "The checkout result is not pinned in the integrated candidate."}
 
     branch = task.get("branch") if task else None
     receipt = task["attempts"][-1].get("receipt", {}) if task and task["attempts"] else {}
@@ -1169,6 +1211,39 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
     return {**result, "status": "removed", "retained_path": str(retained)}
 
 
+def _cleanup_entry(state, repo, task_id, path, sha, task, *, dry_run):
+    try:
+        result = _cleanup_checkout(state, repo, task_id, path, sha, task, dry_run=dry_run)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        result = {"path": str(path), "status": "retained", "reason": str(exc)}
+    if not dry_run and task_id in state.get("checkout_identities", {}):
+        # Reconcile this run's cleanup reservation even if the checkout must be retained.
+        try:
+            git.reservation(repo, "release", f"{state['run']}/cleanup/{task_id}", "--verified-inactive",
+                            "--expected-path", str(path), "--expected-role",
+                            "qa" if task is None else "implementation")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            result["reservation_warning"] = str(exc)
+    return result
+
+
+def _retire_integrated(store, state, repo, task):
+    task_id = task["id"]
+    if store.stop_file.exists() or task_id in state.get("cleanup", {}) or not task.get("worktree"):
+        return
+    if any(item.get("checkout") == task["worktree"] and item["status"] == "running"
+           for item in state["checks"].values()):
+        return
+    path = Path(task["worktree"])
+    failed_gate = next((gate for gate, receipt in task.get("gates", {}).items() if receipt["status"] == "failed"), None)
+    if failed_gate:
+        entry = {"path": str(path), "status": "retained", "reason": f"The {failed_gate} gate failed."}
+    else:
+        entry = _cleanup_entry(state, repo, task_id, path, task.get("result_sha"), task, dry_run=False)
+    state.setdefault("cleanup", {})[task_id] = {**entry, "phase": "integration"}
+    store.record(state, "worktree-cleanup", task=task_id, phase="integration", status=entry["status"])
+
+
 def _after_acceptance(store, state, repo, *, dry_run=False):
     final = state["checks"].get(f"final/{state['candidate_sha']}", {})
     if state["status"] != "accepted" or final.get("status") != "passed" or final.get("sha") != state["candidate_sha"]:
@@ -1181,19 +1256,9 @@ def _after_acceptance(store, state, repo, *, dry_run=False):
                 and not path.exists() and not path.is_symlink()):
             entries[task_id] = recorded
             continue
-        try:
-            result = _cleanup_checkout(state, repo, task_id, path, sha, task, dry_run=dry_run)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-            result = {"path": str(path), "status": "retained", "reason": str(exc)}
-        if not dry_run and task_id in state.get("checkout_identities", {}):
-            # Recover our own cleanup reservation after interruption, even if the checkout must now be retained.
-            try:
-                git.reservation(repo, "release", f"{state['run']}/cleanup/{task_id}", "--verified-inactive",
-                                "--expected-path", str(path), "--expected-role",
-                                "qa" if task is None else "implementation")
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                result["reservation_warning"] = str(exc)
-        entries[task_id] = result
+        if task and not dry_run:
+            _sync_herdr_label(store, state, task, phase="accepted", retry_unavailable=True)
+        entries[task_id] = _cleanup_entry(state, repo, task_id, path, sha, task, dry_run=dry_run)
     if dry_run:
         return {"run": state["run"], "status": state["status"], "dry_run": True, "cleanup": entries}
     if entries != previous:

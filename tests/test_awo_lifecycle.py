@@ -93,6 +93,83 @@ class WorktreeLifecycleTests(unittest.TestCase):
             engine.cleanup(self.repo, "lifecycle", dry_run=True)
         self.assertEqual(len(git.worktrees(self.repo)), 3)
 
+    def test_opted_in_worker_retires_before_final_qa_and_keeps_recovery_after_failure(self):
+        plan = self.plan(final_files=("missing.txt",))
+        plan["tasks"][0]["retire_after_integration"] = True
+        plan["tasks"][0]["checks"] = [self.fixture.check("worker", "first.txt")]
+        plan["final_checks"][0].append("--wait-for-release")
+        started = self.fixture.fixtures / "final.starts"
+        release = self.fixture.fixtures / "final.release"
+
+        with self.fixture.background_run(plan) as supervisor:
+            try:
+                deadline = time.monotonic() + 8
+                while not started.exists():
+                    self.assertIsNone(supervisor.poll(), "Supervisor stopped before final QA")
+                    self.assertLess(time.monotonic(), deadline, "Final check did not reach its gate")
+                    time.sleep(0.025)
+
+                state = engine.status(self.repo, "lifecycle")
+                task = state["tasks"]["first"]
+                checkout = Path(task["worktree"])
+                retirement = state["cleanup"]["first"]
+                self.assertEqual(task["status"], "integrated")
+                self.assertEqual(retirement["status"], "removed")
+                self.assertEqual(retirement["phase"], "integration")
+                self.assertFalse(checkout.exists())
+                registered = git.worktrees(self.repo)
+                self.assertNotIn(checkout, registered)
+                final = state["checks"][f"final/{state['candidate_sha']}"]
+                self.assertEqual(final["status"], "running")
+                self.assertIn(Path(final["checkout"]), registered)
+                task_check = state["checks"][f"task/first/{task['result_sha']}"]
+                self.assertEqual(task_check["status"], "passed")
+                self.assertTrue((Path(task_check["results"][0]["job"]) / "receipt.json").is_file())
+                self.assert_refs_preserved(state)
+            finally:
+                release.touch()
+            output, error = supervisor.communicate(timeout=10)
+
+        self.assertEqual(supervisor.returncode, 0, error)
+        result = json.loads(output)
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["cleanup"]["first"], retirement)
+        archived_file = Path(retirement["retained_path"]) / "first.txt"
+        self.assertEqual(archived_file.read_text(encoding="utf-8"), "codex completed first\n")
+        final = result["checks"][f"final/{result['candidate_sha']}"]
+        self.assertEqual(final["status"], "failed")
+        self.assertTrue(Path(final["checkout"]).is_dir())
+        self.assert_no_active_reservations()
+
+    def test_opted_in_worker_retains_checkout_with_ignored_local_data(self):
+        exclude = self.repo / ".git" / "info" / "exclude"
+        with exclude.open("a", encoding="utf-8") as output:
+            output.write("\nlocal.cache\n")
+        provider = self.fixture.fixtures / "fake-codex"
+        code = provider.read_text(encoding="utf-8")
+        code = code.replace(
+            "Path(f'{task}.txt').write_text",
+            "Path('local.cache').write_text('preserve this', encoding='utf-8')\n"
+            "Path(f'{task}.txt').write_text",
+        )
+        provider.write_text(code, encoding="utf-8")
+        plan = self.plan(final_files=("missing.txt",))
+        plan["tasks"][0]["retire_after_integration"] = True
+
+        result = self.run_plan(plan)
+
+        self.assertEqual(result["status"], "failed", result)
+        self.assertEqual(result["tasks"]["first"]["status"], "integrated")
+        checkout = result["cleanup"]["first"]
+        self.assertEqual(checkout["status"], "retained")
+        self.assertEqual(checkout["phase"], "integration")
+        self.assertIn("ignored files", checkout["reason"])
+        path = Path(checkout["path"])
+        self.assertIn(path, git.worktrees(self.repo))
+        self.assertEqual((path / "local.cache").read_text(encoding="utf-8"), "preserve this")
+        self.assert_refs_preserved(result)
+        self.assert_no_active_reservations()
+
     def test_cleanup_does_not_release_a_conflicting_reservation(self):
         with patch.object(engine, "_after_acceptance", side_effect=lambda _store, state, _repo: public_report(state)):
             result = self.run_plan()
