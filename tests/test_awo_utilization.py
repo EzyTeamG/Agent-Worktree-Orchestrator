@@ -229,6 +229,25 @@ if task == 'handoffconsumer':
         self.assertEqual(self.fixture.git("ls-tree", "--name-only", result["candidate_sha"]), "control.txt\nindependent.txt")
         self.assertFalse((self.fixture.fixtures / "final.json").exists())
 
+    def test_failed_handoff_preserves_opted_in_integrated_checkout(self):
+        producer = self.task(
+            "publisher", "EMP-008", retire_after_integration=True,
+            handoff_checks=[self.fixture.check("handoff", "missing.txt")],
+        )
+        consumer = self.task("handoffconsumer", "EMP-009", upstream="publisher", gate="handoff_verified")
+        plan = self.plan("failed-handoff-retirement", [producer, consumer], "publisher.txt")
+
+        result = self.run_plan(plan)
+
+        publisher = result["tasks"]["publisher"]
+        self.assertEqual(publisher["status"], "integrated", result)
+        self.assertEqual(result["cleanup"]["publisher"], {
+            "path": publisher["worktree"], "status": "retained", "phase": "integration",
+            "reason": "The handoff_verified gate failed.",
+        })
+        self.assertTrue(Path(publisher["worktree"]).is_dir())
+        self.assertEqual(result["tasks"]["handoffconsumer"]["status"], "blocked")
+
     def test_acceptance_gate_is_observed_on_independent_candidate_and_final_qa_stays_required(self):
         producer = self.task(
             "producer", "EMP-008", acceptance_checks=[self.fixture.check("accepted", "producer.txt")],

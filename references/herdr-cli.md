@@ -17,9 +17,17 @@ The runner creates and reserves the Git checkout. The adapter verifies the prima
 
 If Codex shows a first-use review for the Herdr integration hook, complete the review in a Codex pane before launching an AWO run. Check the hook's source before approving it.
 
-After final acceptance, AWO closes a workspace it created only when the current Herdr session confirms checkout and agent identity and the same completed turn. A workspace with another pane, new activity, or ambiguous evidence is retained with its checkout. Closing an eligible workspace releases the Herdr view before AWO checks the Git checkout again for safe removal. [Herdr workspace and worktree commands](https://herdr.dev/tui/docs/cli-reference/#worktrees) · [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run)
+When retiring an eligible checkout, AWO closes the workspace it created only after the original Herdr session confirms the checkout, agent identity, and completed turn. It retains workspaces with another pane, new activity, or ambiguous evidence. AWO rechecks the Git checkout after closing its Herdr view. Retirement normally follows final acceptance. The CTO can opt individual implementation worktrees in to [early cleanup](cli-and-configuration.md#retire-an-integrated-tasks-worktree). [Herdr workspace and worktree commands](https://herdr.dev/tui/docs/cli-reference/#worktrees)
 
 Herdr TUI 0.9.5 does not provide a verified worker stop through this adapter. If `awo stop` cannot confirm cancellation, inspect the agent, pane, and checkout in Herdr before deciding how to continue. Preserve the checkout and any unmerged changes. See [Local Herdr plugin](local-plugins.md) for optional Herdr workspace diagnostics and run status.
+
+## Follow worker status in Herdr
+
+AWO updates the workspace label as the task progresses. A label such as `RUNNING — api · Invoice validation` shows the current status, task ID, and optional plan `title`. Renaming leaves focus, the Herdr workspace and agent identifiers, and the Git branch and checkout path unchanged. When AWO observes a manual rename, it leaves the workspace available for review. Herdr checks and changes labels in separate calls, so a manual rename at the same instant as an automated update can still race. [Herdr workspace commands](https://herdr.dev/tui/docs/cli-reference/#workspaces)
+
+Read `WAITING INPUT` when a worker needs a reply and `DONE` once its turn has finished and AWO is collecting or checking the result. `MERGED` means the task is in the local integration candidate. `ACCEPTED` means final QA passed for the run's candidate. Workspaces can also show `STARTING`, `FAILED`, `BLOCKED`, `STOPPED`, or `UNKNOWN` according to the available run evidence.
+
+Use `awo report` for the full state, including worktrees that have closed. The latest task attempt's `workspace_display` records the requested label and the outcome. AWO either applied it, preserved a manual label, or could not verify the update. Resuming a run retries an unavailable update for the current phase. Earlier attempts without recorded repository and branch provenance keep their original labels.
 
 ## Respond to a worker dialog
 

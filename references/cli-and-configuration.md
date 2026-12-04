@@ -120,6 +120,8 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 
 A task specifies `id`, `product`, `seat`, `monitor`, `mode`, `status`, `needs`, and `writes`. Use literal repository-relative paths or directories for `writes`, and task IDs for `needs`. Start a new run with queued worktree tasks. Add a `prompt`, focused `checks`, and optional `provider` (`codex` or `claude`) to implementation tasks. The runner checks ownership before collecting worker changes on the assigned branch. Coordination tasks using `pane` mode require a human handoff. [Product Studio operations](studio-operations.md)
 
+Set an optional `title` of 1–48 printable characters without leading or trailing whitespace. Herdr displays it alongside the task ID for easy scanning. Set `retire_after_integration` to `true` on an implementation worktree task to opt in to early cleanup. [Herdr worker labels](herdr-cli.md#follow-worker-status-in-herdr) · [Early cleanup](#retire-an-integrated-tasks-worktree)
+
 A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. A QA assignment without commands or with the exact `final_checks` command list shares the final check observation on that candidate. Required intermediate and final checks retain separate receipts. Reserve time for independent human or agent review when project policy or the task calls for it.
 
 ### Choose simultaneous workers
@@ -191,9 +193,17 @@ If the supervisor has returned while waiting, run `awo resume --repo . --run my-
 
 The CLI records task replies. Tool and permission decisions remain in the provider's interface and require the person authorized to approve them. Keep credentials out of worker questions and replies. The worker prompt specifies an outcome file for each attempt, which AWO checks before integration. A plain question in a provider's final output leaves the task waiting for a verified outcome or clarification.
 
+## Retire an integrated task's worktree
+
+Use `"retire_after_integration": true` on an implementation worktree task when the CTO confirms that reviewers, QA, and downstream work can proceed from pinned commits and evidence. Leave the setting unset when someone will still need the worker's checkout. The plan preview lists opted-in task IDs under `retire_after_integration`.
+
+AWO attempts early cleanup after the worker and its task checks finish and its result is present in the local integration candidate. The same ownership, checkout, activity, and recovery checks apply as for final cleanup. The independent QA checkout stays available for final verification. Unmarked worker worktrees wait for final acceptance.
+
+Find the result under `cleanup.<task-id>` in `awo report`. An early attempt records `phase: integration` and the recovery path or reason for keeping the worktree. A short-lived `MERGED` label can disappear when Herdr closes the workspace. The run report retains the task's branch, commit, and check evidence.
+
 ## Clean up an accepted run
 
-After final QA accepts the candidate, AWO closes eligible worktrees it created. It verifies the checkout's recorded identity, exact Git state, the worker's completion, and the integrated candidate. It leaves checkouts in place when it finds untracked or ignored files, ambiguous ownership or activity, or failed work. Existing runs without recorded checkout ownership are retained. To protect data written during cleanup, AWO moves eligible checkout contents to a private recovery location before removing their Git registration. The report links the recovery path, and the retained contents still use disk space. Git branches and run evidence remain available. [Git worktree](https://git-scm.com/docs/git-worktree)
+After final QA accepts the candidate, AWO closes remaining eligible worktrees it created. Cleanup verifies the checkout's recorded identity, exact Git state, worker completion, and candidate ancestry. It leaves checkouts in place when it finds untracked or ignored files, ambiguous ownership or activity, or failed work. Existing runs without recorded checkout ownership are retained. AWO moves eligible checkout contents to a private recovery location before removing their Git registration. The report links the recovery path, and the retained contents still use disk space. Git branches and run evidence remain available. [Git worktree](https://git-scm.com/docs/git-worktree)
 
 ```bash
 awo cleanup --repo . --run my-run --dry-run

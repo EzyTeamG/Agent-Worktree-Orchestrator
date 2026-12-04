@@ -20,7 +20,7 @@ For each reviewed branch, record the base SHA, changed files, diff summary, depe
 
 ## Worktree retention
 
-After acceptance, AWO checks the saved identity of each checkout it created, the exact Git state, and completion evidence. It moves eligible checkout contents into a private recovery location before removing the Git registration. Git branches and run evidence remain available. Worktrees with ignored or untracked files, local edits, changed identity, active work, or incomplete integration remain in place for review. Use the run report and preview to inspect the outcome and locate preserved contents. [Cleanup commands](cli-and-configuration.md#clean-up-an-accepted-run) · [Git worktree](https://git-scm.com/docs/git-worktree)
+AWO checks the saved identity, exact Git state, and completion evidence of each eligible checkout it created. It can retire an integrated implementation checkout early when the plan opts in. Other worktrees wait for final acceptance. AWO moves checkout contents into a private recovery location before removing the Git registration. Git branches and run evidence remain available. Worktrees with ignored or untracked files, local edits, changed identity, active work, or incomplete integration remain in place for review. Use the run report to inspect cleanup outcomes and locate preserved contents. [Cleanup commands](cli-and-configuration.md#retire-an-integrated-tasks-worktree) · [Git worktree](https://git-scm.com/docs/git-worktree)
 
 ## Side-effect isolation
 

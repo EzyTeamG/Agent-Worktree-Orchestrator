@@ -54,6 +54,7 @@ class HerdrAdapterTests(unittest.TestCase):
         self.panes = []
         self.reopen_after_close = False
         self.prompt_timeout = False
+        self.rename_timeout = False
         self.start_blocked = False
         self.read_error = False
         self.visible = "Choose a target branch:\nA. stable\nB. experimental"
@@ -136,6 +137,12 @@ class HerdrAdapterTests(unittest.TestCase):
             response = {"result": {"type": "workspace_list", "workspaces": self.workspaces}}
         elif args == ["pane", "list"]:
             response = {"result": {"type": "pane_list", "panes": self.panes}}
+        elif args[:3] == ["workspace", "rename", "wAB"]:
+            self.assertEqual(len(args), 4)
+            self.workspace["label"] = args[3]
+            if self.rename_timeout:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            response = {"result": {"type": "workspace_info", "workspace": self.workspace}}
         elif args == ["workspace", "close", "wAB"]:
             self.workspaces = []
             self.panes = [{"workspace_id": "wOther", "cwd": str(self.cwd)}] if self.reopen_after_close else []
@@ -158,6 +165,12 @@ class HerdrAdapterTests(unittest.TestCase):
 
     def close_calls(self):
         return [call.args[0][1:] for call in self.cli.call_args_list if call.args[0][1:3] == ["workspace", "close"]]
+
+    def rename(self, label, *, job=None):
+        return herdr.update_workspace_label(job or self.job, binary="herdr", checkout=self.cwd, label=label)
+
+    def rename_calls(self):
+        return [call.args[0][1:] for call in self.cli.call_args_list if call.args[0][1:3] == ["workspace", "rename"]]
 
     def test_doctor_requires_real_socket_and_supported_server(self):
         self.assertTrue(herdr.doctor("herdr")["available"])
@@ -466,6 +479,70 @@ class HerdrAdapterTests(unittest.TestCase):
         self.assertEqual(self.close_calls(), [["workspace", "close", "wAB"]])
         self.assertTrue(self.cwd.is_dir())
 
+    def test_labels_keep_agent_identity_and_allow_cleanup(self):
+        receipt = self.finish()
+        label = "✓ MERGED — API-042 معالجة الفاتورة"
+        self.assertTrue(self.rename(label))
+        self.assertTrue(self.rename(label))
+        self.assertEqual(self.rename_calls(), [["workspace", "rename", "wAB", label]])
+        self.assertEqual(self.agent["name"], receipt["name"])
+        self.close(receipt)
+        self.assertEqual(self.close_calls(), [["workspace", "close", "wAB"]])
+
+    def test_label_timeout_reconciles_live_result_without_replaying(self):
+        receipt = self.finish()
+        self.rename_timeout = True
+        with self.assertRaisesRegex(herdr.HerdrError, "timed out"):
+            self.rename("DONE — task")
+        self.assertTrue(self.rename("DONE — task"))
+        self.assertEqual(self.rename_calls(), [["workspace", "rename", "wAB", "DONE — task"]])
+        self.close(receipt)
+        self.assertEqual(len(self.close_calls()), 1)
+
+    def test_user_label_is_preserved_and_workspace_retained(self):
+        receipt = self.finish()
+        self.rename("DONE — task")
+        self.workspace["label"] = "My workspace"
+        self.assertFalse(self.rename("MERGED — task"))
+        self.assertEqual(self.rename_calls(), [["workspace", "rename", "wAB", "DONE — task"]])
+        self.assertEqual(self.workspace["label"], "My workspace")
+        with self.assertRaisesRegex(herdr.HerdrError, "label was changed outside AWO"):
+            self.close(receipt)
+        self.assertEqual(self.close_calls(), [])
+
+    def test_user_label_changed_during_verification_is_preserved(self):
+        self.start()
+
+        def rename_during_pane_check(argv, **kwargs):
+            if argv[1:3] == ["pane", "get"]:
+                self.workspace["label"] = "My workspace"
+            return self.command(argv, **kwargs)
+
+        self.cli.side_effect = rename_during_pane_check
+        self.assertFalse(self.rename("RUNNING — task"))
+        self.assertEqual(self.workspace["label"], "My workspace")
+        self.assertEqual(self.rename_calls(), [])
+
+    def test_label_refuses_an_unverified_workspace_or_pane(self):
+        self.start()
+        self.live_workspace_id = "wOther"
+        with self.assertRaisesRegex(herdr.HerdrError, "live inventory"):
+            self.rename("RUNNING — task")
+        self.live_workspace_id = "wAB"
+        self.live_pane["terminal_id"] = "other-terminal"
+        with self.assertRaisesRegex(herdr.HerdrError, "live pane"):
+            self.rename("RUNNING — task")
+        self.assertEqual(self.rename_calls(), [])
+
+    def test_continuation_preserves_managed_labels(self):
+        receipt = self.finish()
+        self.rename("WAITING INPUT — task")
+        reply = self.root / "reply"
+        herdr.continue_turn(reply, self.job, "The selected backend is A.", binary="herdr", checkout=self.cwd,
+                            timeout=20, request_timeout=5, receipt=receipt)
+        self.assertTrue(self.rename("RUNNING — task", job=reply))
+        self.assertEqual(self.workspace["label"], "RUNNING — task")
+
     def test_cleanup_refuses_other_panes_focus_and_ambiguous_layout(self):
         receipt = self.finish()
         self.workspace["tab_count"] = 2
@@ -489,6 +566,19 @@ class HerdrAdapterTests(unittest.TestCase):
                     self.close(receipt)
         with self.assertRaisesRegex(herdr.HerdrError, "could not be verified"):
             self.close({**receipt, "pane_id": "wOther:p3"})
+        self.assertEqual(self.close_calls(), [])
+
+    def test_cleanup_rechecks_workspace_after_verifying_the_worker(self):
+        receipt = self.finish()
+
+        def focus_during_agent_check(argv, **kwargs):
+            if argv[1:3] == ["agent", "get"]:
+                self.workspace["focused"] = True
+            return self.command(argv, **kwargs)
+
+        self.cli.side_effect = focus_during_agent_check
+        with self.assertRaisesRegex(herdr.HerdrError, "no longer matches"):
+            self.close(receipt)
         self.assertEqual(self.close_calls(), [])
 
     def test_checkout_users_in_other_panes_prevent_git_removal(self):
