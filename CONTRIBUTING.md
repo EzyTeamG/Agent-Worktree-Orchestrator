@@ -16,6 +16,8 @@ Keep local research and working notes in `docs/`. Place guidance needed by the i
 
 Use Git and a maintained Python 3 version. The helper scripts and their tests use the Python standard library. Run the test suite from the repository root.
 
+During edits, run the affected module with `python3 -B -m unittest discover -s tests -p 'test_awo_engine.py'` or substitute the relevant existing test file. Explain which uncovered behavior an added test proves, and extend existing cases when appropriate. Run the full suite for final verification before submitting a code change. [Testing policy](references/testing-policy.md)
+
 ```bash
 python3 -B -m unittest discover -s tests -v
 ```

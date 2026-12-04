@@ -15,6 +15,8 @@ Set `--repo` to the project or an existing checkout of it. The validator checks 
 
 The `dispatch_preview` estimates the first worker assignments in `first_wave`, shows per-task delays in `waiting`, and indicates when the QA worktree is needed in `qa_worktree`. Review `warnings` for serial plans with independent work. The preview creates no worktrees or reservations. Actual scheduling rechecks capacity and dependency evidence.
 
+Validation and dry runs report `test_command_warnings` for exact argument arrays repeated inside the same baseline, final, task or dependency check list. Each warning identifies the scope, the task when applicable and the one-based positions to review. Required checks stay in the plan and execute as configured. Distinct phases can require separate observations. [Testing policy](testing-policy.md)
+
 ## Configure execution
 
 The runner layers built-in defaults, `${XDG_CONFIG_HOME:-~/.config}/awo/config.toml`, and the Git project's root `awo.toml`. The allowed `AWO_BACKEND` environment variable overrides the project setting. An explicit `--backend` on `doctor` or `run` takes precedence. Use `awo config show` to see the effective configuration.

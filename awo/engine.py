@@ -52,6 +52,17 @@ def check_commands(commands):
         raise ValueError("Check commands must be arrays of argument arrays with a program first.")
 
 
+def _test_command_warnings(commands, scope, *, task=None):
+    check_commands(commands)
+    positions = {}
+    for index, argv in enumerate(commands, start=1):
+        positions.setdefault(tuple(argv), []).append(index)
+    location = {"scope": scope}
+    if task is not None:
+        location["task"] = task
+    return [{**location, "positions": indices} for indices in positions.values() if len(indices) > 1]
+
+
 def _gate_requirements(plan):
     required = {}
     for task in plan["tasks"]:
@@ -191,13 +202,14 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     writes = [path for task_paths in paths_by_task.values() for path in task_paths]
     executables = {}
     engineering_models = {}
+    test_command_warnings = []
     for phase in ("baseline_checks", "final_checks"):
-        check_commands(plan.get(phase, []))
+        test_command_warnings.extend(_test_command_warnings(plan.get(phase, []), phase))
     for task in plan["tasks"]:
         task_id = name(task["id"])
         required = gate_requirements.get(task_id, set())
         for phase in ("checks", *GATE_COMMANDS.values()):
-            check_commands(task.get(phase, []))
+            test_command_warnings.extend(_test_command_warnings(task.get(phase, []), phase, task=task_id))
         if required and (task["mode"] != "worktree" or studio_plan.is_qa(task, roster)):
             raise ValueError(f"{task_id}: execution gates require a producer implementation worktree.")
         for gate, phase in GATE_COMMANDS.items():
@@ -261,6 +273,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         preview["executables"] = executables
         preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
     preview["engineering_models"] = engineering_models
+    preview["test_command_warnings"] = test_command_warnings
     return preview
 
 
@@ -609,6 +622,13 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         f"Your only writable project paths are {json.dumps(spec['writes'])}. "
         "Read the project's instructions. Leave changes for the integration owner. "
         "Do not push, deploy, broaden permissions, or switch checkout. Report the result and checks.\n\n"
+        "When testing is relevant, inspect existing coverage first and reuse or extend it when practical. "
+        "Add a permanent test only for uncovered behavior or a distinct plausible failure. "
+        "During iteration use the smallest project-approved check that can catch the likely failure. "
+        "Leave scheduled candidate checks and broader independent verification to their assigned runner or CI unless "
+        "repository policy or documented risk calls for your own run. Rerun only for changed inputs, required fresh "
+        "evidence, or a specific diagnostic reason. Report the verification performed and the uncovered behavior or "
+        "risk behind each added test.\n\n"
         + context + spec["prompt"]
     )
     previous = task["attempts"][-1] if task["attempts"] else {}
