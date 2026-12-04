@@ -1,5 +1,11 @@
 # Worktree capacity and parallel dispatch
 
+## Choose a worker limit for the run
+
+The CTO selects `worker_limit` in the plan or passes `awo run --workers N` for the current launch. Set `parallel_implementation` and include a QA assignment when more than one worker should run. A legacy plan without a worker limit uses `capacity.initial_parallelism`. Start with the number of ready tasks that can own disjoint paths, and adjust for measured demand on disk, memory, providers, review, and integration.
+
+The worker limit controls simultaneous assignments. The worktree limit covers reserved checkouts across runs and remains subject to the configured cap and the absolute ceiling of 50. Five concurrent implementation workers need at least six available worktree slots when one slot is reserved for QA. A separate integration checkout consumes a seventh slot. `awo run --dry-run` shows the expected first wave and wait reasons before creating worktrees. `awo report` shows the worker limit, reserved QA capacity, and observed worker peak.
+
 ## Count assignments
 
 Use one repository-wide reservation per assigned linked checkout, across all runs of this skill against the same Git common directory. Count the assigned QA and integration checkouts. Count launch attempts, blocked workers, and work under review until they are reconciled and the assignment is released. An inactive, preserved checkout may be reused after review. Keep one lead in the existing control checkout. Register existing worktree workers that participate in the run before dispatching more. Account for other active checkouts separately by reducing the capacity available to the skill. Coordinate with other operators on the same repository. All controllers should use the same lower effective limit when one applies. The registry enforces the absolute ceiling for all controllers and the effective limit supplied to each admission.

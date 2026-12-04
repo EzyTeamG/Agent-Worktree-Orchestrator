@@ -58,6 +58,7 @@ def make_parser() -> argparse.ArgumentParser:
     _add_repo(validate)
     _add_provider_policy(validate)
     validate.add_argument("--file", type=Path, required=True, help="JSON plan file")
+    validate.add_argument("--workers", type=int, metavar="N", help="Override the plan's concurrent worker limit")
 
     export = plan_commands.add_parser("export", help="Read a run's goal, saved plan and revision")
     _add_repo(export)
@@ -75,6 +76,8 @@ def make_parser() -> argparse.ArgumentParser:
     _add_backend(run)
     _add_provider_policy(run)
     run.add_argument("--plan", type=Path, required=True, help="JSON plan file")
+    run.add_argument("--workers", type=int, metavar="N", help="Override the plan's concurrent worker limit")
+    run.add_argument("--herdr-source-workspace", metavar="ID", help="Use this verified primary Herdr workspace")
     run.add_argument("--dry-run", action="store_true", help="Preview the run without executing it")
 
     for command, help_text in (
@@ -111,7 +114,7 @@ def _repo_root(path: Path) -> Path:
         raise ValueError(f"Not a readable Git worktree: {path}") from error
 
 
-def _read_plan(path: Path) -> dict:
+def _read_plan(path: Path, *, workers: int | None = None) -> dict:
     path = path.expanduser()
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
@@ -121,6 +124,8 @@ def _read_plan(path: Path) -> dict:
         raise ValueError(f"Plan must use UTF-8: {path}") from error
     if not isinstance(plan, dict):
         raise ValueError(f"Plan must be a JSON object: {path}")
+    if workers is not None:
+        plan["worker_limit"] = workers
     return plan
 
 
@@ -132,9 +137,9 @@ def _herdr_capability(config: dict) -> dict:
     return herdr.doctor(config["herdr"]["binary"])
 
 
-def _selected_backend(config: dict) -> tuple[str, dict | None]:
+def _selected_backend(config: dict, *, native_for_full_access=False) -> tuple[str, dict | None]:
     requested = config["execution"]["backend"]
-    if requested == "native":
+    if requested == "native" or (requested == "auto" and native_for_full_access):
         return "native", None
     capability = _herdr_capability(config)
     if requested == "herdr" or capability["available"]:
@@ -202,23 +207,56 @@ def _dispatch(args) -> tuple[dict, int]:
 
     if command == "plan":
         if args.plan_command == "validate":
-            return engine.validate_plan(repo, _read_plan(args.file), load_config(repo), **_provider_policy(args)), 0
+            policy = _provider_policy(args)
+            config = load_config(repo)
+            if config["execution"]["backend"] == "auto" and policy["inherit_full_access"]:
+                config["execution"]["backend"] = "native"
+            plan = _read_plan(args.file, workers=args.workers)
+            return engine.validate_plan(repo, plan, config, **policy), 0
         from . import plan_repair
 
         if args.plan_command == "export":
             return plan_repair.export_plan(repo, args.run), 0
         return plan_repair.repair(repo, args.run, _read_plan(args.file), args.expect_revision, apply=args.apply), 0
     if command == "run":
-        plan = _read_plan(args.plan)
+        plan = _read_plan(args.plan, workers=args.workers)
         policy = _provider_policy(args)
         config = load_config(repo, backend=args.backend)
-        backend, herdr = _selected_backend(config)
+        backend, herdr = _selected_backend(config, native_for_full_access=policy["inherit_full_access"])
         if backend == "herdr" and not herdr["available"]:
             raise ValueError(f"Herdr backend unavailable: {herdr['reason']}")
+        if args.herdr_source_workspace is not None and backend != "herdr":
+            raise ValueError("--herdr-source-workspace requires a verified Herdr backend. Select --backend herdr in its session.")
+        placement = {}
+        if backend == "herdr":
+            if policy["inherit_full_access"]:
+                raise ValueError("Full worker access requires the Native backend.")
+            from .execution import herdr as adapter
+
+            context = adapter.require_session(None)
+            try:
+                placement = adapter.preview_placement(repo, herdr["binary"], source_workspace=args.herdr_source_workspace)
+            except adapter.HerdrError as error:
+                if (config["execution"]["backend"] != "auto" or args.herdr_source_workspace is not None
+                        or error.code != "unsupported_source"):
+                    raise
+                backend = "native"
+                herdr = {"available": False, "reason": str(error)}
+            else:
+                adapter.require_session(context)
+                config["herdr"].update(source_workspace=placement["source_workspace_id"], placement=placement,
+                                       source_context=context)
+        if backend == "native" and herdr is not None and os.environ.get("HERDR_ENV") == "1":
+            config["execution"]["herdr_unavailable_reason"] = herdr["reason"]
         config["execution"]["backend"] = backend
         if args.dry_run:
             result = engine.validate_plan(repo, plan, config, runnable=True, **policy)
-            return {**result, "dry_run": True, "backend": backend}, 0
+            result.update(dry_run=True, backend=backend)
+            if placement:
+                result["herdr_placement"] = placement
+            elif reason := config["execution"].get("herdr_unavailable_reason"):
+                result["herdr_unavailable_reason"] = reason
+            return result, 0
         result = engine.run(repo, plan, config, **policy)
     elif command in {"status", "report"}:
         return engine.status(repo, args.run), 0

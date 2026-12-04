@@ -35,6 +35,7 @@ class HerdrAdapterTests(unittest.TestCase):
                                 "HERDR_WORKSPACE_ID": ""}).start()
         self.common = self.repo / ".git"
         patch.object(herdr.git, "layout", side_effect=lambda path: (path, self.common)).start()
+        self.git_worktrees = patch.object(herdr.git, "worktrees", return_value={self.repo: {}, self.cwd: {}}).start()
         patch.object(herdr.shutil, "which", return_value="/usr/bin/herdr").start()
         self.cli = patch.object(herdr.subprocess, "run", side_effect=self.command).start()
         self.identity = {"workspace_id": "wAB", "pane_id": "wAB:p9", "terminal_id": "term-1"}
@@ -62,6 +63,8 @@ class HerdrAdapterTests(unittest.TestCase):
         self.live_workspace_id = "wAB"
         self.live_pane = {}
         self.caller_repo = self.repo
+        self.caller_parent = None
+        self.discovered_parent = None
         self.server_version = "0.9.5"
 
     def command(self, argv, **kwargs):
@@ -74,7 +77,8 @@ class HerdrAdapterTests(unittest.TestCase):
                            "socket": str(self.endpoint)},
             }
         elif args[:2] == ["worktree", "list"]:
-            self.assertIn(args[2:], (["--cwd", str(self.repo)], ["--workspace", "wLead"]))
+            self.assertIn(args[2:], (["--cwd", str(self.repo)], ["--workspace", "wLead"],
+                                    ["--workspace", "wParent"]))
             repo = self.caller_repo if args[2] == "--workspace" else self.repo
             entry = {"path": str(self.cwd), "is_linked_worktree": True, "is_bare": False,
                      "is_prunable": False, "branch": "worker"}
@@ -82,12 +86,17 @@ class HerdrAdapterTests(unittest.TestCase):
                 entry["open_workspace_id"] = "wBefore"
             elif self.opened:
                 entry["open_workspace_id"] = self.live_workspace_id
-            source = {"repo_key": str(repo / ".git"), "repo_root": str(repo),
-                      "source_checkout_path": str(repo),
-                      "source_workspace_id": args[3] if args[2] == "--workspace" else "wParent" if self.opened else None}
+            parent = args[3] if args[2] == "--workspace" else "wParent" if self.opened else None
+            if parent == "wLead" and self.caller_parent is not None:
+                parent = self.caller_parent
+            if args[2:] == ["--workspace", "wParent"] and self.discovered_parent is not None:
+                parent = self.discovered_parent
+            source = {"repo_key": str(self.common if repo == self.repo else repo / ".git"), "repo_root": str(repo),
+                      "source_checkout_path": str(repo), "source_workspace_id": parent}
             response = {"result": {"type": "worktree_list", "worktrees": [entry], "source": source}}
         elif args[:2] == ["worktree", "open"]:
-            self.assertIn(args[2:4], (["--cwd", str(self.repo)], ["--workspace", "wLead"]))
+            self.assertIn(args[2:4], (["--cwd", str(self.repo)], ["--workspace", "wLead"],
+                                      ["--workspace", "wParent"]))
             self.assertEqual(args[4:7], ["--path", str(self.cwd), "--label"])
             self.assertEqual(args[8:], ["--no-focus"])
             self.opened = True
@@ -135,8 +144,9 @@ class HerdrAdapterTests(unittest.TestCase):
             self.fail(f"Unexpected Herdr arguments {args!r}")
         return subprocess.CompletedProcess(argv, 0, json.dumps(response), "")
 
-    def start(self):
-        herdr.start(self.job, self.cwd, "codex", "One\nTwo; $()", "herdr", self.repo, timeout=20)
+    def start(self, *, repo=None, source_workspace=None, source_context=None):
+        herdr.start(self.job, self.cwd, "codex", "One\nTwo; $()", "herdr", repo or self.repo, timeout=20,
+                    source_workspace=source_workspace, source_context=source_context)
 
     def finish(self):
         self.start()
@@ -328,6 +338,76 @@ class HerdrAdapterTests(unittest.TestCase):
             self.start()
         opened = next(call.args[0][1:] for call in self.cli.call_args_list if call.args[0][1:3] == ["worktree", "open"])
         self.assertEqual(opened[2:4], ["--cwd", str(self.repo)])
+
+    def test_linked_checkout_preview_and_open_use_primary_git_checkout(self):
+        plan = herdr.preview_placement(self.cwd, "herdr")
+        self.assertEqual(plan["source_checkout_path"], str(self.repo))
+        self.assertIsNone(plan["source_workspace_id"])
+        self.assertEqual(plan["selector"], "cwd")
+        self.assertIn("may create a primary workspace", plan["warnings"][0])
+        calls = [call.args[0][1:3] for call in self.cli.call_args_list]
+        self.assertEqual(calls, [["status", "--json"], ["worktree", "list"], ["workspace", "list"]])
+
+        self.start(repo=self.cwd)
+        receipt = herdr.poll(self.job)
+        self.assertEqual(receipt["source_workspace_id"], "wParent")
+        self.assertEqual(receipt["source_checkout_path"], str(self.repo))
+        self.assertEqual(receipt["workspace_id"], "wAB")
+
+    def test_explicit_source_rejects_unrelated_or_redirected_workspace_before_open(self):
+        for caller_repo, redirected in ((self.root / "other", None), (self.repo, "wParent")):
+            with self.subTest(caller_repo=caller_repo, redirected=redirected):
+                self.caller_repo = caller_repo
+                self.caller_parent = redirected
+                with self.assertRaisesRegex(herdr.HerdrError, "not the verified primary"):
+                    self.start(source_workspace="wLead")
+                self.assertFalse(self.job.exists())
+        self.assertFalse(any(call.args[0][1:3] == ["worktree", "open"] for call in self.cli.call_args_list))
+
+    def test_explicit_primary_placement_reports_duplicate_repository_rows(self):
+        self.workspaces = [{"workspace_id": "wDup", "worktree": {"is_linked_worktree": False,
+                                                                 "repo_key": str(self.common)}}]
+        with patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "wUnrelated"}):
+            plan = herdr.preview_placement(self.repo, "herdr", source_workspace="wLead")
+            self.start(source_workspace=plan["source_workspace_id"])
+        self.assertEqual(plan["source_workspace_id"], "wLead")
+        self.assertEqual(plan["selector"], "workspace")
+        self.assertIn("Multiple Herdr primary rows", plan["warnings"][0])
+        opened = next(call.args[0][1:] for call in self.cli.call_args_list if call.args[0][1:3] == ["worktree", "open"])
+        self.assertEqual(opened[2:4], ["--workspace", "wLead"])
+        self.assertNotIn("wUnrelated", str(self.cli.call_args_list))
+
+    def test_discovered_parent_must_resolve_to_itself_before_open(self):
+        self.caller_parent = "wParent"
+        self.discovered_parent = "wRedirected"
+        with patch.dict(os.environ, {"HERDR_WORKSPACE_ID": "wLead"}):
+            with self.assertRaisesRegex(herdr.HerdrError, "redirected the discovered source workspace"):
+                self.start()
+        self.assertFalse(self.job.exists())
+        self.assertFalse(self.opened)
+
+    def test_missing_primary_git_checkout_cannot_open_a_workspace(self):
+        self.git_worktrees.return_value = {self.repo: {"prunable": ""}, self.cwd: {}}
+        with self.assertRaisesRegex(herdr.HerdrError, "no verifiable primary Git source") as rejected:
+            self.start(repo=self.cwd)
+        self.assertEqual(rejected.exception.code, "unsupported_source")
+        self.assertFalse(self.job.exists())
+        self.assertFalse(any(call.args[0][1:2] == ["worktree"] for call in self.cli.call_args_list))
+
+    def test_linked_checkout_can_use_verified_bare_repository_source(self):
+        self.common = self.repo
+        self.git_worktrees.return_value = {self.repo: {"bare": ""}, self.cwd: {}}
+        self.workspace["worktree"]["repo_key"] = str(self.common)
+        self.start(repo=self.cwd)
+        self.assertEqual(herdr.poll(self.job)["source_checkout_path"], str(self.repo))
+
+    def test_launch_rejects_a_different_session_before_contacting_herdr(self):
+        context = herdr.require_session(None)
+        changed = {**context, "inode": context["inode"] + 1}
+        with self.assertRaisesRegex(herdr.HerdrError, "selected Herdr session changed"):
+            self.start(source_workspace="wLead", source_context=changed)
+        self.cli.assert_not_called()
+        self.assertFalse(self.job.exists())
 
     def test_inventory_cannot_redirect_dispatch_after_open(self):
         self.live_workspace_id = "wOther"

@@ -5,7 +5,7 @@ description: Coordinate a 50-seat Product Studio and up to 50 concurrent Git wor
 
 # Agent Worktree Orchestrator
 
-Use the repository's workflow and the user's authorization to plan a run, assign independent work, verify QA evidence, and report a reviewable candidate. Run Codex or Claude Code directly from a regular terminal by default. Use the optional Herdr backend when the user requests or configures it.
+Use the repository's workflow and the user's authorization to plan a run, assign independent work, verify QA evidence, and report a reviewable candidate. Automatic backend selection uses a verified compatible Herdr session when available in the calling pane. AWO uses Native execution from a regular terminal and honors explicitly selected backends.
 
 ## Select the operation
 
@@ -21,7 +21,7 @@ Use the repository's workflow and the user's authorization to plan a run, assign
 
 1. Read the real repository instructions, architecture, test scripts, security restrictions, current goal, and Git status. Check the base commit, assigned paths, branch ownership, available resources, and provider CLI permissions. See [agent adapters](references/agent-adapters.md) and [Git and security](references/git-safety.md).
 2. Give each task one owner, a bounded goal, disjoint write paths, dependencies, acceptance checks, and an evidence handoff. Use the CTO session's provider for workers. Use a mixed run only when the user authorizes both Codex and Claude Code. Use `--inherit-full-access` for a user-authorized Native run when AWO can verify full access in the current lead session. Give shared interfaces, migrations, lockfiles, and other mutable artifacts a single owner. Isolate ports, databases, namespaces, fixtures, and generated build output. [Provider and permission policy](references/cli-and-configuration.md#choose-worker-providers)
-3. Count implementation, QA, and integration worktrees toward the repository ceiling of 50 assigned checkouts. Start with measured capacity. Reserve QA before dispatch in parallel runs. When assigning work outside the runner, reserve each path with the shared registry. See [capacity and reservations](references/worktree-capacity.md). For larger runs, assign monitors and verify coverage. [Group supervision](references/group-supervision.md)
+3. Set the worker limit in the CTO's plan as `worker_limit` or pass `awo run --workers N`. Choose it from independent ready work and measured capacity. Count implementation, QA, and integration worktrees toward the repository ceiling of 50 assigned checkouts. Reserve QA before dispatch in parallel runs. When assigning work outside the runner, reserve each path with the shared registry. See [capacity and reservations](references/worktree-capacity.md). For larger runs, assign monitors and verify coverage. [Group supervision](references/group-supervision.md)
 4. Keep ready tasks moving as prerequisites land and assignments free up. A process exit or reported completion still needs Git and test verification. Investigate timeouts, permission prompts, and ambiguous agent state before retrying. Preserve existing dirty checkouts and unmerged evidence.
 5. Integrate reviewed changes on a separate candidate branch. Run the relevant acceptance checks on the final candidate SHA in the QA checkout and record outcomes and evidence. AWO cleans eligible worktrees it created after acceptance. Report any retained checkout and its reason with the candidate SHA, tests, and unresolved issues. [Worktree cleanup](references/cli-and-configuration.md#clean-up-an-accepted-run)
 

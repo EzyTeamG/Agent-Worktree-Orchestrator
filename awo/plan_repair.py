@@ -9,7 +9,7 @@ from . import engine, git
 from .store import RunStore
 
 
-EDITABLE_PLAN_FIELDS = {"goal", "tasks", "parallel_implementation", "final_checks"}
+EDITABLE_PLAN_FIELDS = {"goal", "tasks", "parallel_implementation", "final_checks", "worker_limit", "worktree_limit"}
 FINISHING_STATES = {"accepted", "failed"}
 
 
@@ -58,6 +58,12 @@ def _check_changes(root, common, state, current, revised, planned):
     fields = {key for key in current.keys() | revised.keys() if current.get(key) != revised.get(key)}
     if invalid := fields - EDITABLE_PLAN_FIELDS:
         raise ValueError(f"Keep these run fields fixed: {', '.join(sorted(invalid))}.")
+    if "worktree_limit" in fields:
+        if revised["worktree_limit"] < current["worktree_limit"]:
+            raise ValueError("Keep the existing worktree limit or raise it. Use a follow-up run to lower its budget.")
+        cap = state["config"]["capacity"]["max_worktrees"]
+        if revised["worktree_limit"] > cap:
+            raise ValueError(f"The revised worktree_limit exceeds the run's configured maximum of {cap}.")
     current_final = current["final_checks"]
     if revised["final_checks"][:len(current_final)] != current_final:
         raise ValueError("Keep the existing final checks in their original order.")
@@ -129,19 +135,23 @@ def repair(repo, run_id, plan, expected_revision, *, apply=False):
     root, common = git.layout(repo)
     store = RunStore(common, engine.name(run_id))
     if not apply:
-        revision, changes, _, _ = _prepared_revision(root, common, store.load(), plan, expected_revision)
-        return {"run": run_id, "revision": revision, "applied": False, "changes": changes, "goal": plan.get("goal")}
+        state = store.load()
+        revision, changes, _, preview = _prepared_revision(root, common, state, plan, expected_revision)
+        return {"run": run_id, "revision": revision, "applied": False, "changes": changes, "goal": plan.get("goal"),
+                **engine._capacity_limits(plan, state["config"], preview["worktree_limit"])}
 
     with store.supervisor():
         state = store.load()
         revision, changes, planned, preview = _prepared_revision(root, common, state, plan, expected_revision)
+        limits = engine._capacity_limits(plan, state["config"], preview["worktree_limit"])
         if changes["fields"]:
             state["tasks"] = _updated_tasks(root, state, planned, preview, changes)
             state["plan"] = plan
+            state.update(limits)
             state["plan_revision"] = revision + 1
             if set(changes["fields"]) - {"goal"}:
                 state.pop("dispatch_waits", None)
             state.setdefault("scheduler", {})["critical_path_minutes"] = studio_plan.critical_path_minutes(_specs(plan))
             store.record(state, "plan-revised", revision=revision + 1, changes=changes)
         return {"run": run_id, "revision": state.get("plan_revision", 1),
-                "applied": bool(changes["fields"]), "changes": changes, "goal": plan.get("goal")}
+                "applied": bool(changes["fields"]), "changes": changes, "goal": plan.get("goal"), **limits}

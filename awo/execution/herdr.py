@@ -50,6 +50,14 @@ def _context():
     return {"path": str(socket), "device": info.st_dev, "inode": info.st_ino}
 
 
+def require_session(context):
+    """Verify that the inherited Herdr endpoint still matches the selected session."""
+    current = _context()
+    if context is not None and current != context:
+        raise HerdrError("The selected Herdr session changed. Return to the original session before dispatching.")
+    return current
+
+
 def _object(value):
     if not isinstance(value, dict):
         raise HerdrError("Herdr returned an unexpected response.")
@@ -171,30 +179,90 @@ def _worktree_entry(inventory, checkout):
     return matching[0]
 
 
-def _placement_source(binary, repo, common):
-    caller = os.environ.get("HERDR_WORKSPACE_ID")
+def _primary_locations(repo, common):
+    # Git lists the primary checkout before linked worktrees, even from a linked checkout.
+    primary, entry = next(iter(git.worktrees(repo).items()), (None, {}))
+    if primary is not None and "prunable" not in entry and primary.is_dir():
+        if "bare" not in entry and git.layout(primary) == (primary, common):
+            return primary, {primary}
+        if "bare" in entry and primary == common:
+            locations = {primary}
+            if primary.name in {".git", ".bare"}:
+                container = git.execute(primary.parent, "rev-parse", "--absolute-git-dir", check=False)
+                if container.returncode == 0 and _matches_checkout(container.stdout.rstrip("\n"), common):
+                    locations.add(primary.parent)
+            return primary, locations
+    raise HerdrError("The requested repository has no verifiable primary Git source for Herdr.",
+                     code="unsupported_source")
+
+
+def _matches_source(source, locations, common):
+    return (_matches_checkout(source.get("repo_key"), common)
+            and any(_matches_checkout(source.get("repo_root"), path)
+                    and _matches_checkout(source.get("source_checkout_path"), path) for path in locations))
+
+
+def _placement_source(binary, repo, common, *, source_workspace=None):
+    primary, locations = _primary_locations(repo, common)
     inventory = None
-    if _safe_id(caller):
+    queried_workspace = None
+    if source_workspace is not None:
+        if not _safe_id(source_workspace):
+            raise HerdrError("The requested Herdr source workspace ID is invalid.")
+        inventory = _worktree_inventory(binary, ("--workspace", source_workspace))
+        queried_workspace = source_workspace
+    elif _safe_id(caller := os.environ.get("HERDR_WORKSPACE_ID")):
         try:
             current = _worktree_inventory(binary, ("--workspace", caller))
         except HerdrError as exc:
-            if exc.code != "not_git_worktree":
+            if exc.code not in {"not_git_worktree", "workspace_not_found"}:
                 raise
         else:
-            if _matches_checkout(_object(current.get("source")).get("repo_key"), common):
+            if _matches_source(_object(current.get("source")), locations, common):
                 inventory = current
+                queried_workspace = caller
     if inventory is None:
-        inventory = _worktree_inventory(binary, ("--cwd", str(repo)))
+        inventory = _worktree_inventory(binary, ("--cwd", str(primary)))
     source = _object(inventory.get("source"))
     parent = source.get("source_workspace_id")
-    checkout = source.get("source_checkout_path")
-    if (not _matches_checkout(source.get("repo_key"), common)
-            or not isinstance(checkout, str) or not Path(checkout).is_absolute()
-            or not _matches_checkout(source.get("repo_root"), Path(checkout).resolve())
-            or (parent is not None and not _safe_id(parent))):
+    if source_workspace is not None and (parent != source_workspace or not _matches_source(source, locations, common)):
+        raise HerdrError("The requested Herdr source workspace is not the verified primary for this repository.")
+    if not _matches_source(source, locations, common) or (parent is not None and not _safe_id(parent)):
         raise HerdrError("Herdr could not verify the source workspace for the assigned repository.")
-    selector = ("--workspace", parent) if parent else ("--cwd", checkout)
-    return selector, parent, Path(checkout).resolve(), inventory
+    selector = ("--workspace", parent) if parent else ("--cwd", str(Path(source["source_checkout_path"]).resolve()))
+    if parent and parent != queried_workspace:
+        inventory = _worktree_inventory(binary, selector)
+        source = _object(inventory.get("source"))
+        if source.get("source_workspace_id") != parent or not _matches_source(source, locations, common):
+            raise HerdrError("Herdr redirected the discovered source workspace; no worktree was opened.")
+    return selector, parent, Path(source["source_checkout_path"]).resolve(), inventory
+
+
+def preview_placement(repo, binary, *, source_workspace=None):
+    """Resolve the primary Git checkout and Herdr group without opening a workspace."""
+    context = require_session(None)
+    capability = doctor(binary)
+    if not capability["available"]:
+        raise HerdrError(capability["reason"])
+    executable = capability["binary"]
+    root, common = git.layout(Path(repo))
+    selector, parent, primary, _ = _placement_source(executable, root, common, source_workspace=source_workspace)
+    warnings = []
+    if parent is None:
+        warnings.append("Herdr may create a primary workspace for the canonical checkout when the first worktree opens.")
+    workspaces = _inventory(executable, "workspace_list", "workspaces", "workspace")
+    primary_ids = {parent} if parent else set()
+    for workspace in workspaces:
+        membership = workspace.get("worktree")
+        if (isinstance(membership, dict) and membership.get("is_linked_worktree") is False
+                and _matches_checkout(membership.get("repo_key"), common)
+                and _safe_id(workspace.get("workspace_id"))):
+            primary_ids.add(workspace["workspace_id"])
+    if len(primary_ids) > 1:
+        warnings.append("Multiple Herdr primary rows share this repository group. Herdr controls their sidebar order.")
+    require_session(context)
+    return {"source_workspace_id": parent, "source_checkout_path": str(primary),
+            "selector": selector[0].removeprefix("--"), "warnings": warnings}
 
 
 def _in_checkout(entity, checkout):
@@ -342,7 +410,8 @@ def _end_wait(path, state):
 
 def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
           repo: Path, *, timeout: float, startup_timeout: float = 30, request_timeout: float = 5,
-          model: str | None = None) -> None:
+          model: str | None = None, source_workspace: str | None = None,
+          source_context: dict | None = None) -> None:
     """Open a dedicated workspace for an existing checkout and submit one turn."""
     _check_prompt(prompt, timeout, startup_timeout, request_timeout)
     if provider not in {"codex", "claude"}:
@@ -351,25 +420,27 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     path = job / _METADATA
     if path.exists():
         raise HerdrError("This job already has a Herdr dispatch record.")
+    context = require_session(source_context)
     capability = doctor(binary)
     if not capability["available"]:
         raise HerdrError(capability["reason"])
     binary = capability["binary"]
-    context = _context()
     checkout = cwd.resolve(strict=True)
     repo_root, common = git.layout(repo)
     if git.layout(checkout) != (checkout, common):
         raise HerdrError("The assigned checkout does not belong to the requested Git repository.")
-    selector, parent, source, inventory = _placement_source(binary, repo_root, common)
+    selector, parent, source, inventory = _placement_source(binary, repo_root, common,
+                                                            source_workspace=source_workspace)
     target = _worktree_entry(inventory, checkout)
     if target.get("open_workspace_id"):
         raise HerdrError("This checkout is already open in Herdr. Its existing workspace was preserved.")
+    require_session(context)
 
     name = "awo-" + uuid.uuid4().hex[:28]
     state = {
         "stage": "opening", "binary": binary, "context": context, "name": name,
         "provider": provider, "deadline": time.time() + timeout,
-        "source_workspace_id": parent, "checkout": str(checkout),
+        "source_workspace_id": parent, "source_checkout_path": str(source), "checkout": str(checkout),
     }
     _create_record(path, state)
 
@@ -488,6 +559,7 @@ def poll(job: Path, *, binary: str | None = None, allow_submit: bool = False) ->
         if state.get("stage") not in {"dispatched", "startup_waiting"}:
             raise HerdrError("Herdr dispatch could not be confirmed. Inspect the job workspace.")
         executable = _verified_executable(state, binary)
+        evidence.update({key: state[key] for key in ("source_workspace_id", "source_checkout_path") if key in state})
         agent = _verified_agent(executable, state)
         agent_status = agent.get("agent_status")
         evidence["agent_status"] = agent_status

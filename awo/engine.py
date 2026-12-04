@@ -80,14 +80,29 @@ def _ordered(tasks, specs, critical_path):
     return sorted(tasks, key=lambda task: (-critical_path[task["id"]], -specs[task["id"]].get("priority", 0)))
 
 
+def _capacity_limits(plan, config, worktree_limit):
+    requested = plan.get("worker_limit")
+    qa_slots = int(plan["parallel_implementation"] and worktree_limit > 1)
+    if requested is not None:
+        workers, source = requested, "plan"
+    elif plan["parallel_implementation"]:
+        workers, source = config["capacity"]["initial_parallelism"], "legacy_config"
+    else:
+        workers, source = 1, "serial"
+    return {
+        "requested_worker_limit": requested, "worker_limit": workers, "worker_limit_source": source,
+        "requested_worktree_limit": plan["worktree_limit"], "worktree_limit": worktree_limit,
+        "qa_reserved_slots": qa_slots, "implementation_worktree_limit": worktree_limit - qa_slots,
+    }
+
+
 def _dispatch_preview(plan, config, roster, preview, gates, paths, common):
     specs = {task["id"]: task for task in plan["tasks"]}
     queue = _ordered(specs.values(), specs, studio_plan.critical_path_minutes(specs))
-    parallelism = config["capacity"]["initial_parallelism"]
-    early_qa = plan["parallel_implementation"] and preview["worktree_limit"] > 1
+    early_qa = preview["qa_reserved_slots"]
     baseline = plan.get("baseline_checks") or any("contract_verified" in required for required in gates.values())
     qa = "before_implementation" if early_qa else "baseline_then_release" if baseline else "final_only"
-    worker_limit = parallelism if plan["parallel_implementation"] else 1
+    worker_limit = preview["worker_limit"]
     worktree_limit = preview["worktree_limit"]
     reservation_problem = None
     try:
@@ -96,7 +111,7 @@ def _dispatch_preview(plan, config, roster, preview, gates, paths, common):
         reserved = None
         reservation_problem = {"code": "worktree_capacity", "message": "Worktree reservations could not be read."}
     free_worktrees = max(0, worktree_limit - reserved) if reserved is not None else 0
-    worker_worktrees = max(0, free_worktrees - int(early_qa))
+    worker_worktrees = max(0, free_worktrees - early_qa)
     if reserved is not None and free_worktrees == 0 and (early_qa or baseline):
         reservation_problem = {"code": "qa_capacity", "message": "No worktree slot is available for baseline QA."}
     resources = {"config": config, "checkouts": preview["checkout_directory"]}
@@ -135,18 +150,19 @@ def _dispatch_preview(plan, config, roster, preview, gates, paths, common):
         elif len(wave) >= worker_worktrees:
             waiting[task_id] = {"code": "worktree_capacity", "message": "The available worktree slots would be occupied."}
         elif len(wave) >= worker_limit:
-            waiting[task_id] = {"code": "worker_capacity", "message": "The initial worker limit would be reached."}
+            waiting[task_id] = {"code": "worker_capacity", "message": "The run's worker limit would be reached."}
         else:
             wave.append(task)
 
     warnings = []
-    if (not plan["parallel_implementation"] and parallelism > 1 and free_worktrees >= 3
+    if (not plan["parallel_implementation"] and preview["requested_worker_limit"] is None and free_worktrees >= 3
+            and config["capacity"]["initial_parallelism"] > 1
             and not resource_problem and any(
                 _ownership_wait(task, paths, [other]) is None
                 for index, task in enumerate(writable) for other in writable[index + 1:]
             )):
         warnings.append("The plan has independent writable tasks and capacity for two workers plus QA, but parallel implementation is disabled.")
-    if plan["parallel_implementation"] and min(worker_limit, worktree_limit - int(early_qa)) < 2:
+    if plan["parallel_implementation"] and min(worker_limit, preview["implementation_worktree_limit"]) < 2:
         warnings.append("The configured worker and worktree limits permit at most one implementation worker at a time.")
     return {"first_wave": [task["id"] for task in wave], "waiting": waiting,
             "qa_worktree": qa, "warnings": warnings, "resources": resources.get("resources", {}),
@@ -184,7 +200,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                                    allow_mixed_providers=allow_mixed_providers)
     preview.update(providers=providers, lead_provider=lead_provider, allow_mixed_providers=allow_mixed_providers,
                    worker_access="full" if inherit_full_access else "scoped")
-    preview["worktree_limit"] = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
+    worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
+    preview.update(_capacity_limits(plan, config, worktree_limit))
     preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
     gate_requirements = _gate_requirements(plan)
     paths_by_task = {task["id"]: [studio_plan.relative_path(path) for path in task["writes"]] for task in plan["tasks"]}
@@ -304,18 +321,24 @@ def _planned_tasks(plan, providers, models):
 
 def _new_state(root, plan, config, preview, models):
     branch = f"awo/{plan['run']}/integration"
-    return {
+    state = {
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
-        "worktree_limit": preview["worktree_limit"], "checkouts": preview["checkout_directory"],
+        "checkouts": preview["checkout_directory"],
         "tasks": _planned_tasks(plan, preview["providers"], models),
         "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
+        **_capacity_limits(plan, config, preview["worktree_limit"]),
     }
+    if placement := config.get("herdr", {}).get("placement"):
+        state["herdr_placement"] = placement
+    if reason := config["execution"].get("herdr_unavailable_reason"):
+        state["herdr_unavailable_reason"] = reason
+    return state
 
 
 def _reservation(state, repo, task_id, path, role):
@@ -646,9 +669,10 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         else:
             herdr = config["herdr"]
             if reply is None:
+                source = {key: herdr[key] for key in ("source_workspace", "source_context") if herdr.get(key) is not None}
                 adapter.start(job, path, provider, prompt, herdr["binary"], repo, timeout=timeout,
                               startup_timeout=herdr.get("startup_timeout_seconds", 30),
-                              request_timeout=herdr.get("request_timeout_seconds", 5), model=model)
+                              request_timeout=herdr.get("request_timeout_seconds", 5), model=model, **source)
             else:
                 adapter.continue_turn(job, Path(previous["job"]), prompt, binary=herdr["binary"], checkout=path,
                                       receipt=previous_receipt, timeout=timeout,
@@ -724,6 +748,12 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         adapter.stop(job)
         receipt = adapter.poll(job, **options)
         phase = receipt["status"]
+    if state["backend"] == "herdr" and phase != "unknown" and receipt.get("source_workspace_id"):
+        location = {field: receipt[field] for field in ("source_workspace_id", "source_checkout_path", "workspace_id",
+                                                        "pane_id") if field in receipt}
+        if attempt.get("herdr_placement") != location:
+            attempt["herdr_placement"] = location
+            store.save(state)
     if phase == "waiting_input":
         request = {**receipt["input_request"], **{
             field: receipt[field] for field in ("name", "workspace_id", "pane_id") if field in receipt
@@ -890,6 +920,7 @@ def _dispatch_blocked(state, code, reason):
 def _drive(store, state, repo):
     config = state["config"]
     plan = state["plan"]
+    state.update(_capacity_limits(plan, config, state["worktree_limit"]))
     tasks = state["tasks"]
     specs = {item["id"]: item for item in plan["tasks"]}
     paths = {key: list(map(studio_plan.relative_path, item["writes"])) for key, item in specs.items()}
@@ -899,6 +930,11 @@ def _drive(store, state, repo):
         critical_path = studio_plan.critical_path_minutes(specs)
     ordered = _ordered(tasks.values(), specs, critical_path)
     adapter = _backend(state)
+    if state["backend"] == "herdr" and (source_context := config["herdr"].get("source_context")) is not None:
+        try:
+            adapter.require_session(source_context)
+        except RuntimeError as error:
+            return _dispatch_blocked(state, "herdr_context", str(error))
     creating = not state.get("baseline_complete") and not any(task["attempts"] for task in tasks.values())
     if creating and not store.stop_file.exists() and (problem := _capacity_problem(state)):
         return _dispatch_blocked(state, "resources", problem)
@@ -906,7 +942,7 @@ def _drive(store, state, repo):
     state.pop("dispatch_waits", None)
     if not store.stop_file.exists():
         _candidate(store, state, repo)
-    early_qa = plan["parallel_implementation"] and state["worktree_limit"] > 1
+    early_qa = state["qa_reserved_slots"]
     if early_qa and state.get("baseline_complete") and not store.stop_file.exists():
         path = Path(state["checkouts"]) / "qa-checkout"
         if not _reservation(state, repo, "qa-checkout", path, "qa"):
@@ -928,7 +964,7 @@ def _drive(store, state, repo):
         state["baseline_complete"] = True
         store.record(state, "baseline-completed")
 
-    parallelism = config["capacity"]["initial_parallelism"] if plan["parallel_implementation"] else 1
+    parallelism = state["worker_limit"]
     deferred_replies = set()
     while True:
         stopping = store.stop_file.exists()
@@ -1208,7 +1244,9 @@ def run(repo, plan, config, *, lead_provider=None, allow_mixed_providers=False, 
 def status(repo, run_id=None):
     _, common = git.layout(repo)
     if run_id is not None:
-        return public_report(RunStore(common, name(run_id)).load())
+        state = RunStore(common, name(run_id)).load()
+        state.update(_capacity_limits(state["plan"], state["config"], state["worktree_limit"]))
+        return public_report(state)
     base = common / "agent-worktree-orchestrator" / "runs"
     runs = []
     if base.is_dir():

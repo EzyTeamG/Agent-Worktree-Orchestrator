@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from awo import cli
 from awo.config import load_config
+from awo.execution import herdr
 
 
 class CliTests(unittest.TestCase):
@@ -24,6 +26,7 @@ class CliTests(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.user_config.parents[1]),
             "CODEX_SESSION_ID": "", "CODEX_THREAD_ID": "", "CLAUDECODE": "",
         }))
+        os.environ.pop("AWO_BACKEND", None)
         self.git("init", "-q")
         self.git("-c", "user.name=AWO Tests", "-c", "user.email=awo@example.test",
                  "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Initial commit")
@@ -60,12 +63,14 @@ class CliTests(unittest.TestCase):
         self.local_config.write_text('[herdr]\nbinary = "./unexpected-tool"\n', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "overrides belong in the user configuration"):
             load_config(self.repo)
+        self.local_config.write_text("[capacity]\nmax_worktrees = 1\n", encoding="utf-8")
+        self.assertEqual(load_config(self.repo)["capacity"]["max_worktrees"], 1)
 
     def test_invalid_config_is_reported_without_its_values(self):
         for config, message in (
             ("schema_version = 2", "schema_version must be 1"),
             ("[capacity]\nmax_worktrees = true", "must be an integer"),
-            ("[capacity]\nmax_worktrees = 1", "must not exceed"),
+            ("[capacity]\ninitial_parallelism = 51", "must be an integer"),
             ("[supervision]\npoll_seconds = inf", "finite positive number"),
             ('[agents]\napi_key = "private-test-value"', "Unknown config key 'api_key'"),
         ):
@@ -118,7 +123,7 @@ class CliTests(unittest.TestCase):
         engine.validate_plan.return_value = {"run": "example"}
         with (patch("awo.engine", engine, create=True),
               patch.dict("os.environ", {"HERDR_ENV": ""})):
-            code, output, errors = self.invoke("run", "--plan", str(path), "--backend", "auto", "--dry-run")
+            code, output, errors = self.invoke("run", "--plan", str(path), "--dry-run")
 
         self.assertEqual((code, errors), (0, ""))
         self.assertEqual(json.loads(output), {"run": "example", "dry_run": True, "backend": "native"})
@@ -128,6 +133,71 @@ class CliTests(unittest.TestCase):
         self.assertEqual(call.kwargs, {
             "runnable": True, "lead_provider": None, "allow_mixed_providers": False, "inherit_full_access": False,
         })
+        engine.run.assert_not_called()
+
+    def test_herdr_dry_run_pins_cto_choices_and_preserves_backend_overrides(self):
+        path = self.repo / "plan.json"
+        path.write_text('{"run": "example", "worker_limit": 2}', encoding="utf-8")
+        engine = Mock()
+        engine.validate_plan.return_value = {"run": "example"}
+        placement = {"source_workspace_id": "w42", "source_checkout_path": str(self.repo),
+                     "selector": "workspace", "warnings": []}
+        context = {"path": "/tmp/herdr-test.sock", "device": 1, "inode": 2}
+        with (patch("awo.engine", engine, create=True),
+              patch.dict("os.environ", {"HERDR_ENV": "1"}),
+              patch.object(cli, "_herdr_capability", return_value={"available": True, "binary": "/opt/herdr"}) as probe,
+              patch.object(herdr, "_context", return_value=context),
+              patch.object(herdr, "preview_placement", return_value=placement) as prepare):
+            code, output, errors = self.invoke("run", "--plan", str(path), "--workers", "5",
+                                               "--herdr-source-workspace", "w42", "--dry-run")
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["herdr_placement"], placement)
+            self.assertEqual(engine.validate_plan.call_args.args[1]["worker_limit"], 5)
+            self.assertEqual(engine.validate_plan.call_args.args[2]["herdr"]["source_workspace"], "w42")
+            self.assertEqual(engine.validate_plan.call_args.args[2]["herdr"]["source_context"], context)
+            prepare.assert_called_once_with(self.repo, "/opt/herdr", source_workspace="w42")
+
+            probe.reset_mock()
+            prepare.reset_mock()
+            code, output, errors = self.invoke("run", "--plan", str(path), "--inherit-full-access", "--dry-run")
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["backend"], "native")
+            self.assertTrue(engine.validate_plan.call_args.kwargs["inherit_full_access"])
+            probe.assert_not_called()
+            prepare.assert_not_called()
+
+            code, output, errors = self.invoke("run", "--plan", str(path), "--backend", "native",
+                                               "--herdr-source-workspace", "w42", "--dry-run")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("requires a verified Herdr backend", json.loads(errors)["error"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["worker_limit"], 2)
+        engine.run.assert_not_called()
+
+    def test_auto_falls_back_only_for_unsupported_implicit_placement(self):
+        path = self.repo / "plan.json"
+        path.write_text('{"run": "example"}', encoding="utf-8")
+        engine = Mock()
+        engine.validate_plan.return_value = {"run": "example"}
+        reason = "No supported project source is available in Herdr."
+        with (patch("awo.engine", engine, create=True), patch.dict("os.environ", {"HERDR_ENV": "1"}),
+              patch.object(cli, "_herdr_capability", return_value={"available": True, "binary": "/opt/herdr"}),
+              patch.object(herdr, "_context", return_value={}),
+              patch.object(herdr, "preview_placement", side_effect=herdr.HerdrError(reason, code="unsupported_source")) as prepare):
+            command = ("run", "--plan", str(path), "--dry-run")
+            code, output, errors = self.invoke(*command)
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["herdr_unavailable_reason"], reason)
+            self.assertEqual(json.loads(output)["backend"], "native")
+
+            for explicit in (("--backend", "herdr"), ("--herdr-source-workspace", "w42")):
+                code, output, errors = self.invoke(*command, *explicit)
+                self.assertEqual((code, output), (1, ""))
+                self.assertEqual(json.loads(errors)["error"], reason)
+
+            prepare.side_effect = herdr.HerdrError("Source could not be verified.")
+            code, output, errors = self.invoke(*command)
+            self.assertEqual((code, output), (1, ""))
+            self.assertEqual(json.loads(errors)["error"], "Source could not be verified.")
         engine.run.assert_not_called()
 
     def test_plan_validate_does_not_probe_herdr(self):
