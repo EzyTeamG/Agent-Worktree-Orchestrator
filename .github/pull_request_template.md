@@ -5,6 +5,7 @@
 ## Validation
 
 <!-- List the commands you ran and the results. Include relevant CLI versions for live Herdr tests. -->
+<!-- For test changes, name the gap and the existing check reused or extended, if any. Explain additional coverage across layers and intentional reruns. -->
 
 ## Compatibility and follow-up
 
