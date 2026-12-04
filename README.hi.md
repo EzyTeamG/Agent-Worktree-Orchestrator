@@ -30,6 +30,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 ## किसी प्रोजेक्ट में इंस्टॉल करें
 
+AWO दोनों स्किल निर्देशिकाओं में उपलब्ध है। AgentSkill.sh पर सूची का मूल URL कायम है। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
+
 इस रिपॉज़िटरी को clone करें, फिर इंस्टॉलर चलाते समय `--repo` में वह प्रोजेक्ट दें जहाँ आप स्किल इस्तेमाल करना चाहते हैं। इसे भरोसेमंद स्थानीय clone से चलाएँ; रिलीज़ आर्काइव से डाउनलोड किए इंस्टॉलर को सीधे न चलाएँ।
 
 ```bash
@@ -62,6 +64,8 @@ python3 /path/to/checkout/scripts/update_skill.py \
 ```
 
 मंज़ूरी के बाद updater मौजूदा स्किल फ़ोल्डरों का Git metadata में बैकअप रखता है और [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) से मंज़ूर release tag इंस्टॉल करता है। यह डाउनलोड किए release archive से `install_project.py` नहीं चलाता। यूज़र-स्तर की स्किल के लिए `--scope global`, केवल एक CLI के लिए `--agents codex` या `--agents claude`, और 24 घंटे का अंतराल अनदेखा करने के लिए `--force-check` दें। मंज़ूरी से पहले नवीनतम संस्करण बदल जाए तो यह रुककर नई मंज़ूरी माँगता है। Skills CLI विफल होने पर पिछली स्किल कॉपी बहाल की जाती है और बैकअप रखा रहता है।
+
+प्रोजेक्ट के लिए मंज़ूर अपडेट के बाद, अपडेटर `AGENTS.md` में AWO के मौजूदा प्रबंधित अनुभाग को ताज़ा करता है और स्वीकृत रिलीज़ टैग दर्ज करता है। इस चरण को शामिल करने के लिए `--scope project` का उपयोग करें।
 
 ## रिपॉज़िटरी संरचना
 

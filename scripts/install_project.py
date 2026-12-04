@@ -4,9 +4,12 @@
 No Herdr session, Git worktree, network, or external account changes occur here.
 """
 import argparse
+import ast
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,6 +25,10 @@ CURRENT_CAP = ("Use at most 50 concurrently assigned worktrees per repository, i
                "worktree and any separate integration worktree. Apply project and host limits and "
                "reserve capacity through the skill before dispatch.")
 SKILL_ROOT = Path(__file__).resolve().parents[1]
+INSTRUCTION_TEMPLATE = Path("assets/AGENTS_ORCHESTRATION_SNIPPET.md")
+MAX_DISTRIBUTION_FILE_BYTES = 16_384
+VERSION_LINE = "AWO instructions version: "
+VERSION_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 def git_root(p: Path) -> Path:
@@ -35,9 +42,15 @@ def git_root(p: Path) -> Path:
 
 
 def read_instructions(file):
-    if file.is_symlink():
+    try:
+        mode = file.lstat().st_mode
+    except FileNotFoundError:
+        return ""
+    if stat.S_ISLNK(mode):
         raise ValueError(f"Refusing to edit symlinked instruction file: {file}")
-    return file.read_bytes().decode("utf-8") if file.exists() else ""
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"Refusing to edit a non-regular instruction file: {file}")
+    return file.read_bytes().decode("utf-8")
 
 
 def managed_block(file, contents):
@@ -55,41 +68,126 @@ def managed_block(file, contents):
     return blocks[0] if blocks else None
 
 
-def write_instructions(file, contents):
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", newline="", dir=file.parent, prefix=".herdr-write-", delete=False
-    ) as tmp:
-        tmp.write(contents)
-        temp = Path(tmp.name)
+def _read_distribution_file(distribution: Path, relative: Path) -> str:
+    file = distribution.absolute() / relative
     try:
-        if file.exists():
-            os.chmod(temp, file.stat().st_mode & 0o777)
+        resolved = file.resolve(strict=True)
+    except RuntimeError as exc:
+        raise ValueError(f"Cannot resolve the skill distribution file: {file}") from exc
+    if resolved != file or not stat.S_ISREG(file.lstat().st_mode):
+        raise ValueError(f"Expected a regular file inside the skill distribution: {file}")
+    with file.open("rb") as source:
+        value = source.read(MAX_DISTRIBUTION_FILE_BYTES + 1)
+    if len(value) > MAX_DISTRIBUTION_FILE_BYTES:
+        raise ValueError(f"Skill distribution file is too large: {file}")
+    return value.decode("utf-8")
+
+
+def _template_body(file: Path, snippet: str) -> str:
+    block = managed_block(file, snippet)
+    if (not block or block[0] != NAME or block[1].strip() or block[3].strip()
+            or not block[2].strip() or "\x00" in snippet
+            or not block[2].startswith(("\n", "\r\n")) or not block[2].endswith("\n")):
+        raise ValueError(f"Expected only the canonical AWO managed block in {file}")
+    return block[2].replace("\r\n", "\n").strip("\n")
+
+
+def read_instruction_template(distribution: Path) -> str:
+    """Read the packaged managed block as validated data."""
+    snippet = _read_distribution_file(distribution, INSTRUCTION_TEMPLATE)
+    _template_body(distribution / INSTRUCTION_TEMPLATE, snippet)
+    return snippet
+
+
+def _source_version(distribution: Path) -> str:
+    relative = Path("awo/__init__.py")
+    try:
+        statements = ast.parse(_read_distribution_file(distribution, relative)).body
+    except SyntaxError as exc:
+        raise ValueError(f"Invalid package metadata in {distribution / relative}") from exc
+    values = [
+        statement.value for statement in statements
+        if isinstance(statement, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "__version__" for target in statement.targets)
+    ]
+    version = values[0].value if len(values) == 1 and isinstance(values[0], ast.Constant) else None
+    if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
+        raise ValueError(f"Missing or invalid static AWO version in {distribution / relative}")
+    return version
+
+
+def _versioned_block(snippet: str, version: str, newline: str) -> str:
+    if not VERSION_PATTERN.fullmatch(version):
+        raise ValueError("Invalid AWO instructions version")
+    body = _template_body(INSTRUCTION_TEMPLATE, snippet)
+    lines = [line for line in body.split("\n") if not line.startswith(VERSION_LINE)]
+    first = lines[0] if lines else ""
+    heading, content = (first, lines[1:]) if first.startswith("#") else ("", lines)
+    paragraphs = (heading, f"{VERSION_LINE}`{version}`.", "\n".join(content).strip("\n"))
+    body = "\n\n".join(part for part in paragraphs if part)
+    return f"{START}\n{body}\n{END}".replace("\n", newline)
+
+
+def refresh_instruction_block(file: Path, original: str, snippet: str, version: str) -> str:
+    """Refresh an opted-in canonical block, preserving all project-owned text."""
+    block = managed_block(file, original)
+    if not block or block[0] != NAME:
+        return original
+    _, before, body, after = block
+    newline = "\r\n" if "\r\n" in body else "\n"
+    return before + _versioned_block(snippet, version, newline) + after
+
+
+def write_instructions(file, contents, *, expected=None):
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", newline="", dir=file.parent, prefix=".herdr-write-", delete=False
+        ) as tmp:
+            temp = Path(tmp.name)
+            tmp.write(contents)
+        try:
+            mode = file.lstat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(mode):
+                raise ValueError(f"Refusing to replace a non-regular instruction file: {file}")
+            os.chmod(temp, stat.S_IMODE(mode))
+        if expected is not None and read_instructions(file) != expected:
+            raise ValueError(f"{file.name} changed before the managed refresh. The newer file was preserved.")
         temp.replace(file)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
-def append_block(file: Path, addition: str, *, dry_run: bool) -> str:
+def append_block(file: Path, snippet: str, version: str | None, *, dry_run: bool) -> str:
     old = read_instructions(file)
     block = managed_block(file, old)
     if block:
-        name, before, body, after = block
-        if name == LEGACY_NAME:
+        if block[0] == LEGACY_NAME:
             raise ValueError(
                 "Legacy managed instructions found. Preview migration with scripts/migrate_skill.py "
                 "--repo PROJECT --scope project --dry-run"
             )
-        if LEGACY_CAP not in body:
+        if version is None:
             return f"ALREADY LINKED {file}"
-        new = before + START + body.replace(LEGACY_CAP, CURRENT_CAP, 1) + END + after
+        new = refresh_instruction_block(file, old, snippet, version)
     else:
         newline = "\r\n" if "\r\n" in old else "\n"
-        head = old.rstrip("\r\n") or "# Project agent instructions"
-        new = head + newline * 2 + addition.strip().replace("\n", newline) + newline
+        prefix = old or "# Project agent instructions"
+        if not prefix.endswith(newline):
+            prefix += newline
+        if not prefix.endswith(newline * 2):
+            prefix += newline
+        new = prefix + _versioned_block(snippet, version or "unrecorded", newline) + newline
+    if new == old:
+        return f"ALREADY LINKED {file}"
     if dry_run:
         return f"WOULD UPDATE {file}"
-    write_instructions(file, new)
+    write_instructions(file, new, expected=old)
     return f"UPDATED {file}"
 
 
@@ -98,24 +196,24 @@ def add_claude_import(file: Path, *, dry_run: bool) -> str:
     if any(line.strip() == "@AGENTS.md" for line in existing.splitlines()):
         return f"ALREADY IMPORTS {file}"
     newline = "\r\n" if "\r\n" in existing else "\n"
-    addition = f"{newline}@AGENTS.md{newline}" if existing.strip() else f"@AGENTS.md{newline}"
+    separator = newline if existing and not existing.endswith(newline) else ""
     if dry_run:
         return f"WOULD UPDATE {file}"
-    write_instructions(file, existing.rstrip("\r\n") + addition)
+    write_instructions(file, existing + separator + f"@AGENTS.md{newline}", expected=existing)
     return f"UPDATED {file}"
 
 
-def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
+def install_directory(dest: Path, *, force: bool, dry_run: bool) -> tuple[str, bool]:
     if dest.resolve() == SKILL_ROOT:
-        return f"ALREADY SOURCE {dest}"
+        return f"ALREADY SOURCE {dest}", True
     if dest.exists() or dest.is_symlink():
         if not force:
-            return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)"
+            return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)", False
         if dry_run:
-            return f"WOULD BACK UP AND UPDATE {dest}"
+            return f"WOULD BACK UP AND UPDATE {dest}", True
     else:
         if dry_run:
-            return f"WOULD INSTALL {dest}"
+            return f"WOULD INSTALL {dest}", True
     dest.parent.mkdir(parents=True, exist_ok=True)
     backup = None
     retired = None
@@ -138,7 +236,7 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
         shutil.copytree(SKILL_ROOT, staged, symlinks=True, ignore=ignore_local_files)
         if dest.exists() or dest.is_symlink():
             if not force:
-                return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)"
+                return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)", False
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
             # Store previous copies outside the agents' skill discovery directories.
             backup_parent = dest.parent.parent / ".skill-backups"
@@ -165,24 +263,22 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> str:
                 retired.rename(dest)
             raise
     backup_note = f" (backup: {backup})" if backup is not None else ""
-    return f"INSTALLED {dest}{backup_note}"
+    return f"INSTALLED {dest}{backup_note}", True
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True, type=Path, help="Any directory inside target Git repo")
     ap.add_argument("--agents", choices=["both", "codex", "claude"], default="both")
-    ap.add_argument("--link-instructions", action="store_true", help="Append short AGENTS.md directive and CLAUDE.md import, preserving existing content")
+    ap.add_argument("--link-instructions", action="store_true", help="Link or refresh the managed AGENTS.md directive and CLAUDE.md import")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="Upgrade existing skill folders, keeping timestamped backups")
     args = ap.parse_args()
     try:
         root = git_root(args.repo.expanduser().resolve())
         if args.link_instructions:
-            snippet_file = SKILL_ROOT / "assets" / "AGENTS_ORCHESTRATION_SNIPPET.md"
-            if snippet_file.resolve() != snippet_file:
-                raise ValueError("The instruction snippet must be part of the local distribution.")
-            snippet = snippet_file.read_text(encoding="utf-8")
+            snippet = read_instruction_template(SKILL_ROOT)
+            version = _source_version(SKILL_ROOT)
         print(f"REPOSITORY {root}")
         targets = []
         if args.agents in ("both", "codex"):
@@ -197,7 +293,7 @@ def main() -> int:
                     "--repo PROJECT --scope project --dry-run"
                 )
         if args.link_instructions:
-            append_block(root / "AGENTS.md", snippet, dry_run=True)
+            append_block(root / "AGENTS.md", snippet, version, dry_run=True)
             if args.agents in ("both", "claude"):
                 claude = root / "CLAUDE.md"
                 block = managed_block(claude, read_instructions(claude))
@@ -206,10 +302,13 @@ def main() -> int:
                         "Legacy managed Claude instructions found. Preview migration with "
                         "scripts/migrate_skill.py --repo PROJECT --scope project --dry-run"
                     )
+        source_linked = False
         for target in targets:
-            print(install_directory(target, force=args.force, dry_run=args.dry_run))
+            message, uses_source = install_directory(target, force=args.force, dry_run=args.dry_run)
+            print(message)
+            source_linked |= uses_source
         if args.link_instructions:
-            print(append_block(root / "AGENTS.md", snippet, dry_run=args.dry_run))
+            print(append_block(root / "AGENTS.md", snippet, version if source_linked else None, dry_run=args.dry_run))
             if args.agents in ("both", "claude"):
                 print(add_claude_import(root / "CLAUDE.md", dry_run=args.dry_run))
         print("No Herdr worktrees or sessions created. New agent sessions may be needed to load skills.")

@@ -1,4 +1,5 @@
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,12 +11,18 @@ from scripts import update_skill
 
 
 REPOSITORY = "EzyTeamG/herdr-worktree-orchestrator"
+CANONICAL_REPOSITORY = "EzyTeamG/Agent-Worktree-Orchestrator"
 RELEASE = {
     "tag": "0.1.0",
     "url": "https://github.com/EzyTeamG/herdr-worktree-orchestrator/releases/tag/0.1.0",
     "body": "Add approval-gated updates.",
     "published_at": "2026-11-30T09:00:00Z",
 }
+
+START = b"<!-- agent-worktree-orchestrator:start -->"
+END = b"<!-- agent-worktree-orchestrator:end -->"
+MANAGED = START + b"\r\n## Agent worktree orchestration\r\nOld managed guidance.\r\n" + END
+RELEASE_TEMPLATE = START + b"\n## Agent worktree orchestration\nApply the updated release guidance.\n" + END + b"\n"
 
 
 def make_install(root, agent, version="0.0.2", skill=update_skill.SKILL_NAME):
@@ -47,6 +54,8 @@ class UpdateSkillTests(unittest.TestCase):
             root.mkdir(exist_ok=True)
             make_install(root, "codex")
             make_install(root, "claude")
+            instructions = root / "AGENTS.md"
+            instructions.write_bytes(MANAGED)
             log_path = root / ".git-metadata" / "update-check.json"
             output = io.StringIO()
 
@@ -66,6 +75,7 @@ class UpdateSkillTests(unittest.TestCase):
             self.assertIn("Latest stable version: 0.1.0", output.getvalue())
             self.assertIn("Add approval-gated updates.", output.getvalue())
             self.assertIn("No skill files were changed", output.getvalue())
+            self.assertEqual(instructions.read_bytes(), MANAGED)
             cli_base.assert_not_called()
 
     def test_noninteractive_check_requires_approval_before_cli(self):
@@ -97,6 +107,14 @@ class UpdateSkillTests(unittest.TestCase):
             git_dir = root / ".git-metadata"
             git_dir.mkdir()
             old = make_install(root, "codex")
+            prefix = "# Project rules\r\nUse the existing test runner.\r\n\r\n".encode()
+            suffix = "\r\n\r\n## تعليمات المشروع\r\nKeep the project gate.\r\n".encode()
+            original_instructions = prefix + MANAGED + suffix
+            agents_file = root / "AGENTS.md"
+            agents_file.write_bytes(original_instructions)
+            claude_file = root / "CLAUDE.md"
+            claude_instructions = b"# Custom Claude instructions\r\n\r\n@AGENTS.md\r\n"
+            claude_file.write_bytes(claude_instructions)
             (root / "skills-lock.json").write_text("old lock\n", encoding="utf-8")
             log_path = git_dir / "update-check.json"
 
@@ -109,13 +127,16 @@ class UpdateSkillTests(unittest.TestCase):
                     "# 0.0.2\n",
                 )
                 self.assertFalse(old.exists())
-                self.assertIn(f"{REPOSITORY}@0.1.0", command)
+                self.assertEqual(agents_file.read_bytes(), original_instructions)
+                self.assertIn(f"{CANONICAL_REPOSITORY}@0.1.0", command)
                 self.assertEqual(command[command.index("--skill") + 1], update_skill.SKILL_NAME)
                 self.assertIn("--copy", command)
                 self.assertIn("--yes", command)
                 self.assertNotIn("install_project.py", " ".join(command))
                 old.mkdir(parents=True)
                 (old / "SKILL.md").write_text("# 0.1.0\n", encoding="utf-8")
+                (old / "assets").mkdir()
+                (old / "assets" / "AGENTS_ORCHESTRATION_SNIPPET.md").write_bytes(RELEASE_TEMPLATE)
                 return SimpleNamespace(returncode=0)
 
             with (
@@ -126,18 +147,140 @@ class UpdateSkillTests(unittest.TestCase):
                 patch.object(update_skill, "save_update_log"),
             ):
                 status = update_skill.apply_approved_release(
-                    root, "codex", "project", REPOSITORY, "0.1.0", log_path
+                    root, "codex", "project", CANONICAL_REPOSITORY, "0.1.0", log_path
                 )
 
             self.assertEqual(status, 0)
             self.assertEqual(
                 (old / update_skill.RELEASE_MARKER).read_text(),
-                f"{REPOSITORY}@0.1.0\n",
+                f"{CANONICAL_REPOSITORY}@0.1.0\n",
             )
+            actual_instructions = agents_file.read_bytes()
+            self.assertTrue(actual_instructions.startswith(prefix + START + b"\r\n"))
+            self.assertTrue(actual_instructions.endswith(END + suffix))
+            self.assertNotIn(b"\n", actual_instructions.replace(b"\r\n", b""))
+            self.assertIn(b"AWO instructions version: `0.1.0`", actual_instructions)
+            self.assertIn(b"Apply the updated release guidance.", actual_instructions)
+            self.assertNotIn(b"Old managed guidance.", actual_instructions)
+            self.assertEqual(claude_file.read_bytes(), claude_instructions)
             self.assertEqual((root / "skills-lock.json").read_text(), "old lock\n")
             backup_dirs = list((git_dir / update_skill.BACKUP_ROOT_PATH).glob("*"))
             self.assertEqual(len(backup_dirs), 1)
-            self.assertTrue((backup_dirs[0] / "backup-manifest.json").is_file())
+            manifest = json.loads((backup_dirs[0] / "backup-manifest.json").read_text())
+            self.assertEqual(manifest["project_instructions"], "AGENTS.md")
+            self.assertEqual((backup_dirs[0] / "AGENTS.md").read_bytes(), original_instructions)
+
+    def test_missing_or_unlinked_project_instructions_are_not_created_by_update(self):
+        original = b"# User-owned instructions\nUse the existing runner.\n"
+        for kind in ("missing", "unmanaged", "symlink", "directory"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                git_dir = root / ".git-metadata"
+                git_dir.mkdir()
+                skill = make_install(root, "codex")
+                instructions = root / "AGENTS.md"
+                external_instructions = root / "shared-instructions.md"
+                if kind == "unmanaged":
+                    instructions.write_bytes(original)
+                elif kind == "symlink":
+                    external_instructions.write_bytes(MANAGED)
+                    instructions.symlink_to(external_instructions.name)
+                elif kind == "directory":
+                    instructions.mkdir()
+
+                def install(_command, **_kwargs):
+                    skill.mkdir(parents=True)
+                    (skill / "SKILL.md").write_text("# Upgraded skill\n", encoding="utf-8")
+                    return SimpleNamespace(returncode=0)
+
+                with (
+                    patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
+                    patch.object(update_skill, "git_directory", return_value=git_dir),
+                    patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
+                    patch.object(update_skill.subprocess, "run", side_effect=install),
+                ):
+                    status = update_skill.apply_approved_release(
+                        root, "codex", "project", CANONICAL_REPOSITORY, "0.1.0", git_dir / "update-check.json"
+                    )
+
+                self.assertEqual(status, 0)
+                self.assertEqual(update_skill.installed_release(skill, CANONICAL_REPOSITORY), "0.1.0")
+                if kind == "missing":
+                    self.assertFalse(instructions.exists())
+                elif kind == "unmanaged":
+                    self.assertEqual(instructions.read_bytes(), original)
+                elif kind == "symlink":
+                    self.assertEqual(instructions.readlink(), Path(external_instructions.name))
+                    self.assertEqual(external_instructions.read_bytes(), MANAGED)
+                else:
+                    self.assertTrue(instructions.is_dir())
+
+    def test_global_update_leaves_linked_project_instructions_untouched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "project"
+            git_dir = root / ".git-metadata"
+            git_dir.mkdir(parents=True)
+            home = Path(temporary) / "home"
+            skill = home / ".agents" / "skills" / update_skill.SKILL_NAME
+            instructions = root / "AGENTS.md"
+            instructions.write_bytes(MANAGED)
+
+            def install(command, **_kwargs):
+                self.assertIn("--global", command)
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").write_text("# Upgraded global skill\n", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            with (
+                patch.object(update_skill.Path, "home", return_value=home),
+                patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
+                patch.object(update_skill, "git_directory", return_value=git_dir),
+                patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
+                patch.object(update_skill.subprocess, "run", side_effect=install),
+            ):
+                status = update_skill.apply_approved_release(
+                    root, "codex", "global", CANONICAL_REPOSITORY, "0.1.0", git_dir / "update-check.json"
+                )
+
+            self.assertEqual(status, 0)
+            self.assertEqual(instructions.read_bytes(), MANAGED)
+
+    def test_release_instruction_failure_restores_linked_update(self):
+        for template in (None, RELEASE_TEMPLATE + b"Unmanaged appended instructions\n"):
+            with self.subTest(template=template), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                git_dir = root / ".git-metadata"
+                git_dir.mkdir()
+                skill = make_install(root, "codex")
+                instructions = root / "AGENTS.md"
+                instructions.write_bytes(MANAGED)
+                lock_file = root / "skills-lock.json"
+                lock_file.write_bytes(b"Original lock\n")
+
+                def install(_command, **_kwargs):
+                    skill.mkdir(parents=True)
+                    (skill / "SKILL.md").write_text("# Upgraded skill\n", encoding="utf-8")
+                    lock_file.write_bytes(b"New lock\n")
+                    if template is not None:
+                        (skill / "assets").mkdir()
+                        (skill / "assets" / "AGENTS_ORCHESTRATION_SNIPPET.md").write_bytes(template)
+                    return SimpleNamespace(returncode=0)
+
+                with (
+                    patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
+                    patch.object(update_skill, "git_directory", return_value=git_dir),
+                    patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
+                    patch.object(update_skill.subprocess, "run", side_effect=install),
+                ):
+                    with self.assertRaisesRegex(update_skill.UpdateError, "previous installation was restored"):
+                        update_skill.apply_approved_release(
+                            root, "codex", "project", CANONICAL_REPOSITORY, "0.1.0", git_dir / "update-check.json"
+                        )
+
+                self.assertEqual((skill / "SKILL.md").read_text(), "# 0.0.2\n")
+                self.assertEqual(update_skill.installed_release(skill, CANONICAL_REPOSITORY), "0.0.2")
+                self.assertEqual(instructions.read_bytes(), MANAGED)
+                self.assertEqual(lock_file.read_bytes(), b"Original lock\n")
 
     def test_cli_failure_restores_installation_and_lockfile(self):
         with tempfile.TemporaryDirectory() as temporary:

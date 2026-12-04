@@ -9,8 +9,8 @@ Run Codex CLI, Claude Code, or both across isolated Git worktrees. AWO uses Herd
 Native execution requires Linux, Python 3.11 or newer, Git 2.38 or newer, and the agent CLIs you plan to use. Set up authentication and permissions in each agent CLI before running workers. From a trusted checkout of this repository, use an existing Python environment or create a virtual environment:
 
 ```bash
-git clone https://github.com/EzyTeamG/herdr-worktree-orchestrator.git
-cd herdr-worktree-orchestrator
+git clone https://github.com/EzyTeamG/Agent-Worktree-Orchestrator.git
+cd Agent-Worktree-Orchestrator
 python3 -m venv ~/.venvs/agent-worktree-orchestrator
 . ~/.venvs/agent-worktree-orchestrator/bin/activate
 python3 -m pip install .
@@ -43,6 +43,8 @@ For the plan format, configuration, capacity, and recovery, see [CLI and configu
 
 ## Install the agent skill
 
+Find AWO in both skill directories. AgentSkill.sh keeps the original listing URL. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
+
 The skill installers copy the agent instructions and bundled references. To use the `awo` executable as well, install the Python package as shown above.
 
 From a trusted local checkout:
@@ -61,7 +63,7 @@ python3 scripts/install_team.py --dry-run
 python3 scripts/install_team.py
 ```
 
-The [installation guide](references/project-bootstrap.md) covers options, backups, approved upgrades, and rollback. See [Local Herdr plugin](references/local-plugins.md) for workspace diagnostics and run status.
+After an approved project update, the updater refreshes the existing AWO-managed section of `AGENTS.md` and records the approved release tag. Use `--scope project` to include this refresh. [Installation, updates, and rollback](references/project-bootstrap.md) · [Local Herdr plugin](references/local-plugins.md)
 
 ## Move an existing Herdr Worktree Orchestrator installation
 
@@ -72,7 +74,7 @@ python3 scripts/migrate_skill.py --repo /path/to/project --scope project --dry-r
 python3 scripts/migrate_skill.py --repo /path/to/project --scope project
 ```
 
-Use `--scope global` for user-wide copies. The migration runs locally, archives the retired skill folders outside discovery, and backs up managed instruction changes. The updater shipped in release `0.0.5` selects the old skill ID, so use the migration command for that installation. The GitHub remote currently uses `EzyTeamG/herdr-worktree-orchestrator`. Changing the remote name is a separate repository owner action. [GitHub repository renaming](https://docs.github.com/en/repositories/creating-and-managing-repositories/renaming-a-repository)
+Use `--scope global` for user-wide copies. The migration runs locally, archives the retired skill folders outside discovery, and backs up managed instruction changes. The updater shipped in release `0.0.5` selects the old skill ID, so use the migration command for that installation.
 
 ## Optional Herdr TUI backend
 
@@ -91,7 +93,7 @@ The adapter uses the environment and socket inherited from Herdr TUI. Start the 
 - [Git and security](references/git-safety.md) covers checkout footprint, safe integration, and test isolation.
 - [Agent adapters](references/agent-adapters.md) links to the Codex and Claude Code CLI, configuration, and instruction guides.
 - [Project helpers](references/project-helpers.md) covers the standalone repository probe, reservation table, and optional notes board.
-- [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), and [report an issue](https://github.com/EzyTeamG/herdr-worktree-orchestrator/issues/new/choose).
+- [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), and [report an issue](https://github.com/EzyTeamG/Agent-Worktree-Orchestrator/issues/new/choose).
 
 ## License
 

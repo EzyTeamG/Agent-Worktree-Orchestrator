@@ -30,6 +30,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 ## التثبيت في مشروع
 
+تجد مهارة AWO في الدليلين. يحتفظ AgentSkill.sh برابط الإدراج الأصلي. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
+
 استنسخ هذا المستودع أو استخدم نسخة محلية موثوقة منه. من طرفية عادية، عاين أولًا مسارات التثبيت المقترحة داخل مشروع Git الذي تريد استخدام المهارة فيه.
 
 ```bash
@@ -69,6 +71,8 @@ python3 /path/to/checkout/scripts/update_skill.py \
 ```
 
 بعد الموافقة، تحفظ الأداة نسخة احتياطية من مجلدات المهارة ضمن بيانات Git، ثم تستخدم [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) وتثبّت الوسم الموافق عليه. لا تشغّل `install_project.py` من محتوى إصدار تم تنزيله. استخدم `--scope global` للتثبيت على مستوى المستخدم، أو `--agents codex` و`--agents claude` لتحديث واجهة واحدة، و`--force-check` لتجاوز مهلة 24 ساعة. إذا تغيّر الإصدار الأحدث قبل الموافقة، تتوقف الأداة وتطلب موافقة جديدة. وإذا فشل Skills CLI، تستعيد النسخة السابقة وتُبقي النسخة الاحتياطية.
+
+عند تحديث المهارة في المشروع بإصدار معتمد، تجدّد أداة التحديث قسم AWO المُدار الموجود في `AGENTS.md` وتسجّل وسم الإصدار المعتمد فيه. استخدم `--scope project` لتضمين هذا التحديث.
 
 ## بنية المستودع
 

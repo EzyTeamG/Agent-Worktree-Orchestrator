@@ -30,6 +30,8 @@ Consulta la [guía del CLI y la configuración](references/cli-and-configuration
 
 ## Instalar en un proyecto
 
+AWO está disponible en ambos directorios de skills. AgentSkill.sh conserva la URL original de la ficha. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
+
 Clona este repositorio y ejecuta el instalador indicando con `--repo` el proyecto donde quieres usar la skill. Ejecútalo desde un clon local de confianza; no descargues el archivo de instalación de un paquete de lanzamiento para ejecutarlo directamente.
 
 ```bash
@@ -62,6 +64,8 @@ python3 /path/to/checkout/scripts/update_skill.py \
 ```
 
 Tras la aprobación, el actualizador guarda una copia de seguridad de las carpetas existentes en los metadatos de Git y utiliza [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) para instalar la etiqueta aprobada. No ejecuta `install_project.py` descargado desde el archivo de lanzamiento. Usa `--scope global` para instalaciones de usuario, `--agents codex` o `--agents claude` para actualizar un solo CLI y `--force-check` para omitir la espera de 24 horas. Si la última versión cambia antes de la aprobación, se detiene y solicita una aprobación nueva. Si Skills CLI falla, restaura las carpetas anteriores y conserva la copia de seguridad.
+
+Tras una actualización de proyecto aprobada, el actualizador renueva la sección que ya gestiona AWO en `AGENTS.md` y registra la etiqueta de la versión aprobada. Usa `--scope project` para incluir este paso.
 
 ## Estructura del repositorio
 
