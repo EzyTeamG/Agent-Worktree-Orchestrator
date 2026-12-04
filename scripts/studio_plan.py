@@ -101,6 +101,12 @@ def validate(plan, roster):
         raise ValueError("worktree_limit must be an integer between 1 and 50.")
     if type(plan["parallel_implementation"]) is not bool or not isinstance(plan["tasks"], list):
         raise ValueError("Supply parallel_implementation as a boolean and tasks as a list.")
+    worker_limit = plan.get("worker_limit")
+    if "worker_limit" in plan:
+        if type(worker_limit) is not int or not 1 <= worker_limit <= 50:
+            raise ValueError("worker_limit must be an integer between 1 and 50.")
+        if worker_limit > 1 and not plan["parallel_implementation"]:
+            raise ValueError("worker_limit above 1 requires parallel_implementation and a dedicated QA worktree task.")
 
     tasks = {}
     for task in plan["tasks"]:
@@ -165,6 +171,8 @@ def validate(plan, roster):
         raise ValueError(f"{worktrees} active worktrees exceed the limit of {limit}.")
 
     available = limit - worktrees
+    worker_slots = (worker_limit - sum(task["mode"] == "worktree" and not is_qa(task, roster)
+                                       for task in active.values()) if worker_limit is not None else None)
     qa_reserved = any(is_qa(task, roster) for task in active.values())
     hold_for_qa = (
         plan["parallel_implementation"] and not qa_reserved
@@ -185,6 +193,8 @@ def validate(plan, roster):
             continue
         uses_worktree = task["mode"] == "worktree"
         is_qa_task = is_qa(task, roster)
+        if uses_worktree and not is_qa_task and worker_slots is not None and worker_slots <= 0:
+            continue
         if uses_worktree and available <= int(hold_for_qa and not is_qa_task and limit > 1):
             continue
         dispatchable.append(key)
@@ -192,6 +202,8 @@ def validate(plan, roster):
         held_paths.extend(task["paths"])
         if uses_worktree:
             available -= 1
+            if not is_qa_task and worker_slots is not None:
+                worker_slots -= 1
         if is_qa_task:
             hold_for_qa = False
 

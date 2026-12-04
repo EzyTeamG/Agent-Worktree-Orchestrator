@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Run Codex CLI, Claude Code, or both across isolated Git worktrees. The native backend runs from a regular terminal. Herdr TUI is available as an optional backend for interactive workers. The project also includes a reusable agent skill, a 50-seat Product Studio roster, and seven department skills.
+Run Codex CLI, Claude Code, or both across isolated Git worktrees. AWO uses Herdr for interactive workers when automatic selection verifies a compatible managed session. It uses Native from a regular terminal. The project also includes a reusable agent skill, a 50-seat Product Studio roster, and seven department skills.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -26,6 +26,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 ```
 
 Use the [example plan](examples/plan.json) as a template. For a real run, set `--repo` to the target Git project, set `--plan` to a plan for that project, and omit `--dry-run` when ready to dispatch workers. Review the task prompts and the check commands first. The plan validator and dry run are for preview. A real run creates worker checkouts and runs the configured checks.
+
+Set simultaneous workers per run with `worker_limit` in the plan or `--workers N` at launch. Allow capacity for the independent QA checkout and any separate integration checkout. [Worktree capacity](references/worktree-capacity.md)
 
 ```bash
 python3 -m awo run --repo /path/to/project --plan /path/to/plan.json
@@ -74,14 +76,14 @@ Use `--scope global` for user-wide copies. The migration runs locally, archives 
 
 ## Optional Herdr TUI backend
 
-From an existing Herdr TUI pane, use the backend explicitly after checking it is available:
+From an existing Herdr TUI pane, check the source workspace in a dry run. Select `--backend herdr` when the run must use Herdr, or pass `--herdr-source-workspace ID` to choose a verified primary workspace.
 
 ```bash
 python3 -m awo doctor --repo . --backend herdr
 python3 -m awo run --repo . --plan /path/to/plan.json --backend herdr --dry-run
 ```
 
-The adapter expects the environment and socket inherited from Herdr TUI. Start the lead inside Herdr when you need this backend. Never set `HERDR_ENV` yourself. Read the [Herdr CLI guide](references/herdr-cli.md) for version checks, prerequisites, and manual control and recovery.
+The adapter uses the environment and socket inherited from Herdr TUI. Start the lead inside Herdr to use this backend. Check the [Herdr CLI guide](references/herdr-cli.md) for prerequisites and recovery or [worktree placement](references/herdr-worktrees.md#confirm-project-grouping) for sidebar grouping.
 
 ## References and support
 

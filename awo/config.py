@@ -17,7 +17,7 @@ EXECUTABLE_FIELDS = ("agents.codex_bin", "agents.claude_bin", "herdr.binary")
 ENGINEERING_MODEL_FIELDS = ("agents.codex_engineering_model", "agents.claude_engineering_model")
 DEFAULTS = {
     "schema_version": 1,
-    "execution": {"backend": "native"},
+    "execution": {"backend": "auto"},
     "agents": {
         "default": "codex", "codex_bin": "codex", "claude_bin": "claude",
         "codex_engineering_model": "latest-luna", "claude_engineering_model": "sonnet",
@@ -159,7 +159,4 @@ def load_config(repo: Path, *, backend: str | None = None) -> dict:
         config["execution"]["backend"] = _choice(environment_backend, BACKENDS)
     if backend is not None:
         config["execution"]["backend"] = _choice(backend, BACKENDS)
-    capacity = config["capacity"]
-    if capacity["initial_parallelism"] > capacity["max_worktrees"]:
-        raise ValueError("capacity.initial_parallelism must not exceed capacity.max_worktrees")
     return config

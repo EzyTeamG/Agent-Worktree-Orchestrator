@@ -1,9 +1,10 @@
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 from awo import engine, git
-from awo.execution import native
+from awo.execution import herdr, native
 import test_awo_engine as fixtures
 
 
@@ -46,6 +47,71 @@ class DispatchDiagnosticsTests(unittest.TestCase):
         self.assertEqual(parallel["warnings"], [])
         self.assertEqual(checkout_list, git.worktrees(self.fixture.repo))
         self.assertFalse((common / "herdr-worktree-slots.sqlite3").exists())
+
+    def test_cto_worker_limit_overrides_legacy_cap_and_respects_qa_slot(self):
+        seats = ("EMP-008", "EMP-009", "EMP-010", "EMP-011", "EMP-012")
+        ids = [f"worker-{index}" for index in range(5)]
+        tasks = [self.fixture.task(task, seat) for task, seat in zip(ids, seats)]
+        repo, config = self.fixture.repo, self.fixture.config
+        config["capacity"]["max_worktrees"] = 6
+        plan = self.fixture.plan("cto-capacity", tasks + [self.qa(*ids)],
+                                 final_files=tuple(f"{task}.txt" for task in ids), parallel=True)
+        plan["worktree_limit"] = 6
+
+        legacy = engine.validate_plan(repo, plan, config, runnable=True)
+        self.assertEqual(legacy["worker_limit_source"], "legacy_config")
+        self.assertEqual(legacy["worker_limit"], 2)
+        self.assertEqual(legacy["dispatch_preview"]["first_wave"], ids[:2])
+
+        plan.update(worker_limit=5, worktree_limit=4)
+        constrained = engine.validate_plan(repo, plan, config, runnable=True)
+        self.assertEqual(constrained["worker_limit_source"], "plan")
+        self.assertEqual(constrained["worker_limit"], 5)
+        self.assertEqual(constrained["qa_reserved_slots"], 1)
+        self.assertEqual(constrained["implementation_worktree_limit"], 3)
+        self.assertEqual(constrained["dispatch_preview"]["first_wave"], ids[:3])
+        self.assertEqual(constrained["dispatch_preview"]["waiting"][ids[3]]["code"], "worktree_capacity")
+
+        plan["worktree_limit"] = 6
+        report = engine.run(repo, plan, config)
+        self.assertEqual(report["status"], "accepted", report)
+        self.assertEqual(report["requested_worker_limit"], 5)
+        self.assertEqual(report["worker_limit_source"], "plan")
+        self.assertEqual(report["metrics"]["peak_recorded_running_workers"], 5)
+        self.assertEqual(report["tasks"]["qa"]["status"], "verified")
+
+    def test_cto_worker_limit_validates_serial_plan_and_standalone_dispatch(self):
+        repo, config = self.fixture.repo, self.fixture.config
+        tasks = [self.fixture.task("first", "EMP-008"), self.fixture.task("second", "EMP-009")]
+        plan = self.fixture.plan("cto-serial", tasks, final_files=("first.txt", "second.txt"))
+        for invalid in (True, 0, 51, "5", None):
+            with self.subTest(worker_limit=invalid), self.assertRaisesRegex(ValueError, "between 1 and 50"):
+                engine.validate_plan(repo, {**plan, "worker_limit": invalid}, config)
+        with self.assertRaisesRegex(ValueError, "requires parallel_implementation"):
+            engine.validate_plan(repo, {**plan, "worker_limit": 2}, config)
+        preview = engine.validate_plan(repo, {**plan, "worker_limit": 1}, config, runnable=True)
+        self.assertEqual(preview["dispatchable"], ["first"])
+        self.assertEqual(preview["dispatch_preview"]["first_wave"], ["first"])
+        self.assertEqual(preview["dispatch_preview"]["warnings"], [])
+
+    def test_herdr_run_rejects_a_different_session_before_creating_worktrees(self):
+        repo, config = self.fixture.repo, self.fixture.config
+        config["execution"]["backend"] = "herdr"
+        source = {"path": "/tmp/original-session.sock", "device": 1, "inode": 2}
+        config["herdr"]["source_context"] = source
+        worktrees = git.worktrees(repo)
+        task = self.fixture.task("worker", "EMP-008")
+        plan = self.fixture.plan("session-pin", [task], final_files=("worker.txt",))
+
+        with patch.object(herdr, "_context", return_value={**source, "inode": 3}):
+            for result in (engine.run(repo, plan, config), engine.resume(repo, "session-pin")):
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(result["tasks"]["worker"]["dispatch_wait"]["code"], "herdr_context")
+                self.assertEqual(result["tasks"]["worker"]["attempts"], [])
+                self.assertNotIn(source["path"], json.dumps(result))
+
+        self.assertEqual(git.worktrees(repo), worktrees)
+        self.assertIsNone(git.ref_value(repo, "awo/session-pin/integration"))
 
     def test_report_shows_current_ownership_and_dependency_then_clears_them(self):
         owner = self.fixture.task("finishing", "EMP-008")

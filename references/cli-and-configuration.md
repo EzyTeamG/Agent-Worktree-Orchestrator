@@ -13,7 +13,7 @@ awo run --repo . --plan /path/to/plan.json --dry-run
 
 Set `--repo` to the project or an existing checkout of it. The validator checks the plan and resolves its base. The dry run also checks inputs required for dispatch. Review the Git base, repository instructions, plan, provider settings, and intended tests before using `awo run` without `--dry-run`.
 
-The `dispatch_preview` estimates the first worker assignments in `first_wave`, shows per-task delays in `waiting`, and indicates when the QA worktree is needed in `qa_worktree`. Review `warnings` for serial plans with independent work. The preview creates no worktrees or reservations. Actual scheduling rechecks capacity and dependency evidence.
+The `dispatch_preview` estimates the first worker assignments in `first_wave`, shows per-task delays in `waiting`, and indicates when the QA worktree is needed in `qa_worktree`. Review `warnings` for serial plans with independent work. Compare the requested worker and worktree limits with the effective limits before dispatch. The preview creates no worktrees or reservations. Actual scheduling rechecks capacity and dependency evidence.
 
 Validation and dry runs report `test_command_warnings` for exact argument arrays repeated inside the same baseline, final, task or dependency check list. Each warning identifies the scope, the task when applicable and the one-based positions to review. Required checks stay in the plan and execute as configured. Distinct phases can require separate observations. [Testing policy](testing-policy.md)
 
@@ -25,7 +25,7 @@ The runner layers built-in defaults, `${XDG_CONFIG_HOME:-~/.config}/awo/config.t
 schema_version = 1
 
 [execution]
-backend = "native"
+backend = "auto"
 
 [agents]
 default = "codex"
@@ -53,12 +53,24 @@ startup_timeout_seconds = 30
 request_timeout_seconds = 5
 ```
 
-- `native` is the default and works outside Herdr. Explicit `herdr` requires a compatible, reachable Herdr TUI session. Opt-in `auto` selects Herdr only when its capability check passes and uses native otherwise. The selected backend is fixed for an existing run. [Herdr CLI](herdr-cli.md)
+- The default `auto` selects Herdr in a compatible, verified managed session and uses Native outside it. Explicit `native` starts workers directly from the terminal. Explicit `herdr` requires a compatible, reachable Herdr TUI session. The selected backend is fixed for an existing run. [Herdr CLI](herdr-cli.md)
 - `agents.default` selects the default worker provider from a standalone shell. Active CTO sessions follow the [worker provider policy](#choose-worker-providers). Bare executable names resolve through `PATH`. Configure binary overrides in the user file. Relative paths resolve from that file's directory.
-- `initial_parallelism` limits simultaneous worker launches. The effective worktree budget is the lower of the plan and configuration caps and includes QA and integration. Set capacity within actual disk, host, and service limits. [Worktree capacity](worktree-capacity.md)
+- `initial_parallelism` supplies the worker limit for legacy parallel plans that omit a CTO limit. The effective worktree budget is the lower of the plan and configuration caps and includes QA and integration. Set the budget within actual disk, host, and service limits. [Worktree capacity](worktree-capacity.md)
 - `min_free_memory_mib` and `max_checkout_disk_gib` enable optional admission thresholds. Zero disables the corresponding threshold. Memory uses Linux `MemAvailable`. The checkout cap counts allocated files under this run's checkout directory. Shared Git objects and provider caches are outside that measurement.
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Retries use bounded backoff with jitter and respect numeric delay hints exposed by the provider. A delay beyond the configured timeout requires review.
 - The optional `[herdr]` settings bound agent startup and prompt acknowledgement in seconds. An ambiguous acknowledgement holds the original assignment for reconciliation. The adapter opens background workspaces and uses inherited Herdr context. Configure Herdr itself separately. [Herdr configuration](https://herdr.dev/tui/docs/configuration/)
+
+### Choose the Herdr source workspace
+
+Run from a managed Herdr pane. With Herdr selected, AWO resolves the project to its canonical Git checkout and verifies an existing source workspace or uses that checkout to open the worktree group. To select a particular primary workspace, pass its ID to `awo run` and preview the same command before launch.
+
+```bash
+awo run --repo . --plan /path/to/plan.json --herdr-source-workspace "$SOURCE_WS" --dry-run
+```
+
+`herdr_placement` identifies the source checkout path, source workspace ID when available, selector, and placement warnings. The verified source must belong to the requested repository. Herdr groups its sidebar by Git repository. See [Herdr worktree placement](herdr-worktrees.md#confirm-project-grouping) for duplicate primary rows, collapsed groups, and Git-only checkouts.
+
+Resume a Herdr run in its original session. A report with `herdr_context` identifies a session mismatch before any further dispatch. If `auto` selects Native in a Herdr-marked session because the integration or its project topology is unsupported, the preview and run report show `herdr_unavailable_reason`. Explicit Herdr or source selection requires successful verification.
 
 ### Choose worker providers
 
@@ -73,7 +85,7 @@ For a user-authorized mixed run, add `--allow-mixed-providers` to validation and
 
 ### Inherit verified lead permissions
 
-Native workers use scoped permissions by default. For a user-authorized run, `--inherit-full-access` checks the real CTO process and its full-access session before dispatch and again before resuming. Verification supports noninteractive Codex and Claude Code leads on Linux when the installed binary matches the running process and the lead explicitly started in bypass mode. AWO also checks the active session permissions. If it cannot verify the lead or the run uses Herdr, this option is rejected. A verified run passes YOLO mode to Codex workers and bypass-permissions mode to Claude Code workers as applicable. The option preserves project scope and ownership checks. [Codex CLI permissions](https://learn.chatgpt.com/docs/agent-approvals-security) · [Claude Code permission modes](https://code.claude.com/docs/en/permissions)
+Native workers use scoped permissions by default. For a user-authorized run, `--inherit-full-access` checks the real CTO process and its full-access session before dispatch and again before resuming. With `auto`, this option uses Native. Verification supports noninteractive Codex and Claude Code leads on Linux when the installed binary matches the running process and the lead explicitly started in bypass mode. AWO also checks the active session permissions. If it cannot verify the lead or the run uses Herdr, this option is rejected. A verified run passes YOLO mode to Codex workers and bypass-permissions mode to Claude Code workers as applicable. The option preserves project scope and ownership checks. [Codex CLI permissions](https://learn.chatgpt.com/docs/agent-approvals-security) · [Claude Code permission modes](https://code.claude.com/docs/en/permissions)
 
 Full-access verification currently requires a local Linux CTO process. For Claude Code, AWO requires a headless lead whose launch options and session record agree on bypass permissions. Use scoped workers from an interactive Claude Code session.
 
@@ -98,6 +110,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 | --- | --- |
 | `run` | Unique run ID. Use it with `status`, `report`, `answer`, `resume`, `stop`, and `cleanup`. |
 | `worktree_limit` | Plan capacity between 1 and 50, further limited by the runner configuration and open reservations. |
+| `worker_limit` | Optional CTO limit for simultaneous implementation workers, between 1 and 50. Use parallel implementation for a limit above one. |
 | `parallel_implementation` | Enables parallel implementation and requires a dedicated QA assignment. |
 | `base_sha` | Optional starting commit. Review the selected Git base before launch. |
 | `goal` | Optional text describing the CEO's intended outcome for the project. Keep secrets out of the goal. |
@@ -108,6 +121,17 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 A task specifies `id`, `product`, `seat`, `monitor`, `mode`, `status`, `needs`, and `writes`. Use literal repository-relative paths or directories for `writes`, and task IDs for `needs`. Start a new run with queued worktree tasks. Add a `prompt`, focused `checks`, and optional `provider` (`codex` or `claude`) to implementation tasks. The runner checks ownership before collecting worker changes on the assigned branch. Coordination tasks using `pane` mode require a human handoff. [Product Studio operations](studio-operations.md)
 
 A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. A QA assignment without commands or with the exact `final_checks` command list shares the final check observation on that candidate. Required intermediate and final checks retain separate receipts. Reserve time for independent human or agent review when project policy or the task calls for it.
+
+### Choose simultaneous workers
+
+The CTO sets `worker_limit` in the plan. Pass `--workers N` to override the count for the launch or to preview the override. Choose a count that fits the independent ready work and verified resources. Five workers need at least six available worktree slots in a parallel plan with one reservation for QA. [Worktree capacity](worktree-capacity.md)
+
+```bash
+awo plan validate --repo . --file /path/to/plan.json --workers 5
+awo run --repo . --plan /path/to/plan.json --workers 5 --dry-run
+```
+
+Compare `requested_worker_limit`, `worker_limit`, `worker_limit_source`, `requested_worktree_limit`, `worktree_limit`, `implementation_worktree_limit`, and `qa_reserved_slots` in the preview or report. The worker limit can come from the plan, legacy configuration, or the single-worker rule for serial plans. Actual admissions also depend on active reservations, task dependencies, disjoint ownership, and host capacity.
 
 ### Dispatch using evidence
 
@@ -148,7 +172,7 @@ awo plan export --repo . --run my-run
 awo plan repair --repo . --run my-run --file revised.json --expect-revision 1
 ```
 
-Copy the exported `plan` object into the input file and use the exported `revision` in the command. The repair previews by default. Add `--apply` when the CEO authorizes the change and the supervisor lock is available. The revision preserves the run base, permissions, assigned worktrees, started assignments, and required checks. Resume separately to execute the revised work. [CEO plan repair procedure](orchestration.md#repair-the-current-project-plan-and-goal)
+Copy the exported `plan` object into the input file and use the exported `revision` in the command. The repair previews by default. Add `--apply` when the CEO authorizes the change and the supervisor lock is available. Change `worker_limit` to adjust concurrency or raise `worktree_limit` up to the run's configured cap. A lower worker limit takes effect as existing workers finish. The revision preserves the run base, permissions, assigned worktrees, started assignments, and required checks. Resume separately to execute the revised work. [CEO plan repair procedure](orchestration.md#repair-the-current-project-plan-and-goal)
 
 ## Handle worker input
 

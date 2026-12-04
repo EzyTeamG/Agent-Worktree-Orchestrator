@@ -64,6 +64,7 @@ class PlanRepairTests(unittest.TestCase):
         return report
 
     def test_preview_and_apply_goal_and_split_preserve_existing_work(self):
+        self.fixture.config["capacity"]["max_worktrees"] = 4
         before = self.waiting_run()
         exported = self.export()
         self.assertEqual(exported["run"], self.run_id)
@@ -79,13 +80,16 @@ class PlanRepairTests(unittest.TestCase):
         qa.pop("prompt")
         qa["writes"] = []
         revised["tasks"].append(qa)
-        revised["parallel_implementation"] = True
+        revised.update(parallel_implementation=True, worker_limit=3, worktree_limit=4)
 
         saved = self.store.state_file.read_bytes()
         reserved = git.reservation(self.repo, "list")["slots"]
         code, output, errors = self.repair(revised)
         self.assertEqual((code, errors), (0, ""))
-        self.assertTrue(json.loads(output))
+        preview = json.loads(output)
+        self.assertEqual(preview["worker_limit"], 3)
+        self.assertEqual(preview["implementation_worktree_limit"], 3)
+        self.assertEqual(preview["qa_reserved_slots"], 1)
         self.assertEqual(self.store.state_file.read_bytes(), saved)
         self.assertEqual(git.reservation(self.repo, "list")["slots"], reserved)
         self.assertFalse((self.fixture.fixtures / "handoff.starts").exists())
@@ -97,6 +101,8 @@ class PlanRepairTests(unittest.TestCase):
         self.assertEqual(after["plan"]["goal"], revised["goal"])
         self.assertEqual(after["plan"]["final_checks"], original_checks)
         state = engine.status(self.repo, self.run_id)
+        self.assertEqual(state["worker_limit_source"], "plan")
+        self.assertEqual(state["worktree_limit"], 4)
         self.assertEqual(state["candidate_sha"], before["candidate_sha"])
         self.assertEqual(before["tasks"]["delivery"]["dispatch_wait"]["task"], "question")
         self.assertNotIn("dispatch_wait", state["tasks"]["delivery"])
@@ -115,6 +121,8 @@ class PlanRepairTests(unittest.TestCase):
         self.assertEqual((code, errors), (0, ""))
         final = json.loads(output)
         self.assertEqual(final["status"], "accepted", final)
+        self.assertEqual(final["worker_limit"], 3)
+        self.assertEqual(final["implementation_worktree_limit"], 3)
         self.assertEqual(final["tasks"]["handoff"]["status"], "integrated")
         self.assertEqual(final["tasks"]["qa"]["status"], "verified")
         self.assertEqual(final["metrics"]["peak_recorded_running_workers"], 2)
@@ -133,6 +141,8 @@ class PlanRepairTests(unittest.TestCase):
             "checks removed": lambda plan: plan.update(final_checks=[]),
             "provider widened": lambda plan: plan["tasks"][2].update(provider="claude"),
             "base moved": lambda plan: plan.update(base_sha=new_base),
+            "worktree budget reduced": lambda plan: plan.update(worktree_limit=2),
+            "worktree budget above the configured maximum": lambda plan: plan.update(worktree_limit=4),
         }
         for change, revise in candidates.items():
             with self.subTest(change=change):

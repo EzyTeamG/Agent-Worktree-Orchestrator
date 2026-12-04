@@ -4,7 +4,7 @@
 
 ## Use the backend
 
-The native backend is the default. Choose Herdr explicitly for interactive agents in an existing Herdr TUI session:
+Automatic backend selection uses Herdr in a verified compatible Herdr TUI session and Native from a regular terminal. Use `--backend herdr` when Herdr is required for the run.
 
 ```bash
 awo doctor --repo . --backend herdr
@@ -13,7 +13,7 @@ awo run --repo . --plan /path/to/plan.json --backend herdr --dry-run
 
 The adapter checks for an inherited `HERDR_ENV=1`, a responsive inherited local socket, and a compatible Herdr TUI client and server at version 0.9.5 or newer. Start the lead from an actual Herdr pane. Never set `HERDR_ENV` yourself. Use `herdr --version`, `herdr --skill`, and the installed command help for your version. Herdr App/herdr-core has its own runtime.
 
-The runner creates and reserves the Git checkout. The adapter prefers the verified source workspace of the calling pane for the target repository. It opens a dedicated worktree workspace without taking focus and checks the live workspace, tab, pane, terminal, and checkout before dispatch. Review trust or permission requests in the pane under the project's rules. The runner verifies Git and QA evidence after the agent settles.
+The runner creates and reserves the Git checkout. The adapter verifies the primary checkout and its source workspace before opening a dedicated worker space. Use `--herdr-source-workspace ID` to select a verified primary workspace in the current Herdr session. AWO opens the worker in the background and checks the live workspace, tab, pane, terminal, and checkout before dispatch. Review trust or permission requests in the pane under the project's rules. The runner verifies Git and QA evidence after the agent settles. [Inspect Herdr worktree placement](herdr-worktrees.md#confirm-project-grouping)
 
 If Codex shows a first-use review for the Herdr integration hook, complete the review in a Codex pane before launching an AWO run. Check the hook's source before approving it.
 

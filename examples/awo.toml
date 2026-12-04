@@ -1,7 +1,7 @@
 schema_version = 1
 
 [execution]
-backend = "native"
+backend = "auto"
 
 [agents]
 default = "codex"
@@ -13,7 +13,6 @@ claude_engineering_model = "sonnet"
 
 [capacity]
 max_worktrees = 4
-initial_parallelism = 2
 min_free_disk_gib = 5
 min_free_memory_mib = 0
 max_checkout_disk_gib = 0

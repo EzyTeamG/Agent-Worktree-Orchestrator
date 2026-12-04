@@ -4,6 +4,14 @@
 
 Read this reference only when creating, opening, listing, or removing Herdr worktrees, or when checkout grouping and worktree errors need clarification.
 
+## Confirm project grouping
+
+In a managed Herdr pane, preview the run with `awo run --dry-run` and inspect `herdr_placement`. AWO verifies the source against the canonical primary Git checkout before creating worker workspaces. To choose a primary workspace in the current Herdr session, pass `--herdr-source-workspace ID`. When Herdr has no source workspace for the project, AWO uses the verified primary checkout path and Herdr can establish the project group while opening the first worker. The report identifies the source and worker workspace when known. Resume in the same Herdr session so IDs resolve to the verified spaces.
+
+Herdr 0.9.5 groups sidebar rows by Git repository key. With multiple primary rows for the same repository, Herdr displays those rows before the linked worktrees. A collapsed group can hide a background worker because AWO opens it with `--no-focus`. Expand the group or inspect the reported workspace ID and `herdr worktree list` to verify membership. Herdr controls sidebar ordering and collapse state. [Herdr worktree group rendering](https://github.com/herdrdev/herdr/blob/v0.9.5/src/client/shell/sidebar.rs#L458-L550)
+
+A Native worker checkout and a QA checkout used only for local check commands can exist in Git without a Herdr workspace. Compare the run's backend with the Git and Herdr inventories when checking visibility. [Backend selection](cli-and-configuration.md#configure-execution)
+
 ## Create or open a checkout
 
 Reserve the exact checkout path before assigning a parallel worker. Read `git worktree list --porcelain` and `herdr workspace list`. Choose the project source by its workspace ID, and confirm that Herdr resolves it to the expected Git repository. If the calling pane is a linked worktree, use the parent ID returned by the inventory. If no source workspace exists, pass the verified main checkout with `--cwd`.
