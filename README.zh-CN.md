@@ -32,7 +32,16 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 两个技能目录均收录了 AWO。AgentSkill.sh 沿用原有的收录页面地址。 [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-克隆本仓库，然后运行安装脚本，并将 `--repo` 指向要使用该技能的项目。请从可信的本地克隆运行；不要下载发行包后直接执行其中的安装脚本。
+在项目目录中使用 Skills CLI 安装 AWO 主技能。
+
+```bash
+npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
+  --skill agent-worktree-orchestrator
+```
+
+Skills.sh 根据 Skills CLI 上报的匿名遥测数据统计安装量。 [Skills.sh 如何统计安装量](https://www.skills.sh/docs/faq)
+
+如需从本地安装技能或关联项目说明，请从可信的本地克隆运行安装脚本，并将 `--repo` 指向目标项目。
 
 ```bash
 python3 /path/to/checkout/scripts/install_project.py \
@@ -42,6 +51,8 @@ python3 /path/to/checkout/scripts/install_project.py \
 默认情况下，脚本会把技能分别复制到 `.agents/skills/`（Codex）和 `.claude/skills/`（Claude Code）。可用 `--agents codex` 或 `--agents claude` 只选择一个 CLI。添加 `--link-instructions` 可在保留现有内容的前提下，将可选的简短说明追加到 `AGENTS.md`，并让 `CLAUDE.md` 导入该文件。使用 `--dry-run` 可预览变更。
 
 安装后，可按需启动新的 Codex 或 Claude 会话，再让智能体使用 `agent-worktree-orchestrator`。
+
+如需为当前用户安装主技能和七个部门的技能，请参阅 [Product Studio 技能套件安装指南](references/project-bootstrap.md#install-the-studio-bundle-for-your-user)。
 
 ## 迁移旧版安装
 

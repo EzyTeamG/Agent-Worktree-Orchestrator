@@ -32,7 +32,16 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 দুটি স্কিল ডিরেক্টরিতেই AWO পাওয়া যায়। AgentSkill.sh তালিকার পুরোনো ঠিকানাটি রেখেছে। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-এই রিপোজিটরি clone করুন, তারপর `--repo`-তে সেই প্রকল্পের পথ দিয়ে ইনস্টলার চালান যেখানে স্কিলটি ব্যবহার করতে চান। বিশ্বাসযোগ্য স্থানীয় clone থেকে চালান; রিলিজ আর্কাইভ থেকে ইনস্টলার ডাউনলোড করে সরাসরি চালাবেন না।
+প্রজেক্টের ডিরেক্টরি থেকে Skills CLI দিয়ে মূল AWO স্কিলটি ইনস্টল করুন।
+
+```bash
+npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
+  --skill agent-worktree-orchestrator
+```
+
+ইনস্টল গণনা করতে Skills.sh বেনামি টেলিমেট্রি ব্যবহার করে, যা Skills CLI থেকে আসে। [Skills.sh কীভাবে ইনস্টল গণনা করে](https://www.skills.sh/docs/faq)
+
+স্থানীয়ভাবে ইনস্টল করতে বা প্রজেক্টের নির্দেশনা যুক্ত করতে, বিশ্বাসযোগ্য স্থানীয় clone থেকে ইনস্টলার চালান। `--repo`-তে সেই প্রজেক্টের পথ দিন যেখানে স্কিলটি ব্যবহার করতে চান।
 
 ```bash
 python3 /path/to/checkout/scripts/install_project.py \
@@ -42,6 +51,8 @@ python3 /path/to/checkout/scripts/install_project.py \
 ডিফল্টভাবে, ইনস্টলার স্কিলটি `.agents/skills/` (Codex) এবং `.claude/skills/` (Claude Code)—দুই জায়গাতেই কপি করে। একটি CLI বেছে নিতে `--agents codex` অথবা `--agents claude` ব্যবহার করুন। `--link-instructions` যোগ করলে বিদ্যমান লেখা অক্ষত রেখে ঐচ্ছিক সংক্ষিপ্ত নির্দেশ `AGENTS.md`-তে যুক্ত হয় এবং `CLAUDE.md` থেকে সেটি import হয়। পরিবর্তন আগে দেখতে `--dry-run` ব্যবহার করুন।
 
 ইনস্টলেশনের পর প্রয়োজনে নতুন Codex বা Claude সেশন খুলে কাজটির জন্য `agent-worktree-orchestrator` স্কিলটি ব্যবহার করতে বলুন।
+
+মূল স্কিল এবং সাতটি বিভাগের স্কিল ব্যবহারকারী পর্যায়ে ইনস্টল করতে [Product Studio বান্ডেল ইনস্টল করার নির্দেশিকা](references/project-bootstrap.md#install-the-studio-bundle-for-your-user) দেখুন।
 
 ## আগের ইনস্টলেশন স্থানান্তর
 

@@ -32,7 +32,16 @@ Consulta la [guía del CLI y la configuración](references/cli-and-configuration
 
 AWO está disponible en ambos directorios de skills. AgentSkill.sh conserva la URL original de la ficha. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-Clona este repositorio y ejecuta el instalador indicando con `--repo` el proyecto donde quieres usar la skill. Ejecútalo desde un clon local de confianza; no descargues el archivo de instalación de un paquete de lanzamiento para ejecutarlo directamente.
+Desde el directorio del proyecto, instala la skill principal de AWO con Skills CLI.
+
+```bash
+npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
+  --skill agent-worktree-orchestrator
+```
+
+Skills.sh usa telemetría anónima de Skills CLI para contabilizar las instalaciones. [Cómo cuenta Skills.sh las instalaciones](https://www.skills.sh/docs/faq)
+
+Para instalar desde un clon local de confianza o vincular las instrucciones del proyecto, ejecuta el instalador con `--repo` apuntando al proyecto donde quieres usar la skill.
 
 ```bash
 python3 /path/to/checkout/scripts/install_project.py \
@@ -42,6 +51,8 @@ python3 /path/to/checkout/scripts/install_project.py \
 De forma predeterminada, el instalador copia la skill en `.agents/skills/` (Codex) y `.claude/skills/` (Claude Code). Usa `--agents codex` o `--agents claude` para elegir solo uno. Añade `--link-instructions` para agregar la directiva breve opcional a `AGENTS.md` e importar ese archivo desde `CLAUDE.md`, conservando el contenido existente. Usa `--dry-run` para previsualizar los cambios.
 
 Tras la instalación, inicia una nueva sesión de Codex o Claude si hace falta y pide al agente que use `agent-worktree-orchestrator`.
+
+Para instalar la skill principal y las de los siete departamentos para tu usuario, consulta la [guía de instalación del paquete Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
 
 ## Migrar una instalación anterior
 

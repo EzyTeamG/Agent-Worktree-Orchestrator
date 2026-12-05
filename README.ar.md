@@ -32,7 +32,16 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 تجد مهارة AWO في الدليلين. يحتفظ AgentSkill.sh برابط الإدراج الأصلي. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-استنسخ هذا المستودع أو استخدم نسخة محلية موثوقة منه. من طرفية عادية، عاين أولًا مسارات التثبيت المقترحة داخل مشروع Git الذي تريد استخدام المهارة فيه.
+من داخل مجلد مشروعك، ثبّت مهارة AWO الرئيسية عبر Skills CLI.
+
+```bash
+npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
+  --skill agent-worktree-orchestrator
+```
+
+يستخدم Skills.sh بيانات قياس مجهولة الهوية من Skills CLI لاحتساب عمليات التثبيت. [كيف يحتسب Skills.sh عمليات التثبيت](https://www.skills.sh/docs/faq)
+
+لتثبيت المهارة من نسخة محلية موثوقة أو لربط تعليمات المشروع، عاين أولًا مسارات التثبيت المقترحة داخل مشروع Git.
 
 ```bash
 python3 /path/to/checkout/scripts/install_project.py \
@@ -49,6 +58,8 @@ python3 /path/to/checkout/scripts/install_project.py \
 افتراضياً، تنسخ الأداة المهارة إلى `.agents/skills/` (Codex) و`.claude/skills/` (Claude Code). اختر أداة واحدة باستخدام `--agents codex` أو `--agents claude`. أضف `--link-instructions` لإلحاق توجيه مختصر اختياري بملف `AGENTS.md` واستيراده من `CLAUDE.md` مع الحفاظ على المحتوى الموجود.
 
 بعد التثبيت، ابدأ جلسة Codex أو Claude جديدة عند الحاجة، ثم اطلب من الوكيل استخدام `agent-worktree-orchestrator` للمهمة.
+
+لتثبيت المهارة الرئيسية ومهارات الأقسام السبعة على مستوى المستخدم، اتّبع [دليل تثبيت حزمة Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
 
 ## ترحيل تثبيت سابق
 
