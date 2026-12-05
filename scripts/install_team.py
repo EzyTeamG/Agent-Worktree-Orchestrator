@@ -9,6 +9,17 @@ from tempfile import TemporaryDirectory, mkdtemp
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 NAME = "agent-worktree-orchestrator"
 LEGACY_NAME = "herdr-worktree-orchestrator"
+DEPARTMENT_GUIDES = {"studio-cto-office": Path("references/technical-research.md")}
+
+
+def bundled_guide(source):
+    relative = DEPARTMENT_GUIDES.get(source.stem)
+    if relative is None:
+        return None
+    guide = source.parent / relative
+    if not guide.is_file() or guide.resolve() != guide:
+        raise ValueError(f"The department skill guide must be a regular file in the local distribution: {guide}")
+    return guide
 
 
 def stage_copy(source, staged):
@@ -29,6 +40,11 @@ def stage_copy(source, staged):
     else:
         staged.mkdir()
         shutil.copyfile(source, staged / "SKILL.md")
+        guide = bundled_guide(source)
+        if guide is not None:
+            destination = staged / guide.relative_to(source.parent)
+            destination.parent.mkdir(parents=True)
+            shutil.copyfile(guide, destination)
 
 
 def install(source, target, backup_root, replace):
@@ -104,6 +120,8 @@ def main():
                      if (target.exists() or target.is_symlink()) and target.resolve() != source.resolve()]
         if conflicts and not args.replace and not args.dry_run:
             raise FileExistsError("Existing skills. Review and use --replace to upgrade:\n" + "\n".join(conflicts))
+        for source in team_skills:
+            bundled_guide(source)
         for source, target in copies:
             if args.dry_run:
                 print(target)

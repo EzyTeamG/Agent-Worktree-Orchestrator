@@ -10,6 +10,8 @@ The CEO controls priorities, budget authorization and external commitments. CTO 
 
 For material decisions, capture the CTO decision card and its evidence in the task ledger. Link the architecture decision record when applicable. Use the decision cards, specialist assignment and measured concurrency pilot in [Leadership in practice](leadership-in-practice.md).
 
+Give EMP-003 ownership of a technical investigation when tool behavior, an incident, or a choice of architecture requires evidence for a CTO decision. Record the decision question and case ID in the existing task ledger. Research and routine engineering can proceed together when the decision does not block an assignment. Attach the investigation's conclusion and evidence to the affected decision or ticket before releasing work that depends on it. [Technical research protocol](../assets/team-skills/references/technical-research.md)
+
 ## Department skills
 
 | Department | Seats | Skill |
