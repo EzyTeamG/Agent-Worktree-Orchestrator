@@ -45,9 +45,18 @@ For the plan format, configuration, capacity, and recovery, see [CLI and configu
 
 Find AWO in both skill directories. AgentSkill.sh keeps the original listing URL. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
+From your project directory, install the main skill with Skills CLI.
+
+```bash
+npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
+  --skill agent-worktree-orchestrator
+```
+
+Skills.sh uses anonymous telemetry from Skills CLI to count installs. [How Skills.sh counts installs](https://www.skills.sh/docs/faq)
+
 The skill installers copy the agent instructions and bundled references. To use the `awo` executable as well, install the Python package as shown above.
 
-From a trusted local checkout:
+For a local installation or to link project instructions, run the project installer from a trusted checkout.
 
 ```bash
 python3 scripts/install_project.py --repo /path/to/project --dry-run
@@ -63,7 +72,21 @@ python3 scripts/install_team.py --dry-run
 python3 scripts/install_team.py
 ```
 
-After an approved project update, the updater refreshes the existing AWO-managed section of `AGENTS.md` and records the approved release tag. Use `--scope project` to include this refresh. [Installation, updates, and rollback](references/project-bootstrap.md) · [Local Herdr plugin](references/local-plugins.md)
+## Check and approve a skill update
+
+From a trusted checkout, check the latest stable release.
+
+```bash
+python3 scripts/update_skill.py --repo /path/to/project --scope project --check-only
+```
+
+After reviewing the release notes, replace `APPROVED_TAG` with the exact tag you approve.
+
+```bash
+python3 scripts/update_skill.py --repo /path/to/project --scope project --approved-version APPROVED_TAG
+```
+
+The updater backs up the installed skill and invokes Skills CLI to install the approved stable tag. With `--scope project`, it refreshes the existing AWO-managed section of `AGENTS.md` and records the tag. Use `--scope global` for a user-wide installation. [Installation, updates, and rollback](references/project-bootstrap.md) · [Local Herdr plugin](references/local-plugins.md)
 
 ## Move an existing Herdr Worktree Orchestrator installation
 

@@ -32,7 +32,16 @@ Consultez le [guide des commandes et de la configuration](references/cli-and-con
 
 AWO figure dans les deux répertoires de compétences. AgentSkill.sh conserve l’URL d’origine de la fiche. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-Clonez ce dépôt, puis lancez l’installateur en indiquant avec `--repo` le chemin du projet où vous souhaitez utiliser la compétence. Utilisez un clone local de confiance ; ne téléchargez pas l’installateur depuis une archive de version pour l’exécuter directement.
+Depuis le dossier de votre projet, installez la compétence principale d’AWO avec Skills CLI.
+
+```bash
+npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
+  --skill agent-worktree-orchestrator
+```
+
+Skills.sh utilise les données de télémétrie anonymes de Skills CLI pour compter les installations. [Comment Skills.sh compte les installations](https://www.skills.sh/docs/faq)
+
+Pour installer la compétence depuis un clone local de confiance ou lier les instructions du projet, lancez l’installateur et indiquez avec `--repo` le chemin du projet cible.
 
 ```bash
 python3 /path/to/checkout/scripts/install_project.py \
@@ -42,6 +51,8 @@ python3 /path/to/checkout/scripts/install_project.py \
 Par défaut, l’installateur copie la compétence dans `.agents/skills/` (Codex) et `.claude/skills/` (Claude Code). Utilisez `--agents codex` ou `--agents claude` pour n’en choisir qu’un. Ajoutez `--link-instructions` pour ajouter la courte directive facultative à `AGENTS.md` et importer ce fichier depuis `CLAUDE.md`, tout en conservant le contenu existant. Utilisez `--dry-run` pour prévisualiser les changements.
 
 Après l’installation, démarrez une nouvelle session Codex ou Claude si nécessaire et demandez à l’agent d’utiliser `agent-worktree-orchestrator`.
+
+Pour installer la compétence principale et celles des sept départements pour votre compte, consultez le [guide d’installation du pack Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
 
 ## Migrer une installation existante
 
