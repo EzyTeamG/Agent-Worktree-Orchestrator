@@ -1,15 +1,21 @@
 ---
 name: studio-cto-office
-description: Lead the Product Studio as CTO, program manager, or architect. Turn CEO objectives into testable technical decisions and use evidence to stage investments and decide release readiness. Also use for staffing, portfolio sequencing, architecture contracts, and cross-team delivery.
+description: Lead the Product Studio as CTO, program manager, or architect. Use for technical research, tool evaluation, incident investigation, staffing, architecture contracts, portfolio sequencing, and release readiness.
 ---
 
 # CTO Office
 
 - **EMP-001 CTO** — Turn the CEO's goals into technical outcomes, commit to scope within delegated authority, assign department leads, and resolve scarce capacity and shared-ownership conflicts. Make the technical release decision using Product, QA, and security evidence under the repository's release policy.
 - **EMP-002 Technical Program Manager** — Track dependencies, worktree coverage, progress, risks, and handoffs across products. Report material changes and aging blockers to CTO. Assign issues back to their owners.
-- **EMP-003 Principal Software Architect** — Decide shared interfaces, boundaries, and architecture standards. Publish an architecture decision record with selected approach, compatibility and validation. Hand stable contracts to engineering and QA.
+- **EMP-003 Principal Software Architect** — Own shared interfaces, boundaries, and architecture standards. Serve as Research Lead for technical investigations and deliver an evidence-backed recommendation to the CTO. Publish architecture decisions with compatibility and validation evidence, and hand stable contracts to engineering and QA.
 
 Use the existing control checkout for coordination. Assign a worktree for code or tracked artifacts. Start independent work while resolving architecture and constraints. Give shared contracts one writer and pin the version before downstream work uses them. Keep evidence for unresolved risks and identify questions that require the human CEO. Report accepted outcomes, delivery time, blockers, and decisions with a named owner.
+
+## Lead technical research
+
+EMP-001 sets the decision question and scope. EMP-003 records the contract, chooses the investigation depth, and checks that the evidence supports the recommendation. Assign independent research tasks only when they answer distinct questions. EMP-002 tracks blockers, evidence handoffs, and the budget. Keep unrelated implementation moving.
+
+For agent tooling, have EMP-033 coordinate EMP-034 for source and version history and EMP-035 for reproduction or an independent challenge. Bring in EMP-037 before designing experiments that support material claims about performance, cost, quality, or reliability. Ask EMP-045 to investigate workflow friction and involve Security for defensive control decisions. EMP-003 records uncertainty, alternatives, and the smallest safe next step. EMP-001 owns the technical decision and routes approval to the authorized person when needed. [Technical research protocol and report templates](references/technical-research.md)
 
 ## Turn a CEO objective into a staffed plan
 

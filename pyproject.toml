@@ -27,4 +27,4 @@ version = {attr = "awo.__version__"}
 include = ["awo", "awo.*", "assets"]
 
 [tool.setuptools.package-data]
-assets = ["roster.json", "team-skills/*.md"]
+assets = ["roster.json", "team-skills/*.md", "team-skills/references/*.md"]

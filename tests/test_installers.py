@@ -82,6 +82,34 @@ class InstallerTests(unittest.TestCase):
     def test_team_install_excludes_local_files_and_symlinks(self):
         self.check_install("install_team.py", "--home", self.root / "home")
 
+    def add_cto_skill(self):
+        team = Path("assets/team-skills")
+        (self.source / team / "studio-role-6.md").unlink()
+        for relative in ("studio-cto-office.md", "references/technical-research.md"):
+            self.write_source_file(team / relative, (REPOSITORY / team / relative).read_text(encoding="utf-8"))
+        return self.source / team / "references/technical-research.md"
+
+    def test_team_install_resolves_cto_research_guide_in_both_agents(self):
+        guide = self.add_cto_skill()
+        home = self.root / "home"
+        result = self.run_installer("install_team.py", "--home", home)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for agent in (".agents", ".claude"):
+            with self.subTest(agent=agent):
+                skills = home / agent / "skills"
+                cto = skills / "studio-cto-office"
+                reference = "references/technical-research.md"
+                self.assertIn(f"]({reference})", (cto / "SKILL.md").read_text(encoding="utf-8"))
+                self.assertEqual((cto / reference).read_bytes(), guide.read_bytes())
+                self.assertEqual(len(list(skills.glob("*/SKILL.md"))), 8)
+
+    def test_team_install_rejects_symlinked_department_guide(self):
+        guide = self.add_cto_skill()
+        external = guide.rename(self.root / "external.md")
+        guide.symlink_to(external)
+        self.check_team_install_rejects_symlinks()
+
     def test_team_install_rejects_symlinked_department_skill(self):
         private_role = self.root / "local-role.md"
         private_role.write_text("Local fixture marker\n", encoding="utf-8")
