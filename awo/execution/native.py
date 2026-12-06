@@ -1,8 +1,11 @@
 """Launch and reconcile a supervised Linux process without a terminal backend."""
 
+from collections import deque
+from hashlib import sha256
 import json
 import math
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -18,13 +21,19 @@ from awo.agents import stdin_command, valid_model_id, valid_session_id
 _TERMINAL = ("succeeded", "failed", "cancelled")
 _COMPLETION_EVENTS = ("result.success", "turn.completed", "check.exit")
 _FAILURE_KINDS = (
-    "auth", "check_failed", "launch_error", "missing_receipt", "permission", "provider_error", "session_unavailable",
-    "rate_limit", "supervisor_error", "timeout",
+    "auth", "check_environment_error", "check_failed", "launch_error", "missing_receipt", "permission",
+    "provider_error", "session_unavailable", "rate_limit", "supervisor_error", "timeout",
 )
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _MAX_LINE = 1024 * 1024
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 _STOP_GRACE = 0.5
+_ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+_DURATION = re.compile(rb"(\b(?:in|took) )\d+(?:\.\d+)?s\b")
+_CHECK_ENVIRONMENT_ERROR = re.compile(
+    rb"^(?:\S+: No module named\b|ModuleNotFoundError:|ERROR: unrecognized arguments\b|PermissionError:)",
+    re.IGNORECASE,
+)
 _LAUNCHER = (
     "import sys; sys.path.insert(0, sys.argv[1]); "
     "from awo.execution.native import _worker; _worker()"
@@ -86,6 +95,9 @@ def _terminal(job: Path) -> dict:
             sanitized[key] = result[key]
     if type(result.get("exit_code")) is int:
         sanitized["exit_code"] = result["exit_code"]
+    digest = result.get("diagnostic_sha256")
+    if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
+        sanitized["diagnostic_sha256"] = digest
     if valid_session_id(result.get("session_id")):
         sanitized["session_id"] = result["session_id"]
     if valid_model_id(result.get("reported_model")):
@@ -269,6 +281,8 @@ class _Observation:
 
     def __init__(self, provider: str):
         self.provider = provider
+        self.check_lines = {name: deque(maxlen=12) for name in ("stdout", "stderr")} if provider == "check" else None
+        self.check_environment_error = False
         self.session_id = None
         self.reported_model = None
         self.completion = None
@@ -282,6 +296,12 @@ class _Observation:
 
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
+            line = _ANSI.sub(b"", line[-2048:]).strip()
+            if _CHECK_ENVIRONMENT_ERROR.match(line):
+                self.check_environment_error = True
+            normalized = _DURATION.sub(rb"\1<elapsed>", line).split()
+            if normalized:
+                self.check_lines[stream].append(b" ".join(normalized))
             return
         if stream == "stderr":
             message = line.decode(errors="replace")
@@ -360,7 +380,12 @@ class _Observation:
         if self.provider == "check":
             if exit_code == 0:
                 return {"status": "succeeded", "exit_code": exit_code, "completion_event": "check.exit"}
-            return {"status": "failed", "exit_code": exit_code, "failure_kind": "check_failed"}
+            kind = "check_environment_error" if self.check_environment_error else "check_failed"
+            failure = {"status": "failed", "exit_code": exit_code, "failure_kind": kind}
+            if any(self.check_lines.values()):
+                streams = [b"\n".join(lines) for lines in self.check_lines.values()]
+                failure["diagnostic_sha256"] = sha256(b"\0".join(streams)).hexdigest()
+            return failure
         if self.completion and not self.failure and exit_code == 0:
             return {"status": "succeeded", "exit_code": exit_code, "completion_event": self.completion}
         failure = self.failure or self.failure_hint

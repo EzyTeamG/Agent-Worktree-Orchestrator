@@ -122,6 +122,8 @@ A task specifies `id`, `product`, `seat`, `monitor`, `mode`, `status`, `needs`, 
 
 Set an optional `title` of 1–48 printable characters without leading or trailing whitespace. Herdr displays it alongside the task ID for easy scanning. Set `retire_after_integration` to `true` on an implementation worktree task to opt in to early cleanup. [Herdr worker labels](herdr-cli.md#follow-worker-status-in-herdr) · [Early cleanup](#retire-an-integrated-tasks-worktree)
 
+Set `repair_attempts` to `1` or `2` on an implementation worktree task with focused `checks` to budget guided repair under scoped Native execution. The default is `0`. Provider rate-limit retries use the separate supervision policy. [Agent recovery](agent-recovery.md)
+
 A QA assignment uses a QA seat and an empty `writes` list. Its explicit `checks`, if supplied, run in the dedicated QA checkout on the final candidate. A QA assignment without commands or with the exact `final_checks` command list shares the final check observation on that candidate. Required intermediate and final checks retain separate receipts. Reserve time for independent human or agent review when project policy or the task calls for it.
 
 ### Choose simultaneous workers
@@ -144,7 +146,7 @@ Use `dependency_gates` to name the condition for a specific ID already listed in
 | Gate | Evidence required from the producer |
 | --- | --- |
 | `contract_verified` | `contract_paths` names regular tracked files on the run's base SHA. `contract_checks` verify the published contract in the QA checkout before implementation starts. Publish a new base for an incompatible revision. Planned writes over any of these paths are rejected. |
-| `handoff_verified` | `handoff_checks` verify the producer's collected commit. The consumer starts from a checkout that contains that pin while the producer's task checks can continue. The consumer can integrate after all its producers integrate. |
+| `handoff_verified` | `handoff_checks` verify the producer's collected commit. The consumer starts from a checkout that contains that pin. Producers with a positive `repair_attempts` budget finish their task checks before publishing the handoff. For other producers the task checks can continue after the handoff. The consumer can integrate after all its producers integrate. |
 | `integrated` | The producer's changes exist in the local integration candidate. The runner records the producer's integration SHA as evidence. |
 | `accepted` | `acceptance_checks` run in the independent QA checkout on the producer's integrated candidate. This is scoped acceptance for that dependency. The completed run still requires its final checks. |
 
@@ -162,6 +164,8 @@ awo stop --repo . --run my-run
 Without `--run`, `status` and `report` list recorded runs. A report shows the candidate SHA, dependency pins, gate receipts, check exit status and duration, and whether QA accepted the run. A configured engineering assignment reports the model ID or provider alias passed to the CLI. Use recorded worker overlap, estimated critical path, observed wait from worker settlement to integration, and gate counts to compare pilots with equivalent work and checks. The report totals the token fields supplied by providers and reports cost only when every worker attempt supplies it. Provider estimates may differ from billing. Run records live under `agent-worktree-orchestrator/runs/` in Git's common metadata directory. Plans are part of the private run state. Keep credentials out of prompts and check arguments. When diagnosing a check failure, use the recorded command index and SHA to reproduce it in the appropriate checkout.
 
 When the scheduler has evaluated a waiting assignment, `tasks[ID].dispatch_wait` records the latest reason, such as an unmet dependency gate, shared ownership, or unavailable capacity. Use it with the task's execution state and check evidence.
+
+For a stalled repair, use the task's recovery evidence with its check receipts and worker attempts. A repeated failure, unsuitable verification result, or exhausted budget goes to the CTO for a decision while independent ready work continues. [Escalate with evidence](agent-recovery.md#escalate-with-evidence)
 
 Use `stop` to request cancellation and check the resulting status. Native cancellation verifies the running process identity before signaling its process group. `resume` reconciles the existing run's worker and checkout state. Preserve checkouts with unfinished work, conflicts, or uncertain process state. For Herdr, verify the pane state before any manual retry. [Herdr recovery](herdr-cli.md#use-the-backend)
 

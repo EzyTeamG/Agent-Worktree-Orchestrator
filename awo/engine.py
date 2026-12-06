@@ -13,15 +13,15 @@ import time
 
 from scripts import studio_plan, worktree_slots
 
-from . import agents, git, lifecycle, worker_input
+from . import agents, git, lifecycle, recovery, worker_input
 from .provider_policy import validate_providers
 from .store import RunStore, public_report, timestamp
 
 
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
-OWNING = ACTIVE | {"reserved", "settling", "waiting_input"}
-AWAITING_DISPATCH = {"queued", "reserved", "retry_wait", "blocked", "waiting_input"}
+OWNING = ACTIVE | {"reserved", "settling", "waiting_input", "repair_pending"}
+AWAITING_DISPATCH = {"queued", "reserved", "retry_wait", "blocked", "waiting_input", "repair_pending"}
 ENGINEERING_ROLES = {"Backend Engineer", "Frontend Engineer", "Full Stack Engineer"}
 GATE_COMMANDS = {
     "contract_verified": "contract_checks",
@@ -31,7 +31,7 @@ GATE_COMMANDS = {
 WORKSPACE_STATUSES = {
     "starting": "STARTING", "running": "RUNNING", "waiting_input": "WAITING INPUT", "settling": "DONE",
     "integrated": "MERGED", "accepted": "ACCEPTED", "failed": "FAILED", "blocked": "BLOCKED",
-    "cancelled": "STOPPED", "unknown": "UNKNOWN",
+    "cancelled": "STOPPED", "unknown": "UNKNOWN", "repair_pending": "REPAIR",
 }
 GIB = 1024**3
 MIB = 1024**2
@@ -224,6 +224,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     writes = [path for task_paths in paths_by_task.values() for path in task_paths]
     executables = {}
     engineering_models = {}
+    repair_budgets = {}
     test_command_warnings = []
     for phase in ("baseline_checks", "final_checks"):
         test_command_warnings.extend(_test_command_warnings(plan.get(phase, []), phase))
@@ -232,6 +233,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         required = gate_requirements.get(task_id, set())
         for phase in ("checks", *GATE_COMMANDS.values()):
             test_command_warnings.extend(_test_command_warnings(task.get(phase, []), phase, task=task_id))
+        if task.get("repair_attempts"):
+            repair_budgets[task_id] = task["repair_attempts"]
         if required and (task["mode"] != "worktree" or studio_plan.is_qa(task, roster)):
             raise ValueError(f"{task_id}: execution gates require a producer implementation worktree.")
         for gate, phase in GATE_COMMANDS.items():
@@ -296,6 +299,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
     preview["engineering_models"] = engineering_models
     preview["test_command_warnings"] = test_command_warnings
+    if repair_budgets:
+        preview["repair_attempts"] = repair_budgets
     return preview
 
 
@@ -643,17 +648,33 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if not _reservation(state, repo, task_id, path, "implementation"):
         return False
     branch = f"awo/{state['run']}/{task_id}"
+    review = task.get("recovery", {})
+    repair_sha = review["sha"] if review.get("decision") == "repair" and review["sha"] == task.get("result_sha") else None
     try:
         start_sha = task.get("start_sha", state["candidate_sha"])
-        if "start_sha" not in task:
-            for upstream, item in evidence.items():
-                start_sha = git.candidate_commit(repo, start_sha, item["sha"], f"{upstream} for {task_id}")
-        store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha,
-                             dependency_evidence=evidence)
-        _owned_checkout(state, repo, task_id, path, start_sha, branch)
-        if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
-            raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
+        if repair_sha:
+            if evidence != task.get("dependency_evidence", {}):
+                raise RuntimeError("Upstream evidence changed since the rejected candidate was built.")
+            identity = state.get("checkout_identities", {}).get(task_id)
+            problem = lifecycle.safe_checkout(repo, path, identity, repair_sha, branch)
+            if problem or lifecycle.checkout_in_use(path):
+                raise RuntimeError(problem or "The recovery checkout is in use.")
+            repair_ref = f"refs/awo/recovery/{state['run']}/{task_id}/{len(task['attempts'])}"
+            saved = git.execute(repo, "show-ref", "--verify", "--hash", repair_ref, check=False).stdout.strip()
+            if saved != repair_sha:
+                git.output(repo, "update-ref", repair_ref, repair_sha, "0" * len(repair_sha))
+        else:
+            if "start_sha" not in task:
+                for upstream, item in evidence.items():
+                    start_sha = git.candidate_commit(repo, start_sha, item["sha"], f"{upstream} for {task_id}")
+            store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha,
+                                 dependency_evidence=evidence)
+            _owned_checkout(state, repo, task_id, path, start_sha, branch)
+            if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
+                raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        if repair_sha:
+            task["recovery"] = {**task["recovery"], "decision": "escalate", "reason": "checkpoint_unavailable"}
         store.write_progress(state, task, "failed", reason=str(exc))
         _release(state, repo, task_id)
         return True
@@ -687,9 +708,20 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         "risk behind each added test.\n\n"
         + context + spec["prompt"]
     )
+    if spec.get("repair_attempts"):
+        prompt += (
+            "\n\nIf a result recurs without new evidence, stop editing and report the observed check, "
+            "candidate revision, rejected approach, and the next check that would distinguish two causes. "
+            "Use a structured input request when you need a decision to proceed.\n"
+        )
+    if task.get("recovery", {}).get("decision") == "repair":
+        prompt += recovery.repair_context(task["recovery"], spec["checks"])
     previous = task["attempts"][-1] if task["attempts"] else {}
     previous_receipt = previous.get("receipt", {})
     attempt = {"job": str(job), "started_at": timestamp()}
+    if repair_sha:
+        attempt.update(repair_from=repair_sha, repair_ref=repair_ref)
+        task.pop("result_sha", None)
     fresh_reply_from = task.get("fresh_reply_from")
     session = None
     if state["backend"] == "native":
@@ -704,7 +736,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         prompt += json.dumps(reply, ensure_ascii=False)
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
-        prompt += worker_input.instructions(attempt["outcome_file"])
+        prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts")))
     pending_request = task.pop("input_request", None)
     task.pop("reason", None)
     task.pop("fresh_reply_from", None)
@@ -750,15 +782,42 @@ def _integrate(store, state, repo, task, spec, required):
         proposed = git.stage_result(path, task["start_sha"], task["branch"], spec["writes"], task["id"])
         task["result_sha"] = proposed
         store.save(state)
-    if "handoff_verified" in required:
+    if checkpoint := recovery.checkpoint(task):
+        if git.execute(path, "merge-base", "--is-ancestor", checkpoint, proposed, check=False).returncode:
+            _recovery_decision(store, state, task, {
+                "decision": "escalate", "reason": "checkpoint_history_changed", "stage": "repair", "sha": proposed,
+            })
+            return
+        tree = git.output(path, "rev-parse", f"{proposed}^{{tree}}")
+        failed_revisions = {attempt["repair_from"] for attempt in task["attempts"] if "repair_from" in attempt}
+        if any(tree == git.output(path, "rev-parse", f"{sha}^{{tree}}") for sha in failed_revisions):
+            _recovery_decision(store, state, task, {
+                "decision": "escalate", "reason": "unchanged_candidate", "stage": "repair", "sha": proposed,
+                "checkpoint_sha": checkpoint,
+            })
+            return
+    if "handoff_verified" in required and not spec.get("repair_attempts"):
         handoff = _check_gate(store, state, task, spec, "handoff_verified", path, proposed, wait=False)
         if handoff is None:
             return
-    checked = _check(store, state, f"task/{task['id']}/{proposed}", path, proposed, spec.get("checks", []), wait=False)
+    key = f"task/{task['id']}/{proposed}"
+    checked = _check(store, state, key, path, proposed, spec.get("checks", []), wait=False)
     if checked is None:
         return
     if not checked:
-        raise RuntimeError("The task checks failed or have incomplete evidence.")
+        decision = recovery.task_failure(state, task, spec, key, clean=_clean_candidate(path, proposed))
+        _recovery_decision(store, state, task, decision)
+        return
+    if "handoff_verified" in required and spec.get("repair_attempts"):
+        handoff = _check_gate(store, state, task, spec, "handoff_verified", path, proposed, wait=False)
+        if handoff is None:
+            return
+        if not handoff:
+            _recovery_decision(store, state, task, {
+                "decision": "escalate", "reason": "handoff_check_failed", "stage": "handoff",
+                "sha": proposed, "check": f"handoff_verified/{task['id']}/{proposed}",
+            })
+            return
     if not _clean_candidate(path, proposed):
         raise RuntimeError("The proposed task checkout changed after collection.")
     upstream = [state["tasks"][dep]["status"] for dep in spec["needs"]]
@@ -769,12 +828,25 @@ def _integrate(store, state, repo, task, spec, required):
     if any(status != "integrated" for status in upstream):
         return
     current = state["candidate_sha"]
-    after = git.candidate_commit(repo, current, proposed, task["id"])
+    try:
+        after = git.candidate_commit(repo, current, proposed, task["id"])
+    except git.IntegrationConflict as exc:
+        _recovery_decision(store, state, task, {
+            "decision": "escalate", "reason": "integration_conflict", "stage": "integration",
+            "sha": proposed, "candidate_sha": current,
+        }, detail=str(exc))
+        return
     state["pending_integration"] = {"task": task["id"], "before": current, "after": after}
     store.record(state, "integration-prepared", task=task["id"], sha=after)
     if store.stop_file.exists():
         raise StopRequested
     _candidate(store, state, repo)
+
+
+def _recovery_decision(store, state, task, decision, *, detail=None):
+    task["attempts"][-1]["recovery"] = decision
+    phase = "repair_pending" if decision["decision"] == "repair" else "failed"
+    store.write_progress(state, task, phase, recovery=decision, reason=detail or decision["reason"])
 
 
 def _wait_for_input(store, state, task, attempt, request):
@@ -826,8 +898,12 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         filename = attempt.get("outcome_file")
         permission = receipt.get("failure_kind") == "permission" and phase == "failed"
         if filename and (phase == "succeeded" or permission):
-            request, identity = worker_input.read_outcome(Path(task["worktree"]), filename)
+            request, identity, evidence = worker_input.read_outcome(
+                Path(task["worktree"]), filename, recovery=bool(spec.get("repair_attempts")),
+            )
             attempt["outcome_identity"] = identity
+            if evidence and phase == "succeeded":
+                attempt["recovery_evidence"] = evidence
             if permission and (not request or request["kind"] != "permission"):
                 request = {"kind": "permission",
                            "question": "The provider denied an action. Resolve permissions in the provider, "
@@ -863,7 +939,13 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
             if any(key.startswith(prefixes) and item["status"] == "running" for key, item in state["checks"].items()):
                 store.write_progress(state, task, "unknown", reason=str(exc))
                 return
-            store.write_progress(state, task, "failed", reason=str(exc))
+            if task.get("recovery", {}).get("decision") == "repair":
+                _recovery_decision(store, state, task, {
+                    "decision": "escalate", "reason": "candidate_collection_failed", "stage": "repair",
+                    "sha": task.get("result_sha") or recovery.checkpoint(task),
+                }, detail=str(exc))
+            else:
+                store.write_progress(state, task, "failed", reason=str(exc))
     elif phase == "cancelled":
         store.write_progress(state, task, "cancelled")
     elif (not stopping and phase == "failed" and receipt.get("failure_kind") == "session_unavailable"
@@ -886,7 +968,13 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
             delay += uniform(0, min(10, delay * 0.2, settings["timeout_seconds"] - delay))
             store.write_progress(state, task, "retry_wait", retry_after=time.time() + delay)
         else:
-            store.write_progress(state, task, "failed", reason=receipt.get("failure_kind", phase))
+            reason = receipt.get("failure_kind", phase)
+            if task.get("recovery", {}).get("decision") == "repair":
+                _recovery_decision(store, state, task, {
+                    "decision": "escalate", "reason": reason, "stage": "worker", "sha": recovery.checkpoint(task),
+                })
+            else:
+                store.write_progress(state, task, "failed", reason=reason)
     if task["status"] != "settling":
         _release(state, repo, task["id"])
 
@@ -1043,7 +1131,7 @@ def _drive(store, state, repo):
             elif stopping and task["status"] == "reserved":
                 store.write_progress(state, task, "cancelled")
                 _release(state, repo, task["id"])
-            elif task["status"] in {"integrated", "retry_wait", "failed", "cancelled"} and task.get("worktree"):
+            elif task["status"] in {"integrated", "retry_wait", "failed", "cancelled", "repair_pending"} and task.get("worktree"):
                 _release(state, repo, task["id"])
             _sync_herdr_label(store, state, task)
             if not stopping and task["status"] == "integrated" and specs[task["id"]].get("retire_after_integration"):

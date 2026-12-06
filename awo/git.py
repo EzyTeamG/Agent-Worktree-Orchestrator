@@ -11,6 +11,10 @@ import sys
 from scripts import worktree_slots
 
 
+class IntegrationConflict(RuntimeError):
+    """Git reported a merge conflict while building the candidate."""
+
+
 def execute(repo, *args, check=True, text=True):
     env = os.environ.copy()
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
@@ -181,8 +185,10 @@ def candidate_commit(repo, candidate, proposed, task):
     if execute(repo, "merge-base", "--is-ancestor", candidate, proposed, check=False).returncode == 0:
         return proposed
     result = execute(repo, "merge-tree", "--write-tree", candidate, proposed, check=False)
+    if result.returncode == 1:
+        raise IntegrationConflict(f"Cannot integrate {task} cleanly. Both branches are preserved.")
     if result.returncode:
-        raise RuntimeError(f"Cannot integrate {task} cleanly. Both branches are preserved.")
+        raise RuntimeError(f"Git merge-tree failed for {task}: {result.stderr.strip() or result.returncode}")
     tree = result.stdout.splitlines()[0]
     return output(repo, "commit-tree", tree, "-p", candidate, "-p", proposed, "-m", f"Integrate AWO task {task}")
 
