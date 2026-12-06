@@ -85,10 +85,15 @@ def validate_dispatch_metadata(task, roster):
     for field, default, minimum, maximum in (
         ("estimated_minutes", 1, 1, MAX_ESTIMATED_MINUTES),
         ("priority", 0, 0, 100),
+        ("repair_attempts", 0, 0, 2),
     ):
         value = task.get(field, default)
         if type(value) is not int or not minimum <= value <= maximum:
             raise ValueError(f"{key}: {field} must be an integer between {minimum} and {maximum}.")
+    if task.get("repair_attempts", 0) and (
+        task["mode"] != "worktree" or is_qa(task, roster) or not task.get("checks")
+    ):
+        raise ValueError(f"{key}: repair_attempts requires an implementation worktree and task checks.")
     acceptance = task.get("acceptance", [])
     if not isinstance(acceptance, list) or any(
         not isinstance(criterion, str) or not criterion.strip() for criterion in acceptance

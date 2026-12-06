@@ -1,0 +1,248 @@
+"""Exercise repair dispatch and verification against a real temporary Git checkout."""
+
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from awo import engine
+from awo.execution import native
+import test_awo_engine as fixtures
+
+
+REPAIR_FIXTURE = r"""
+if task == 'recover':
+    turn = len((fixtures / f'{task}.starts').read_text().splitlines())
+    scenario = (fixtures / 'repair-scenario').read_text()
+    (fixtures / f'repair-prompt-{turn}').write_text(prompt, encoding='utf-8')
+    if turn == 1:
+        Path('recover.txt').write_text('first candidate\n', encoding='utf-8')
+    elif scenario == 'fix':
+        Path('recover.txt').write_text('fixed\n', encoding='utf-8')
+    elif scenario == 'repeat':
+        Path('recover.txt').write_text('different candidate\n', encoding='utf-8')
+    elif scenario == 'oscillate':
+        result = 'different candidate\n' if turn == 2 else 'first candidate\n'
+        Path('recover.txt').write_text(result, encoding='utf-8')
+    elif scenario == 'empty':
+        subprocess.run(['git', 'commit', '--allow-empty', '-m', 'Same candidate tree'], check=True)
+else:
+    Path(f'{task}.txt').write_text(f'{provider} completed {task}\n', encoding='utf-8')
+"""
+
+OUTCOME = r"""
+    result = {'status': 'completed'}
+    if task == 'recover' and 'Guided repair.' in prompt:
+        result['recovery_evidence'] = {
+            'hypothesis': 'The cached value is stale.',
+            'observation': 'The focused verifier read the old value.',
+            'rejected_approach': 'Increasing the retry count.',
+        }
+    Path(outcome_match.group(1)).write_text(json.dumps(result), encoding='utf-8')
+"""
+
+VERIFIER = r"""
+from pathlib import Path
+import subprocess
+import sys
+
+witness = Path(sys.argv[1])
+with witness.open('a', encoding='utf-8') as record:
+    record.write(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True))
+candidate = Path('recover.txt').read_text(encoding='utf-8').strip()
+if candidate != 'fixed':
+    observation = len(witness.read_text(encoding='utf-8').splitlines())
+    failure = candidate if '--distinguish' in sys.argv[2:] else 'focused behavior'
+    print(f'\x1b[31mThe {failure} check failed in {observation}.5s\x1b[0m', file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+@unittest.skipUnless(native.supported(), "Native execution requires Linux process supervision")
+class NativeRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.NativeEngineAcceptanceTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        directory = self.fixture.fixtures
+        provider = directory / "fake-codex"
+        initial = provider.read_text(encoding="utf-8")
+        original = r"Path(f'{task}.txt').write_text(f'{provider} completed {task}\n', encoding='utf-8')"
+        self.assertEqual(initial.count(original), 1)
+        outcome = """    Path(outcome_match.group(1)).write_text('{"status":"completed"}', encoding='utf-8')"""
+        self.assertEqual(initial.count(outcome), 1)
+        provider.write_text(initial.replace(original, REPAIR_FIXTURE.strip(), 1).replace(outcome, OUTCOME.strip("\n"), 1),
+                            encoding="utf-8")
+        verifier = directory / "focused-recovery.py"
+        verifier.write_text(VERIFIER, encoding="utf-8")
+        self.check_log = directory / "focused-recovery.starts"
+        self.focused_check = [sys.executable, str(verifier), str(self.check_log)]
+
+    def run_recovery(self, scenario, *, final_files=("recover.txt",), parallel=False, repair_attempts=2,
+                     handoff=False):
+        (self.fixture.fixtures / "repair-scenario").write_text(scenario, encoding="utf-8")
+        task = self.fixture.task("recover", "EMP-008")
+        focused_check = self.focused_check + (["--distinguish"] if scenario == "oscillate" else [])
+        if scenario == "environment":
+            focused_check = [sys.executable, "-m", "awo_missing_verification_fixture"]
+        task.update(checks=[focused_check], repair_attempts=repair_attempts)
+        tasks = [task]
+        if handoff:
+            task["handoff_checks"] = [self.fixture.check("handoff", "recover.txt")]
+            consumer = self.fixture.task("consumer", "EMP-009", needs=("recover",))
+            consumer["dependency_gates"] = {"recover": "handoff_verified"}
+            tasks.append(consumer)
+        if parallel:
+            tasks.append(self.fixture.task("independent", "EMP-009"))
+            qa = self.fixture.task("qa", "EMP-047", needs=("recover", "independent"))
+            del qa["prompt"]
+            qa["writes"] = []
+            tasks.append(qa)
+        plan = self.fixture.plan("recovery", tasks, final_files=final_files, parallel=parallel)
+        return engine.run(self.fixture.repo, plan, self.fixture.config)
+
+    def assert_guided_attempt(self, task):
+        self.assertEqual(len(task["attempts"]), 2, task)
+        first, repair = task["attempts"]
+        failure = first["recovery"]
+        self.assertEqual(failure["decision"], "repair")
+        self.assertTrue(failure["fingerprint"])
+        checkpoint = failure["sha"]
+        self.assertEqual(repair["repair_from"], checkpoint)
+        argv = self.fixture.starts("recover")[1]
+        self.assertEqual(argv[0], "exec")
+        self.assertNotIn("resume", argv[:2])
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+        prompt = (self.fixture.fixtures / "repair-prompt-2").read_text(encoding="utf-8")
+        self.assertIn(checkpoint, prompt)
+        self.assertIn("recover.txt", prompt)
+        return failure
+
+    def test_changed_repair_passes_focused_check_and_still_needs_final_qa(self):
+        report = self.run_recovery("fix", final_files=("recover.txt", "required.txt"))
+        worker = report["tasks"]["recover"]
+
+        self.assertEqual(report["status"], "failed", report)
+        self.assertEqual(worker["status"], "integrated", worker)
+        failure = self.assert_guided_attempt(worker)
+        before, after = self.check_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(before, failure["sha"])
+        self.assertNotEqual(before, after)
+        self.fixture.git("merge-base", "--is-ancestor", before, after)
+        self.assertEqual(after, report["candidate_sha"])
+        self.assertEqual(report["checks"][failure["check"]]["status"], "failed")
+        self.assertEqual(report["checks"][f"task/recover/{after}"]["status"], "passed")
+        self.assertEqual(report["checks"][f"final/{after}"]["status"], "failed")
+        self.assertEqual(worker["attempts"][1]["recovery_evidence"]["source"], "worker_reported")
+        self.assertEqual(report["recovery"]["guided_attempts"], 1)
+        self.assertEqual(report["recovery"]["escalations"][0]["check"], f"final/{after}")
+        self.assertEqual(self.fixture.git("rev-parse", "HEAD"), self.fixture.base)
+
+    def test_handoff_publishes_the_repaired_commit_and_final_qa_can_accept_it(self):
+        report = self.run_recovery("fix", handoff=True, final_files=("recover.txt", "consumer.txt"))
+
+        self.assertEqual(report["status"], "accepted", report)
+        before, after = self.check_log.read_text(encoding="utf-8").splitlines()
+        self.assertNotEqual(before, after)
+        self.assertEqual(report["tasks"]["recover"]["gates"]["handoff_verified"]["sha"], after)
+        self.assertEqual(report["tasks"]["consumer"]["dependency_evidence"]["recover"]["sha"], after)
+        self.assertEqual(self.fixture.witness("handoff")["sha"], after)
+
+    def test_repeated_failure_hands_off_without_blocking_independent_task(self):
+        report = self.run_recovery("repeat", parallel=True)
+        worker = report["tasks"]["recover"]
+
+        self.assertEqual(report["status"], "failed", report)
+        self.assertEqual(worker["status"], "failed")
+        self.assertEqual(report["tasks"]["independent"]["status"], "integrated")
+        initial = self.assert_guided_attempt(worker)
+        last = worker["attempts"][-1]["recovery"]
+        self.assertEqual(last["decision"], "escalate")
+        self.assertEqual(last["fingerprint"], initial["fingerprint"])
+        self.assertNotEqual(last["sha"], initial["sha"])
+        self.assertEqual(self.check_log.read_text(encoding="utf-8").splitlines(), [initial["sha"], last["sha"]])
+        self.assertFalse(any(key.startswith("final/") for key in report["checks"]))
+
+    def test_empty_commit_does_not_repeat_existing_check(self):
+        report = self.run_recovery("empty")
+        worker = report["tasks"]["recover"]
+
+        self.assertEqual(report["status"], "failed", report)
+        initial = self.assert_guided_attempt(worker)
+        self.assertEqual(worker["recovery"]["decision"], "escalate")
+        self.assertEqual(self.check_log.read_text(encoding="utf-8").splitlines(), [initial["sha"]])
+        branch_head = self.fixture.git("rev-parse", worker["branch"])
+        self.assertNotEqual(branch_head, initial["sha"])
+        self.assertEqual(self.fixture.git("rev-parse", f"{branch_head}^{{tree}}"),
+                         self.fixture.git("rev-parse", f"{initial['sha']}^{{tree}}"))
+        self.assertEqual(report["candidate_sha"], self.fixture.base)
+
+    def test_distinct_failure_can_retry_but_returning_to_an_old_tree_skips_check(self):
+        report = self.run_recovery("oscillate")
+        worker = report["tasks"]["recover"]
+
+        self.assertEqual(report["status"], "failed", report)
+        self.assertEqual(len(worker["attempts"]), 3, worker)
+        first, second, third = worker["attempts"]
+        rejected = [first["recovery"], second["recovery"]]
+        self.assertEqual([item["decision"] for item in rejected], ["repair", "repair"])
+        self.assertNotEqual(rejected[0]["fingerprint"], rejected[1]["fingerprint"])
+        for failure, repair in zip(rejected, (second, third), strict=True):
+            self.assertEqual(repair["repair_from"], failure["sha"])
+            self.assertEqual(self.fixture.git("rev-parse", repair["repair_ref"]), failure["sha"])
+        self.assertEqual(third["recovery"]["reason"], "unchanged_candidate")
+        self.assertEqual(self.check_log.read_text(encoding="utf-8").splitlines(), [item["sha"] for item in rejected])
+        branch_head = self.fixture.git("rev-parse", worker["branch"])
+        self.assertEqual(self.fixture.git("rev-parse", f"{branch_head}^{{tree}}"),
+                         self.fixture.git("rev-parse", f"{rejected[0]['sha']}^{{tree}}"))
+
+    def test_zero_repair_budget_leaves_failed_checkout_for_cto(self):
+        report = self.run_recovery("fix", repair_attempts=0)
+        worker = report["tasks"]["recover"]
+
+        self.assertEqual(report["status"], "failed", report)
+        self.assertEqual(len(worker["attempts"]), 1)
+        self.assertEqual(len(self.check_log.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertTrue(Path(worker["worktree"]).is_dir())
+        self.assertEqual(report["candidate_sha"], self.fixture.base)
+
+    def test_missing_check_dependency_escalates_without_guided_repair(self):
+        report = self.run_recovery("environment")
+        worker = report["tasks"]["recover"]
+
+        self.assertEqual(report["status"], "failed", report)
+        self.assertEqual(len(worker["attempts"]), 1)
+        self.assertEqual(worker["recovery"]["reason"], "unverified_check_failure")
+        self.assertEqual(worker["recovery"]["failure_kind"], "check_environment_error")
+
+    def test_changed_checkpoint_is_preserved_and_never_dispatched(self):
+        record = engine._recovery_decision
+
+        def local_edit_after_verification(store, state, task, decision, **kwargs):
+            record(store, state, task, decision, **kwargs)
+            if decision["decision"] == "repair":
+                (Path(task["worktree"]) / "local-note.txt").write_text("Keep this change.\n", encoding="utf-8")
+
+        with patch.object(engine, "_recovery_decision", side_effect=local_edit_after_verification):
+            report = self.run_recovery("fix")
+
+        worker = report["tasks"]["recover"]
+        self.assertEqual(report["status"], "failed", report)
+        self.assertEqual(len(worker["attempts"]), 1)
+        self.assertEqual(worker["recovery"]["reason"], "checkpoint_unavailable")
+        self.assertEqual(len(self.check_log.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertEqual((Path(worker["worktree"]) / "local-note.txt").read_text(), "Keep this change.\n")
+
+    def test_plan_rejects_invalid_repair_budgets_and_missing_check(self):
+        for fields in (
+            {"repair_attempts": 3, "checks": [self.focused_check]},
+            {"repair_attempts": True, "checks": [self.focused_check]},
+            {"repair_attempts": 1},
+            {"repair_attempts": 1, "checks": [self.focused_check], "mode": "pane", "writes": []},
+        ):
+            with self.subTest(fields=fields):
+                worker = self.fixture.task("recover", "EMP-008")
+                worker.update(fields)
+                plan = self.fixture.plan("recovery", [worker], final_files=("recover.txt",))
+                with self.assertRaisesRegex(ValueError, "repair_attempts"):
+                    engine.validate_plan(self.fixture.repo, plan, self.fixture.config)

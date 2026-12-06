@@ -118,6 +118,24 @@ def public_report(state):
     tasks = list(state["tasks"].values())
     workers = [task for task in tasks if task["mode"] == "worktree" and not task["qa"]]
     attempts = [attempt.get("receipt", {}) for task in tasks for attempt in task["attempts"]]
+    repairs = [task for task in workers if any("repair_from" in attempt for attempt in task["attempts"])]
+    escalations = [
+        {"task": task["id"], **task["recovery"]} for task in tasks
+        if task.get("recovery", {}).get("decision") == "escalate"
+    ]
+    reported_checks = {item.get("check") for item in escalations}
+    gate_prefixes = ("qa/", "final/", "accepted/", "contract_verified/", "handoff_verified/")
+    escalations.extend(
+        {"decision": "escalate", "stage": key.split("/", 1)[0], "reason": "required_check_failed",
+         "sha": item["sha"], "check": key}
+        for key, item in state.get("checks", {}).items()
+        if item["status"] == "failed" and key not in reported_checks and (key == "baseline" or key.startswith(gate_prefixes))
+    )
+    report["recovery"] = {
+        "guided_attempts": sum("repair_from" in attempt for task in repairs for attempt in task["attempts"]),
+        "tasks_integrated_after_repair": sum(task["status"] == "integrated" for task in repairs),
+        "escalations": escalations,
+    }
     usage = {}
     for attempt in attempts:
         for key, value in attempt.get("usage", {}).items():

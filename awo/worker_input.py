@@ -17,8 +17,8 @@ def new_outcome():
     return f".awo-outcome-{uuid4().hex}.json"
 
 
-def instructions(filename):
-    return (
+def instructions(filename, *, recovery=False):
+    prompt = (
         f"\nOutcome file: {filename}\n"
         "Before ending the turn, write one JSON object to that exact file in the checkout. "
         "It is runner metadata and the only exception to the assigned write paths. Keep it out of Git. Use "
@@ -28,6 +28,13 @@ def instructions(filename):
         'For an unavailable permission, use kind "permission" and describe the exact action needed in "question". '
         "Keep all work and wait for a reply. Never assume that a reply expands your permissions.\n"
     )
+    if recovery:
+        prompt += (
+            'You may add "recovery_evidence" to a completed outcome with these three brief text fields: '
+            '"hypothesis", "observation", and "rejected_approach". Record the falsifiable claim and what '
+            "you observed or ruled out. Leave out secrets, raw output, and private reasoning.\n"
+        )
+    return prompt
 
 
 def _valid_text(value, limit):
@@ -45,8 +52,8 @@ def _identity(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
-def read_outcome(checkout, filename):
-    """Read only the assigned sidecar. Return a request or completed, with file identity."""
+def read_outcome(checkout, filename, *, recovery=False):
+    """Read the assigned sidecar and return its request, identity, and optional evidence."""
     path = _outcome_path(checkout, filename)
     fallback = {"kind": "unclassified",
                 "question": "The worker ended without confirming completion or recording a structured question. "
@@ -54,7 +61,7 @@ def read_outcome(checkout, filename):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return fallback, None
+        return fallback, None, None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -66,24 +73,30 @@ def read_outcome(checkout, filename):
     except (ValueError, RecursionError):
         outcome = None
     if not isinstance(outcome, dict):
-        return fallback, identity
+        return fallback, identity, None
     if outcome == {"status": "completed"}:
-        return None, identity
+        return None, identity, None
+    if recovery and outcome.get("status") == "completed" and outcome.keys() == {"status", "recovery_evidence"}:
+        evidence = outcome["recovery_evidence"]
+        if (isinstance(evidence, dict) and evidence.keys() == {"hypothesis", "observation", "rejected_approach"}
+                and all(_valid_text(value, 400) for value in evidence.values())):
+            return None, identity, {**evidence, "source": "worker_reported"}
+        return None, identity, None
     kind = outcome.get("kind")
     question = outcome.get("question")
     if (outcome.get("status") != "waiting_input" or kind not in ("text", "choice", "permission")
             or not _valid_text(question, 2000)):
-        return fallback, identity
+        return fallback, identity, None
     request = {"kind": kind, "question": question.strip()}
     if kind == "choice":
         options = outcome.get("options")
         if (not isinstance(options, list) or not 2 <= len(options) <= 10
                 or any(not _valid_text(option, 300) or "\n" in option for option in options)):
-            return fallback, identity
+            return fallback, identity, None
         request["options"] = [option.strip() for option in options]
         if len(set(request["options"])) != len(options):
-            return fallback, identity
-    return request, identity
+            return fallback, identity, None
+    return request, identity, None
 
 
 def remove_outcome(checkout, filename, identity):
