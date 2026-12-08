@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Agent Worktree Orchestrator আলাদা Git worktree-তে Codex CLI, Claude Code বা দুটিকেই চালায়। ডিফল্ট রানার সাধারণ টার্মিনালে চলে। Herdr TUI ঐচ্ছিক। এতে একটি পুনর্ব্যবহারযোগ্য স্কিল, ৫০ আসনের Product Studio এবং সাতটি বিভাগীয় স্কিল রয়েছে।
+Agent Worktree Orchestrator আলাদা Git worktree-তে Codex CLI, Claude Code বা দুটিকেই চালায়। ডিফল্ট রানার সাধারণ টার্মিনালে চলে। Herdr TUI ঐচ্ছিক। এতে একটি পুনর্ব্যবহারযোগ্য স্কিল, ৫৩ আসনের Product Studio, যাতে প্রতিটি প্রকল্প CTO-অনুমোদিত বিশেষজ্ঞ যোগ করতে পারে, এবং আটটি বিভাগীয় স্কিল রয়েছে।
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -52,7 +52,7 @@ python3 /path/to/checkout/scripts/install_project.py \
 
 ইনস্টলেশনের পর প্রয়োজনে নতুন Codex বা Claude সেশন খুলে কাজটির জন্য `agent-worktree-orchestrator` স্কিলটি ব্যবহার করতে বলুন।
 
-মূল স্কিল এবং সাতটি বিভাগের স্কিল ব্যবহারকারী পর্যায়ে ইনস্টল করতে [Product Studio বান্ডেল ইনস্টল করার নির্দেশিকা](references/project-bootstrap.md#install-the-studio-bundle-for-your-user) দেখুন।
+মূল স্কিল এবং আটটি বিভাগের স্কিল ব্যবহারকারী পর্যায়ে ইনস্টল করতে [Product Studio বান্ডেল ইনস্টল করার নির্দেশিকা](references/project-bootstrap.md#install-the-studio-bundle-for-your-user) দেখুন।
 
 ## আগের ইনস্টলেশন স্থানান্তর
 

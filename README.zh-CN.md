@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Agent Worktree Orchestrator 通过独立的 Git worktree 协调 Codex CLI、Claude Code 或两者。默认的原生运行方式可在普通终端中使用，Herdr TUI 为可选项。项目包含可复用的技能、设有 50 个岗位的 Product Studio 名册，以及七个部门技能。
+Agent Worktree Orchestrator 通过独立的 Git worktree 协调 Codex CLI、Claude Code 或两者。默认的原生运行方式可在普通终端中使用，Herdr TUI 为可选项。项目包含可复用的技能、设有 53 个岗位且每个项目可添加经 CTO 批准的专家的 Product Studio 名册，以及八个部门技能。
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -52,7 +52,7 @@ python3 /path/to/checkout/scripts/install_project.py \
 
 安装后，可按需启动新的 Codex 或 Claude 会话，再让智能体使用 `agent-worktree-orchestrator`。
 
-如需为当前用户安装主技能和七个部门的技能，请参阅 [Product Studio 技能套件安装指南](references/project-bootstrap.md#install-the-studio-bundle-for-your-user)。
+如需为当前用户安装主技能和八个部门的技能，请参阅 [Product Studio 技能套件安装指南](references/project-bootstrap.md#install-the-studio-bundle-for-your-user)。
 
 ## 迁移旧版安装
 

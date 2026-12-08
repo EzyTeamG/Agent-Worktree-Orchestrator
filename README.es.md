@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Agent Worktree Orchestrator coordina Codex CLI, Claude Code o ambos en worktrees de Git independientes. El ejecutor nativo funciona en un terminal normal. Herdr TUI es opcional. Incluye una skill reutilizable, una plantilla de 50 puestos para Product Studio y siete skills de departamento.
+Agent Worktree Orchestrator coordina Codex CLI, Claude Code o ambos en worktrees de Git independientes. El ejecutor nativo funciona en un terminal normal. Herdr TUI es opcional. Incluye una skill reutilizable, una plantilla de 53 puestos para Product Studio, ampliable en cada proyecto con especialistas aprobados por el CTO, y ocho skills de departamento.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -52,7 +52,7 @@ De forma predeterminada, el instalador copia la skill en `.agents/skills/` (Code
 
 Tras la instalación, inicia una nueva sesión de Codex o Claude si hace falta y pide al agente que use `agent-worktree-orchestrator`.
 
-Para instalar la skill principal y las de los siete departamentos para tu usuario, consulta la [guía de instalación del paquete Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
+Para instalar la skill principal y las de los ocho departamentos para tu usuario, consulta la [guía de instalación del paquete Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
 
 ## Migrar una instalación anterior
 

@@ -350,5 +350,23 @@
     "department": "application-security",
     "skill": "studio-application-security",
     "reports_to": "EMP-049"
+  },
+  "EMP-051": {
+    "title": "HR Lead",
+    "department": "technical-staffing",
+    "skill": "studio-technical-staffing",
+    "reports_to": "EMP-001"
+  },
+  "EMP-052": {
+    "title": "Skills Researcher",
+    "department": "technical-staffing",
+    "skill": "studio-technical-staffing",
+    "reports_to": "EMP-051"
+  },
+  "EMP-053": {
+    "title": "Skill Builder",
+    "department": "technical-staffing",
+    "skill": "studio-technical-staffing",
+    "reports_to": "EMP-051"
   }
 }

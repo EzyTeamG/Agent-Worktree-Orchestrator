@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Run Codex CLI, Claude Code, or both across isolated Git worktrees. AWO uses Herdr for interactive workers when automatic selection verifies a compatible managed session. It uses Native from a regular terminal. The project also includes a reusable agent skill, a 50-seat Product Studio roster, and seven department skills.
+Run Codex CLI, Claude Code, or both across isolated Git worktrees. AWO uses Herdr for interactive workers when automatic selection verifies a compatible managed session. It uses Native from a regular terminal. The project also includes a reusable agent skill, a 53-seat Product Studio roster that projects can extend with CTO-approved specialists, and eight department skills.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -65,7 +65,7 @@ python3 scripts/install_project.py --repo /path/to/project
 
 The default destinations are `.agents/skills/agent-worktree-orchestrator/` for Codex and `.claude/skills/agent-worktree-orchestrator/` for Claude Code. Use `--agents codex` or `--agents claude` to select one. Add `--link-instructions` to add a managed block to `AGENTS.md` and an `@AGENTS.md` import to `CLAUDE.md` where applicable. Start a new agent session if needed and ask for `agent-worktree-orchestrator`.
 
-To install the orchestrator and the seven department skills in both user-wide skill directories:
+To install the orchestrator and the eight department skills in both user-wide skill directories:
 
 ```bash
 python3 scripts/install_team.py --dry-run

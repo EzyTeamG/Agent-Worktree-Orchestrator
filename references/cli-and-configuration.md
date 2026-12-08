@@ -104,7 +104,7 @@ Plan validation and dry runs show the configured `engineering_models` selectors.
 
 ## Write a run plan
 
-Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan assigns each task a seat from the 50-seat roster or an [approved project seat](#assign-an-approved-project-specialist), a monitor by seat ID, exact write paths, and dependencies. Add explicit check commands and a short prompt for each implementation worker. Check commands are arrays of arguments for direct execution. For example, `["python3", "-m", "unittest", "discover"]`. Use trusted task prompts and commands, and adapt them to the project's actual test suite and effective repository instructions.
+Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan assigns each task a seat from the 53-seat roster or an [approved project seat](#assign-an-approved-project-specialist), a monitor by seat ID, exact write paths, and dependencies. Add explicit check commands and a short prompt for each implementation worker. Check commands are arrays of arguments for direct execution. For example, `["python3", "-m", "unittest", "discover"]`. Use trusted task prompts and commands, and adapt them to the project's actual test suite and effective repository instructions.
 
 | Field | Use |
 | --- | --- |
@@ -154,10 +154,10 @@ Record the expected contract, handoff and rollout limits when planning. Keep pro
 
 ## Assign an approved project specialist
 
-A project can add specialist seats approved by the CTO (EMP-001). The target repository records each seat in `.awo/staffing.json`. Each of the seat's skills is an Agent Skills bundle in `.awo/skills/<skill-name>/`. [Agent Skills specification](https://agentskills.io/specification)
+A project can add specialist seats approved by the CTO (EMP-001). The target repository records each seat in `.awo/staffing.json`. Each of the seat's skills is an Agent Skills bundle in `.awo/skills/<skill-name>/`. The [technical staffing workflow](../assets/team-skills/references/technical-staffing.md) covers the request, research, decision and trial that precede registration. [Agent Skills specification](https://agentskills.io/specification)
 
 1. Write `SKILL.md` with `name` and `description` on single lines of its YAML frontmatter. The name must match the bundle directory. Keep reviewed supporting files inside the bundle as regular files. AWO rejects symbolic links and submodules in a bundle.
-2. After reviewing the bundle, stage it and record its Git tree ID. The tree ID covers the whole bundle.
+2. After reviewing the bundle, stage it in the lead checkout and record its Git tree ID. The tree ID covers the whole bundle. For a bundle that a worker delivered, `awo staff list --ref <candidate>` also shows the ID under `bundles`.
 
    ```bash
    git add -- .awo/skills/game-asset-qa

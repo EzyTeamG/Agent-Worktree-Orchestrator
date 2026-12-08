@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Agent Worktree Orchestrator coordonne Codex CLI, Claude Code ou les deux dans des worktrees Git distincts. Le mode natif fonctionne depuis un terminal standard. Herdr TUI est facultatif. Le projet comprend une compétence réutilisable, un organigramme Product Studio de 50 postes et sept compétences départementales.
+Agent Worktree Orchestrator coordonne Codex CLI, Claude Code ou les deux dans des worktrees Git distincts. Le mode natif fonctionne depuis un terminal standard. Herdr TUI est facultatif. Le projet comprend une compétence réutilisable, un organigramme Product Studio de 53 postes, que chaque projet peut compléter par des spécialistes approuvés par le CTO, et huit compétences départementales.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -52,7 +52,7 @@ Par défaut, l’installateur copie la compétence dans `.agents/skills/` (Codex
 
 Après l’installation, démarrez une nouvelle session Codex ou Claude si nécessaire et demandez à l’agent d’utiliser `agent-worktree-orchestrator`.
 
-Pour installer la compétence principale et celles des sept départements pour votre compte, consultez le [guide d’installation du pack Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
+Pour installer la compétence principale et celles des huit départements pour votre compte, consultez le [guide d’installation du pack Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
 
 ## Migrer une installation existante
 
