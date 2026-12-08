@@ -115,7 +115,15 @@ class HerdrAdapterTests(unittest.TestCase):
         elif args == ["pane", "get", "wAB:p9"]:
             response = {"result": {"type": "pane_info", "pane": {**self.root_pane, **self.live_pane}}}
         elif args[:2] == ["agent", "start"]:
-            self.assertEqual(args[3:], ["--kind", "codex", "--pane", "wAB:p9", "--timeout", "20000"])
+            provider = self.agent["agent"]
+            expected = ["--kind", provider, "--pane", "wAB:p9", "--timeout", "20000", "--"]
+            if provider == "codex":
+                expected += ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
+            else:
+                expected += ["--permission-mode", "manual"]
+            if model := self.agent.get("model"):
+                expected += ["--model", model]
+            self.assertEqual(args[3:], expected)
             self.agent["name"] = args[2]
             if self.start_blocked:
                 self.agent.update(agent_status="blocked", state_change_seq=5, interactive_ready=False)
@@ -151,9 +159,11 @@ class HerdrAdapterTests(unittest.TestCase):
             self.fail(f"Unexpected Herdr arguments {args!r}")
         return subprocess.CompletedProcess(argv, 0, json.dumps(response), "")
 
-    def start(self, *, repo=None, source_workspace=None, source_context=None):
-        herdr.start(self.job, self.cwd, "codex", "One\nTwo; $()", "herdr", repo or self.repo, timeout=20,
-                    source_workspace=source_workspace, source_context=source_context)
+    def start(self, *, provider="codex", model=None, repo=None, source_workspace=None, source_context=None):
+        self.agent["agent"] = provider
+        self.agent["model"] = model
+        herdr.start(self.job, self.cwd, provider, "One\nTwo; $()", "herdr", repo or self.repo, timeout=20,
+                    model=model, source_workspace=source_workspace, source_context=source_context)
 
     def finish(self):
         self.start()
@@ -300,6 +310,44 @@ class HerdrAdapterTests(unittest.TestCase):
                                         checkout=self.cwd, timeout=20, request_timeout=5, receipt=previous)
         self.assertFalse((self.root / "reply").exists())
         self.assertEqual(sum(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list), 1)
+
+    def test_legacy_worker_without_permission_policy_is_not_resumed(self):
+        previous = self.finish()
+        metadata = self.job / "herdr.json"
+        state = json.loads(metadata.read_text())
+        state.pop("permission_policy")
+        metadata.write_text(json.dumps(state))
+        self.cli.reset_mock()
+        with self.assertRaisesRegex(herdr.HerdrPermissionPolicyUnavailable, "follow-up prompt"):
+            herdr.continue_turn(self.root / "reply", self.job, "Please clarify.", binary="herdr",
+                                checkout=self.cwd, timeout=20, request_timeout=5, receipt=previous)
+        self.assertFalse((self.root / "reply").exists())
+        self.assertFalse(any(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list))
+
+    def test_poll_observes_completed_legacy_worker_without_followup_prompt(self):
+        receipt = self.finish()
+        metadata = self.job / "herdr.json"
+        state = json.loads(metadata.read_text())
+        state.pop("permission_policy")
+        metadata.write_text(json.dumps(state))
+        self.cli.reset_mock()
+        result = herdr.poll(self.job)
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["completion_seq"], receipt["completion_seq"])
+        self.assertFalse(any(call.args[0][1:3] == ["agent", "prompt"] for call in self.cli.call_args_list))
+
+    def test_poll_does_not_submit_a_pending_prompt_for_legacy_startup(self):
+        self.start_blocked = True
+        self.start()
+        metadata = self.job / "herdr.json"
+        state = json.loads(metadata.read_text())
+        state.pop("permission_policy")
+        metadata.write_text(json.dumps(state))
+        self.cli.reset_mock()
+        result = herdr.poll(self.job)
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("cannot safely submit", result["reason"])
+        self.cli.assert_not_called()
 
     def test_visible_outcome_reads_only_the_same_verified_completed_turn(self):
         previous = self.finish()

@@ -28,3 +28,4 @@ jobs:
           "$RUNNER_TEMP/awo-venv/bin/pip" install .
           "$RUNNER_TEMP/awo-venv/bin/awo" --version
           "$RUNNER_TEMP/awo-venv/bin/awo" plan validate --repo . --file examples/plan.json
+          "$RUNNER_TEMP/awo-venv/bin/awo" staff list --repo .

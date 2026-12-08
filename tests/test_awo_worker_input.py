@@ -159,7 +159,10 @@ class WorkerInputTests(unittest.TestCase):
             state = store.load()
             state["backend"] = "herdr"
             original = Path(state["tasks"]["asking"]["attempts"][0]["job"])
-            (original / "herdr.json").write_text(json.dumps({"context": {"socket": "original"}}), encoding="utf-8")
+            (original / "herdr.json").write_text(
+                json.dumps({"context": {"socket": "original"}, "permission_policy": herdr._PERMISSION_POLICY}),
+                encoding="utf-8",
+            )
             store.save(state)
 
         with patch.object(herdr, "_context", return_value={"socket": "other"}), patch.object(herdr, "_submit") as submit:
@@ -176,7 +179,10 @@ class WorkerInputTests(unittest.TestCase):
               patch.object(herdr, "_completed_turn", return_value={}),
               patch.object(herdr, "_submit") as submit,
               patch.object(herdr, "poll", return_value={"status": "unknown", "reason": "Test dispatch observed"})):
-            (original / "herdr.json").write_text(json.dumps({"checkout": waiting["worktree"]}), encoding="utf-8")
+            (original / "herdr.json").write_text(
+                json.dumps({"checkout": waiting["worktree"], "permission_policy": herdr._PERMISSION_POLICY}),
+                encoding="utf-8",
+            )
             continued = engine.resume(self.repo, "questions")
 
         self.assertEqual(continued["tasks"]["asking"]["status"], "unknown", continued)

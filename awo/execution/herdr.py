@@ -13,13 +13,14 @@ import uuid
 from pathlib import Path
 
 from awo import git
-from awo.agents import model_options
+from awo.agents import herdr_options
 
 _MIN_VERSION = (0, 9, 5)
 _PROBE_TIMEOUT = 5
 _METADATA = "herdr.json"
 _PENDING_PROMPT = "herdr-pending-prompt.json"
 _VISIBLE_LIMIT = 1800
+_PERMISSION_POLICY = "provider-managed-v1"
 
 
 class HerdrError(RuntimeError):
@@ -32,6 +33,10 @@ class HerdrError(RuntimeError):
 
 class HerdrContinuationUnavailable(HerdrError):
     """The original turn could not be verified before recording a dispatch."""
+
+
+class HerdrPermissionPolicyUnavailable(HerdrError):
+    """A legacy worker has no recorded permission policy and cannot be resumed."""
 
 
 def _context():
@@ -423,7 +428,7 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     _check_prompt(prompt, timeout, startup_timeout, request_timeout)
     if provider not in {"codex", "claude"}:
         raise HerdrError("The Herdr adapter supports Codex and Claude.")
-    agent_args = ["--", *model_options(model)] if model is not None else []
+    agent_args = ["--", *herdr_options(provider, model)]
     path = job / _METADATA
     if path.exists():
         raise HerdrError("This job already has a Herdr dispatch record.")
@@ -446,7 +451,7 @@ def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
     name = "awo-" + uuid.uuid4().hex[:28]
     state = {
         "stage": "opening", "binary": binary, "context": context, "name": name,
-        "provider": provider, "deadline": time.time() + timeout,
+        "provider": provider, "permission_policy": _PERMISSION_POLICY, "deadline": time.time() + timeout,
         "source_workspace_id": parent, "source_checkout_path": str(source), "checkout": str(checkout),
         "repo_key": str(common), "branch": target.get("branch"),
     }
@@ -545,11 +550,18 @@ def continue_turn(job: Path, previous_job: Path, prompt: str, *, binary: str, ch
         raise HerdrError("This job already has a Herdr dispatch record.")
     try:
         state = _object(json.loads((previous_job / _METADATA).read_text(encoding="utf-8")))
+        if state.get("permission_policy") != _PERMISSION_POLICY:
+            raise HerdrPermissionPolicyUnavailable(
+                "This legacy Herdr worker has no recorded permission policy. AWO will not send it a "
+                "follow-up prompt; inspect and stop it manually before starting a replacement run."
+            )
         receipt = _object(receipt)
         executable = _verified_executable(state, binary)
         if state.get("checkout") != str(checkout.resolve(strict=True)):
             raise HerdrError("Herdr could not verify the checkout that requested input.")
         agent = _completed_turn(executable, state, receipt)
+    except HerdrPermissionPolicyUnavailable:
+        raise
     except HerdrError as exc:
         raise HerdrContinuationUnavailable(str(exc)) from exc
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -566,6 +578,12 @@ def poll(job: Path, *, binary: str | None = None, allow_submit: bool = False) ->
         path = job / _METADATA
         state = _object(json.loads(path.read_text(encoding="utf-8")))
         evidence = {key: state[key] for key in ("name", "pane_id", "workspace_id") if key in state}
+        legacy_policy = state.get("permission_policy") != _PERMISSION_POLICY
+        if legacy_policy and state.get("stage") != "dispatched":
+            raise HerdrPermissionPolicyUnavailable(
+                "This legacy Herdr worker has no recorded permission policy. AWO cannot safely submit "
+                "its pending prompt; inspect and stop it manually, then start a new run."
+            )
         if state.get("stage") not in {"dispatched", "startup_waiting"}:
             raise HerdrError("Herdr dispatch could not be confirmed. Inspect the job workspace.")
         executable = _verified_executable(state, binary)
@@ -574,6 +592,11 @@ def poll(job: Path, *, binary: str | None = None, allow_submit: bool = False) ->
         agent_status = agent.get("agent_status")
         evidence["agent_status"] = agent_status
         if agent_status == "blocked":
+            if legacy_policy:
+                raise HerdrPermissionPolicyUnavailable(
+                    "This legacy Herdr worker has no recorded permission policy and is awaiting input. "
+                    "AWO will not send it a follow-up prompt; inspect and stop it manually."
+                )
             return _request_input(path, state, executable, agent, evidence)
         completion = _sequence(agent.get("completion_seq"))
         if state["stage"] == "startup_waiting":

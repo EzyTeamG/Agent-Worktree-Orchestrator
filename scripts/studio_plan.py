@@ -129,7 +129,11 @@ def validate(plan, roster):
         key = task["id"]
         if not identifier(key) or key in tasks or not identifier(task.get("product")):
             raise ValueError(f"Invalid or duplicate task ID, or invalid product ID: {key!r}")
-        if task["seat"] not in roster or task["monitor"] not in roster or task["seat"] == task["monitor"]:
+        seat = task["seat"]
+        if isinstance(seat, str) and seat.startswith("PROJ-") and seat not in roster:
+            raise ValueError(f"{key}: {seat} is not an approved project seat at the plan's base. "
+                             "Check it with awo staff list --ref BASE.")
+        if seat not in roster or task["monitor"] not in roster or seat == task["monitor"]:
             raise ValueError(f"{key}: assign a roster seat and an independent roster monitor.")
         if not can_monitor(task["seat"], task["monitor"], roster):
             raise ValueError(f"{key}: use the reporting chain or assign CTO/TPM as monitor.")

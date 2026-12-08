@@ -85,7 +85,7 @@ For a user-authorized mixed run, add `--allow-mixed-providers` to validation and
 
 ### Inherit verified lead permissions
 
-Native workers use scoped permissions by default. For a user-authorized run, `--inherit-full-access` checks the real CTO process and its full-access session before dispatch and again before resuming. With `auto`, this option uses Native. Verification supports noninteractive Codex and Claude Code leads on Linux when the installed binary matches the running process and the lead explicitly started in bypass mode. AWO also checks the active session permissions. If it cannot verify the lead or the run uses Herdr, this option is rejected. A verified run passes YOLO mode to Codex workers and bypass-permissions mode to Claude Code workers as applicable. The option preserves project scope and ownership checks. [Codex CLI permissions](https://learn.chatgpt.com/docs/agent-approvals-security) · [Claude Code permission modes](https://code.claude.com/docs/en/permissions)
+Native workers use scoped permissions by default. Herdr workers use provider-managed permissions: Codex starts with a `workspace-write` sandbox and on-request approvals, while Claude Code starts in `manual` permission mode. These explicit launch settings override a provider's permissive default mode for that session. Codex applies its sandbox; Claude's manual prompts are not an OS sandbox. Runs created before AWO recorded this Herdr permission policy are marked `legacy-unverified`. AWO can monitor already-dispatched work but will not send those workers follow-up prompts or submit a pending startup prompt. Herdr does not expose a verified stop operation through this adapter, so inspect and stop each legacy worker that is still active. For a user-authorized run, `--inherit-full-access` checks the real CTO process and its full-access session before dispatch and again before resuming. With `auto`, this option uses Native. Verification supports noninteractive Codex and Claude Code leads on Linux when the installed binary matches the running process and the lead explicitly started in bypass mode. AWO also checks the active session permissions. If it cannot verify the lead or the run uses Herdr, this option is rejected. A verified run passes YOLO mode to Codex workers and bypass-permissions mode to Claude Code workers as applicable. The option preserves project scope and ownership checks. [Codex CLI permissions](https://learn.chatgpt.com/docs/agent-approvals-security) · [Claude Code permission modes](https://code.claude.com/docs/en/permissions)
 
 Full-access verification currently requires a local Linux CTO process. For Claude Code, AWO requires a headless lead whose launch options and session record agree on bypass permissions. Use scoped workers from an interactive Claude Code session.
 
@@ -104,7 +104,7 @@ Plan validation and dry runs show the configured `engineering_models` selectors.
 
 ## Write a run plan
 
-Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan assigns each task a seat from the 50-seat roster, a monitor by seat ID, exact write paths, and dependencies. Add explicit check commands and a short prompt for each implementation worker. Check commands are arrays of arguments for direct execution. For example, `["python3", "-m", "unittest", "discover"]`. Use trusted task prompts and commands, and adapt them to the project's actual test suite and effective repository instructions.
+Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan assigns each task a seat from the 50-seat roster or an [approved project seat](#assign-an-approved-project-specialist), a monitor by seat ID, exact write paths, and dependencies. Add explicit check commands and a short prompt for each implementation worker. Check commands are arrays of arguments for direct execution. For example, `["python3", "-m", "unittest", "discover"]`. Use trusted task prompts and commands, and adapt them to the project's actual test suite and effective repository instructions.
 
 | Field | Use |
 | --- | --- |
@@ -151,6 +151,48 @@ Use `dependency_gates` to name the condition for a specific ID already listed in
 | `accepted` | `acceptance_checks` run in the independent QA checkout on the producer's integrated candidate. This is scoped acceptance for that dependency. The completed run still requires its final checks. |
 
 Record the expected contract, handoff and rollout limits when planning. Keep provider choices and scope within the current authorization. [Leadership in practice](leadership-in-practice.md)
+
+## Assign an approved project specialist
+
+A project can add specialist seats approved by the CTO (EMP-001). The target repository records each seat in `.awo/staffing.json`. Each of the seat's skills is an Agent Skills bundle in `.awo/skills/<skill-name>/`. [Agent Skills specification](https://agentskills.io/specification)
+
+1. Write `SKILL.md` with `name` and `description` on single lines of its YAML frontmatter. The name must match the bundle directory. Keep reviewed supporting files inside the bundle as regular files. AWO rejects symbolic links and submodules in a bundle.
+2. After reviewing the bundle, stage it and record its Git tree ID. The tree ID covers the whole bundle.
+
+   ```bash
+   git add -- .awo/skills/game-asset-qa
+   git write-tree --prefix=.awo/skills/game-asset-qa/
+   ```
+
+3. Merge the seat into `.awo/staffing.json`, keep the other approved seats, and commit the manifest with its bundles on the reviewed branch.
+
+   ```json
+   {
+     "PROJ-environment-artist": {
+       "title": "3D Environment Artist",
+       "reports_to": "EMP-001",
+       "request": "EXIT9-STAFF-01",
+       "approved_by": "EMP-001",
+       "skills": {"game-asset-qa": "<tree-id>"}
+     }
+   }
+   ```
+
+   A seat ID is `PROJ-` followed by lowercase letters, digits and single hyphens. `reports_to` names a bundled roster seat, `request` is the staffing case ID, and `approved_by` is `EMP-001`. Every field is required, and AWO rejects unknown fields and duplicate keys.
+
+4. Check the commit before assigning work.
+
+   ```bash
+   awo staff list --repo . --ref <revision>
+   ```
+
+The listing reports `bundled_seats`, `project_seats`, `combined_seats`, and the approved seats. Under `bundles`, it shows each directory in `.awo/skills/` with its tree ID, the seats that pin it, and any problem that would prevent an assignment. Without `--ref` it reads `HEAD`. It fails when the manifest is invalid or a bundle differs from its approved tree. Record an updated approval before changing a bundle that a seat uses.
+
+Assign the seat ID to a task and set the plan's `base_sha` to a commit that contains the approval. Choose the seat's reporting manager, a supervisor above it, the CTO or the TPM as monitor. AWO reads the manifest and bundles from the base commit's Git objects, not from the working tree, and only for plans that name a project seat. `awo plan validate` and `awo run --dry-run` list each assignment's title, request and pinned skills under `project_seats`. A planned write over `.awo/staffing.json` or a bundle used by an assigned seat is rejected. Publish a new base first. Other planned writes in these locations appear under `staffing_writes` for review.
+
+Before every worker attempt, AWO checks that the task checkout's `HEAD` contains each approved tree and that the bundle has no modified or untracked files. A mismatch fails the task before a prompt is sent and preserves the checkout. Ignored files, such as generated caches, are not checked. Native and Herdr workers receive the same prompt, which names each `SKILL.md` in the checkout with its tree ID. The run records the request and tree IDs on the task. `resume` and `report` use that record when the manifest changes later, and plan repair uses the seats approved at the run's base. Resume a run with the AWO version that created it or a newer one.
+
+To stop assigning a seat in new plans, remove its entry in a reviewed commit. Existing runs keep their pinned base and skills. Use a follow-up run when a staffing decision needs a new base.
 
 ## Inspect and recover a run
 

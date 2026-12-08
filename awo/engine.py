@@ -13,7 +13,7 @@ import time
 
 from scripts import studio_plan, worktree_slots
 
-from . import agents, git, lifecycle, recovery, worker_input
+from . import agents, git, lifecycle, recovery, staffing, worker_input
 from .provider_policy import validate_providers
 from .store import RunStore, public_report, timestamp
 
@@ -186,6 +186,27 @@ def _dispatch_preview(plan, config, roster, preview, gates, paths, common):
             "basis": "Estimate after baseline and published contract checks pass, using the current reservation snapshot."}
 
 
+def _check_staffing_writes(plan, roster, preview, paths_by_task):
+    """Keep the staffing files that assigned project seats load from the base out of planned writes."""
+    project = {task["id"]: task["seat"] for task in plan["tasks"]
+               if roster[task["seat"]]["department"] == staffing.DEPARTMENT}
+    if project:
+        preview["project_seats"] = {task_id: staffing.assignment(seat, roster[seat])
+                                    for task_id, seat in project.items()}
+        for protected in staffing.protected_paths(roster, set(project.values())):
+            path = studio_plan.relative_path(protected)
+            for task_id, paths in paths_by_task.items():
+                if studio_plan.overlaps(paths, [path]):
+                    raise ValueError(f"{task_id}: planned writes overlap {protected}, which an assigned project "
+                                     "seat loads from the base. Publish a new base first.")
+    roots = [studio_plan.relative_path(path) for path in (staffing.MANIFEST, staffing.SKILLS)]
+    writes = {task_id: [str(path) for path in paths if studio_plan.overlaps([path], roots)]
+              for task_id, paths in paths_by_task.items()}
+    writes = {task_id: paths for task_id, paths in writes.items() if paths}
+    if writes:
+        preview["staffing_writes"] = writes
+
+
 def _require_full_lead(lead_provider):
     from .worker_permissions import verified_full_access
 
@@ -198,13 +219,14 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     if not isinstance(plan, dict):
         raise ValueError("A plan must be a JSON object.")
     root, common = git.layout(repo)
-    roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
+    base_sha = git.commit_id(root, plan.get("base_sha", "HEAD"))
+    roster = staffing.plan_roster(root, base_sha, plan.get("tasks"))
     try:
         preview = studio_plan.validate(plan, roster)
     except (KeyError, TypeError) as exc:
         raise ValueError("A plan or task is missing required fields or uses invalid field types.") from exc
     run_id = name(plan["run"])
-    preview["base_sha"] = git.commit_id(root, plan.get("base_sha", "HEAD"))
+    preview["base_sha"] = base_sha
     preview["backend"] = config["execution"]["backend"]
     if type(inherit_full_access) is not bool:
         raise ValueError("Full worker access requires explicit run authorization.")
@@ -214,14 +236,23 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         _require_full_lead(lead_provider)
     providers = validate_providers(plan, roster, config["agents"]["default"], lead_provider=lead_provider,
                                    allow_mixed_providers=allow_mixed_providers)
+    if inherit_full_access:
+        worker_access = "full"
+    elif preview["backend"] == "native":
+        worker_access = "scoped"
+    elif preview["backend"] == "herdr":
+        worker_access = "provider-managed"
+    else:
+        worker_access = "backend-dependent"
     preview.update(providers=providers, lead_provider=lead_provider, allow_mixed_providers=allow_mixed_providers,
-                   worker_access="full" if inherit_full_access else "scoped")
+                   worker_access=worker_access)
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview.update(_capacity_limits(plan, config, worktree_limit))
     preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
     gate_requirements = _gate_requirements(plan)
     paths_by_task = {task["id"]: [studio_plan.relative_path(path) for path in task["writes"]] for task in plan["tasks"]}
     writes = [path for task_paths in paths_by_task.values() for path in task_paths]
+    _check_staffing_writes(plan, roster, preview, paths_by_task)
     executables = {}
     engineering_models = {}
     repair_budgets = {}
@@ -349,8 +380,7 @@ def _sync_herdr_label(store, state, task, *, phase=None, retry_unavailable=False
     store.record(state, "herdr-workspace-display", task=task["id"], **display)
 
 
-def _planned_tasks(plan, providers, models):
-    roster = json.loads(studio_plan.ROSTER.read_text(encoding="utf-8"))
+def _planned_tasks(plan, providers, models, roster):
     tasks = {
         item["id"]: {
             "id": item["id"], "seat": item["seat"], "monitor": item["monitor"],
@@ -365,19 +395,22 @@ def _planned_tasks(plan, providers, models):
         for field in ("reviewer", "title"):
             if field in item:
                 tasks[item["id"]][field] = item[field]
+        seat = roster[item["seat"]]
+        if seat["department"] == staffing.DEPARTMENT:
+            tasks[item["id"]].update(request=seat["request"], skills=dict(seat["skills"]))
         if item["id"] in models:
             tasks[item["id"]]["model"] = models[item["id"]]
     return tasks
 
 
-def _new_state(root, plan, config, preview, models):
+def _new_state(root, plan, config, preview, models, roster):
     branch = f"awo/{plan['run']}/integration"
     state = {
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
         "checkouts": preview["checkout_directory"],
-        "tasks": _planned_tasks(plan, preview["providers"], models),
+        "tasks": _planned_tasks(plan, preview["providers"], models, roster),
         "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
@@ -672,6 +705,8 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
             _owned_checkout(state, repo, task_id, path, start_sha, branch)
             if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
                 raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
+        if task.get("skills"):
+            staffing.verify_checkout(path, task["skills"])
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         if repair_sha:
             task["recovery"] = {**task["recovery"], "decision": "escalate", "reason": "checkpoint_unavailable"}
@@ -686,6 +721,12 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if task.get("skill"):
         skill = studio_plan.ROSTER.parent / "team-skills" / f"{task['skill']}.md"
         context += f"Role: {task['role']}. Read the bundled department instructions at {skill}.\n"
+    if task.get("skills"):
+        bundles = "; ".join(f"{staffing.SKILLS}/{skill_name}/SKILL.md (Git tree {tree})"
+                            for skill_name, tree in sorted(task["skills"].items()))
+        context += (f"Role: {task['role']}, an approved project specialist for staffing request {task['request']}. "
+                    f"Before starting, read and follow each approved skill in this checkout: {bundles}. "
+                    "AWO verified these trees for this attempt. Leave them unchanged.\n")
     if evidence:
         context += f"Verified upstream evidence: {json.dumps(evidence)}.\n"
     if spec.get("acceptance"):
@@ -1409,7 +1450,8 @@ def run(repo, plan, config, *, lead_provider=None, allow_mixed_providers=False, 
         branches.append(f"awo/{plan['run']}/integration")
         if checkout.exists() or checkout.is_symlink() or any(git.ref_value(root, branch) for branch in branches):
             raise ValueError("A planned checkout or branch already exists. Choose a fresh run ID.")
-        state = _new_state(root, plan, config, preview, _pin_models(root, preview))
+        roster = staffing.plan_roster(root, preview["base_sha"], plan["tasks"])
+        state = _new_state(root, plan, config, preview, _pin_models(root, preview), roster)
         store.save(state)
         return _supervise(store, state, root)
 

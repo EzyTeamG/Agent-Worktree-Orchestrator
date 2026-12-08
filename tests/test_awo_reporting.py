@@ -24,6 +24,23 @@ def task_event(second, task_id, status):
 
 
 class RunReportingTests(unittest.TestCase):
+    def test_marks_legacy_herdr_permissions_unverified(self):
+        state = {
+            "backend": "herdr",
+            "worker_access": "scoped",
+            "status": "running",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:01+00:00",
+            "tasks": {"edit": task("EMP-008", "running")},
+            "history": [],
+        }
+
+        report = public_report(state)
+
+        self.assertEqual(report["worker_access"], "legacy-unverified")
+        self.assertIn("Manually stop", report["worker_access_warning"])
+        self.assertEqual(state["worker_access"], "scoped")
+
     def test_reports_integration_and_evidence_separately_from_acceptance(self):
         state = {
             "status": "failed",
