@@ -71,6 +71,13 @@ def make_parser() -> argparse.ArgumentParser:
     repair.add_argument("--expect-revision", type=int, required=True, metavar="N", help="Revision from plan export")
     repair.add_argument("--apply", action="store_true", help="Apply at a supervisor checkpoint instead of previewing")
 
+    staff = commands.add_parser("staff", help="Inspect approved project specialist seats")
+    staff_commands = staff.add_subparsers(dest="staff_command", required=True)
+    listing = staff_commands.add_parser("list", help="Show bundled and approved project seats at a revision")
+    _add_repo(listing)
+    listing.add_argument("--ref", default="HEAD", metavar="REVISION",
+                         help="Read .awo/staffing.json and .awo/skills at this revision")
+
     run = commands.add_parser("run", help="Start and supervise an orchestration run")
     _add_repo(run)
     _add_backend(run)
@@ -202,6 +209,10 @@ def _dispatch(args) -> tuple[dict, int]:
         return result, int(not result["ok"])
     if command == "config":
         return load_config(repo), 0
+    if command == "staff":
+        from . import staffing
+
+        return staffing.listing(repo, args.ref), 0
 
     from . import engine
 

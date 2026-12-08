@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scripts import studio_plan, worktree_slots
 
-from . import engine, git
+from . import engine, git, staffing
 from .store import RunStore
 
 
@@ -109,7 +109,8 @@ def _prepared_revision(root, common, state, plan, expected_revision):
     preview = engine.validate_plan(root, plan, config, runnable=True, lead_provider=state.get("lead_provider"),
                                    allow_mixed_providers=state.get("allow_mixed_providers", False),
                                    inherit_full_access=state.get("worker_access") == "full")
-    planned = engine._planned_tasks(plan, preview["providers"], {})
+    roster = staffing.plan_roster(root, state["base_sha"], plan["tasks"])
+    planned = engine._planned_tasks(plan, preview["providers"], {}, roster)
     providers = {task["provider"] for task in state["tasks"].values() if task["mode"] == "worktree" and not task["qa"]}
     revised_providers = {task["provider"] for task in planned.values() if task["mode"] == "worktree" and not task["qa"]}
     if revised_providers - providers or any(state["executables"].get(key) != value for key, value in preview["executables"].items()):
