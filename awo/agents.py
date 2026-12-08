@@ -23,6 +23,17 @@ def model_options(model):
     return ["--model", model]
 
 
+def herdr_options(provider, model=None):
+    """Set explicit permission behavior for an interactive Herdr worker."""
+    if provider == "codex":
+        options = ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
+    elif provider == "claude":
+        options = ["--permission-mode", "manual"]
+    else:
+        raise ValueError("unsupported agent provider")
+    return [*options, *model_options(model)]
+
+
 def full_access_options(provider):
     if provider == "codex":
         return ["--dangerously-bypass-approvals-and-sandbox"]

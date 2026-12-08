@@ -71,17 +71,40 @@ class EngineerModelLaunchTests(unittest.TestCase):
         fixture = herdr_fixtures.HerdrAdapterTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
+        fixture.agent["model"] = LUNA
         original = fixture.cli.side_effect
 
         def check_arguments(argv, **kwargs):
             if argv[1:3] == ["agent", "start"]:
-                self.assertEqual(argv[-3:], ["--", "--model", LUNA])
-                argv = argv[:-3]
+                self.assertEqual(argv[-7:], ["--", "--sandbox", "workspace-write", "--ask-for-approval",
+                                             "on-request", "--model", LUNA])
             return original(argv, **kwargs)
 
         fixture.cli.side_effect = check_arguments
         herdr.start(fixture.job, fixture.cwd, "codex", "One\nTwo; $()", "herdr", fixture.repo, timeout=20, model=LUNA)
         self.assertEqual(sum(call.args[0][1:3] == ["agent", "start"] for call in fixture.cli.call_args_list), 1)
+
+    def test_herdr_claude_uses_manual_permission_mode(self):
+        fixture = herdr_fixtures.HerdrAdapterTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.start(provider="claude", model="sonnet")
+        self.assertEqual(sum(call.args[0][1:3] == ["agent", "start"] for call in fixture.cli.call_args_list), 1)
+
+    def test_preview_reports_backend_dependent_access_for_auto_backend(self):
+        fixture = engine_fixtures.NativeEngineAcceptanceTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        task = fixture.task("first", "EMP-008")
+        for backend, expected in (("herdr", "provider-managed"), ("auto", "backend-dependent")):
+            with self.subTest(backend=backend):
+                plan = fixture.plan(f"{backend}-access-label", [task], final_files=("first.txt",))
+                config = {
+                    **fixture.config,
+                    "execution": {**fixture.config["execution"], "backend": backend},
+                }
+                preview = engine.validate_plan(fixture.repo, plan, config)
+                self.assertEqual(preview["worker_access"], expected)
 
 
 @unittest.skipUnless(native.supported(), "Native execution requires Linux process supervision")

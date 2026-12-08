@@ -236,8 +236,16 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         _require_full_lead(lead_provider)
     providers = validate_providers(plan, roster, config["agents"]["default"], lead_provider=lead_provider,
                                    allow_mixed_providers=allow_mixed_providers)
+    if inherit_full_access:
+        worker_access = "full"
+    elif preview["backend"] == "native":
+        worker_access = "scoped"
+    elif preview["backend"] == "herdr":
+        worker_access = "provider-managed"
+    else:
+        worker_access = "backend-dependent"
     preview.update(providers=providers, lead_provider=lead_provider, allow_mixed_providers=allow_mixed_providers,
-                   worker_access="full" if inherit_full_access else "scoped")
+                   worker_access=worker_access)
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview.update(_capacity_limits(plan, config, worktree_limit))
     preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)

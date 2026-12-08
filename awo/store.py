@@ -111,6 +111,12 @@ def _worker_timeline(history):
 def public_report(state):
     """Return evidence and identities without serializing prompts or config into reports."""
     report = {key: value for key, value in state.items() if key not in {"plan", "config", "dispatch_waits"}}
+    if state.get("backend") == "herdr" and state.get("worker_access") != "provider-managed":
+        report["worker_access"] = "legacy-unverified"
+        report["worker_access_warning"] = (
+            "This Herdr run predates recorded permission modes. AWO can monitor dispatched work but "
+            "will not send legacy workers follow-up prompts. Manually stop any legacy worker still active."
+        )
     waits = state.get("dispatch_waits", {})
     if waits:
         report["tasks"] = {key: dict(task, dispatch_wait=waits[key]) if key in waits else task
