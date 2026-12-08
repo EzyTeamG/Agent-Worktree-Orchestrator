@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-Agent Worktree Orchestrator अलग-अलग Git worktree में Codex CLI, Claude Code या दोनों का समन्वय करता है। नेटिव रनर सामान्य टर्मिनल से चलता है। Herdr TUI वैकल्पिक है। प्रोजेक्ट में एक पुनः उपयोग योग्य स्किल, 50 भूमिकाओं वाला Product Studio और सात विभागीय स्किल शामिल हैं।
+Agent Worktree Orchestrator अलग-अलग Git worktree में Codex CLI, Claude Code या दोनों का समन्वय करता है। नेटिव रनर सामान्य टर्मिनल से चलता है। Herdr TUI वैकल्पिक है। प्रोजेक्ट में एक पुनः उपयोग योग्य स्किल, 53 भूमिकाओं वाला Product Studio, जिसमें हर प्रोजेक्ट CTO द्वारा स्वीकृत विशेषज्ञ जोड़ सकता है, और आठ विभागीय स्किल शामिल हैं।
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -52,7 +52,7 @@ python3 /path/to/checkout/scripts/install_project.py \
 
 इंस्टॉलेशन के बाद ज़रूरत हो तो नया Codex या Claude सत्र शुरू करें और एजेंट से `agent-worktree-orchestrator` इस्तेमाल करने को कहें।
 
-मुख्य स्किल और सातों विभागों की स्किल अपने यूज़र खाते में इंस्टॉल करने के लिए [Product Studio बंडल की इंस्टॉलेशन गाइड](references/project-bootstrap.md#install-the-studio-bundle-for-your-user) देखें।
+मुख्य स्किल और आठों विभागों की स्किल अपने यूज़र खाते में इंस्टॉल करने के लिए [Product Studio बंडल की इंस्टॉलेशन गाइड](references/project-bootstrap.md#install-the-studio-bundle-for-your-user) देखें।
 
 ## पुराना इंस्टॉलेशन माइग्रेट करें
 

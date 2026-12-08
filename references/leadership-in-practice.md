@@ -1,6 +1,6 @@
 # Leadership practices for Product Studio
 
-Use this guide when the CEO is deciding where to invest or the CTO is deciding how to staff, sequence, or stop an engineering effort. The [roster](../assets/roster.json) has 50 seats across seven departments. Software Engineering has 23 implementation seats and six leadership and management seats. Assign only the roles the outcome needs. A person or agent can coordinate or review a pinned diff without a separate checkout. Count every assigned implementation, QA, and separate integration worktree toward the repository limit.
+Use this guide when the CEO is deciding where to invest or the CTO is deciding how to staff, sequence, or stop an engineering effort. The [roster](../assets/roster.json) has 53 seats across eight departments. Software Engineering has 23 implementation seats and six leadership and management seats. Assign only the roles the outcome needs. A person or agent can coordinate or review a pinned diff without a separate checkout. Count every assigned implementation, QA, and separate integration worktree toward the repository limit.
 
 ## Turn leadership lessons into decisions
 

@@ -1,6 +1,6 @@
 # Agent Worktree Orchestrator
 
-ينسّق Agent Worktree Orchestrator عمل Codex CLI أو Claude Code أو كليهما عبر مساحات عمل Git مستقلة. يعمل المشغّل مباشرةً من الطرفية افتراضيًا، ويمكن استخدام Herdr TUI اختياريًا. يتضمن المشروع مهارة قابلة لإعادة الاستخدام وهيكل فريق Product Studio من 50 دورًا وسبع مهارات للأقسام.
+ينسّق Agent Worktree Orchestrator عمل Codex CLI أو Claude Code أو كليهما عبر مساحات عمل Git مستقلة. يعمل المشغّل مباشرةً من الطرفية افتراضيًا، ويمكن استخدام Herdr TUI اختياريًا. يتضمن المشروع مهارة قابلة لإعادة الاستخدام وهيكل فريق Product Studio من 53 دورًا يمكن لكل مشروع أن يضيف إليه متخصصين يعتمدهم CTO، وثماني مهارات للأقسام.
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
@@ -59,7 +59,7 @@ python3 /path/to/checkout/scripts/install_project.py \
 
 بعد التثبيت، ابدأ جلسة Codex أو Claude جديدة عند الحاجة، ثم اطلب من الوكيل استخدام `agent-worktree-orchestrator` للمهمة.
 
-لتثبيت المهارة الرئيسية ومهارات الأقسام السبعة على مستوى المستخدم، اتّبع [دليل تثبيت حزمة Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
+لتثبيت المهارة الرئيسية ومهارات الأقسام الثمانية على مستوى المستخدم، اتّبع [دليل تثبيت حزمة Product Studio](references/project-bootstrap.md#install-the-studio-bundle-for-your-user).
 
 ## ترحيل تثبيت سابق
 

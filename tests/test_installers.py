@@ -30,7 +30,7 @@ class InstallerTests(unittest.TestCase):
         }
         for path, content in self.packaged_files.items():
             self.write_source_file(path, content)
-        for role in range(7):
+        for role in range(8):
             self.write_source_file(f"assets/team-skills/studio-role-{role}.md", f"# Role {role}\n")
 
     def write_source_file(self, path, content):
@@ -82,12 +82,28 @@ class InstallerTests(unittest.TestCase):
     def test_team_install_excludes_local_files_and_symlinks(self):
         self.check_install("install_team.py", "--home", self.root / "home")
 
-    def add_cto_skill(self):
+    def add_department_skill(self, role, name, reference):
         team = Path("assets/team-skills")
-        (self.source / team / "studio-role-6.md").unlink()
-        for relative in ("studio-cto-office.md", "references/technical-research.md"):
+        (self.source / team / f"studio-role-{role}.md").unlink()
+        for relative in (f"{name}.md", reference):
             self.write_source_file(team / relative, (REPOSITORY / team / relative).read_text(encoding="utf-8"))
-        return self.source / team / "references/technical-research.md"
+        return self.source / team / reference
+
+    def add_cto_skill(self):
+        return self.add_department_skill(6, "studio-cto-office", "references/technical-research.md")
+
+    def test_team_install_resolves_staffing_guide_in_both_agents(self):
+        guide = self.add_department_skill(7, "studio-technical-staffing", "references/technical-staffing.md")
+        home = self.root / "home"
+        result = self.run_installer("install_team.py", "--home", home)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for agent in (".agents", ".claude"):
+            with self.subTest(agent=agent):
+                staffing = home / agent / "skills" / "studio-technical-staffing"
+                reference = "references/technical-staffing.md"
+                self.assertIn(f"]({reference})", (staffing / "SKILL.md").read_text(encoding="utf-8"))
+                self.assertEqual((staffing / reference).read_bytes(), guide.read_bytes())
 
     def test_team_install_resolves_cto_research_guide_in_both_agents(self):
         guide = self.add_cto_skill()
@@ -102,7 +118,7 @@ class InstallerTests(unittest.TestCase):
                 reference = "references/technical-research.md"
                 self.assertIn(f"]({reference})", (cto / "SKILL.md").read_text(encoding="utf-8"))
                 self.assertEqual((cto / reference).read_bytes(), guide.read_bytes())
-                self.assertEqual(len(list(skills.glob("*/SKILL.md"))), 8)
+                self.assertEqual(len(list(skills.glob("*/SKILL.md"))), 9)
 
     def test_team_install_rejects_symlinked_department_guide(self):
         guide = self.add_cto_skill()
@@ -431,7 +447,7 @@ Keep this local line inside the block.
         marker.write_text("Keep this canonical copy\n")
         departments_before = {}
         for agent in (".agents", ".claude"):
-            for role in range(7):
+            for role in range(8):
                 department = home / agent / "skills" / f"studio-role-{role}" / "SKILL.md"
                 department.parent.mkdir(parents=True)
                 department.write_text(f"R{role}\n")

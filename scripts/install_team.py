@@ -9,7 +9,10 @@ from tempfile import TemporaryDirectory, mkdtemp
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 NAME = "agent-worktree-orchestrator"
 LEGACY_NAME = "herdr-worktree-orchestrator"
-DEPARTMENT_GUIDES = {"studio-cto-office": Path("references/technical-research.md")}
+DEPARTMENT_GUIDES = {
+    "studio-cto-office": Path("references/technical-research.md"),
+    "studio-technical-staffing": Path("references/technical-staffing.md"),
+}
 
 
 def bundled_guide(source):
@@ -100,8 +103,8 @@ def main():
         path for path in department_root.glob("studio-*.md")
         if path.is_file() and not path.is_symlink()
     )
-    if len(team_skills) != 7:
-        parser.error("The distribution must include all seven department skills.")
+    if len(team_skills) != 8:
+        parser.error("The distribution must include all eight department skills.")
     sources = [(NAME, SKILL_ROOT), *((path.stem, path) for path in team_skills)]
     copies = [(source, home / root / name) for root in (".agents/skills", ".claude/skills")
               for name, source in sources]

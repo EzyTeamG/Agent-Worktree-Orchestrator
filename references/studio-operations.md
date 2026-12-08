@@ -2,7 +2,7 @@
 
 ## Chain of accountability
 
-The user is CEO. Treat the current conversation's human direction as the source of business goals and company-level authorization. The lead coding agent plays CTO (EMP-001) and owns technical decisions, staffing, dispatch, integration, and reporting. The roster covers 50 seats including the CTO. Bring in each seat when a task or oversight responsibility justifies it. A seat maps to at most one live worker session during a run and can take a succession of assignments.
+The user is CEO. Treat the current conversation's human direction as the source of business goals and company-level authorization. The lead coding agent plays CTO (EMP-001) and owns technical decisions, staffing, dispatch, integration, and reporting. The bundled roster covers 53 seats including the CTO, and each project can add specialist seats that the CTO approves. `awo staff list` reports the combined count. Bring in each seat when a task or oversight responsibility justifies it. A seat maps to at most one live worker session during a run and can take a succession of assignments.
 
 When handling a CEO objective or a material technical decision, the lead loads the bundled [CTO Office skill](../assets/team-skills/studio-cto-office.md) before shaping the technical outcome or assigning work. Load [the roster](../assets/roster.json) and each assigned department's skill. The TPM (EMP-002) keeps the dependency board, monitors cross-team progress, and consolidates status. The architect (EMP-003) owns shared technical contracts and architecture decisions. Department leads supervise their functions. In software engineering, manager EMP-005 covers A and B, manager EMP-006 covers C, and the three tech leads own technical execution. CTO assigns clear product or feature ownership to A, B, and C by current priorities. Support specialists can serve multiple teams while holding one active assignment at a time.
 
@@ -23,6 +23,9 @@ Give EMP-003 ownership of a technical investigation when tool behavior, an incid
 | UX/UI Design | 3 | [studio-ux-design](../assets/team-skills/studio-ux-design.md) |
 | Quality Assurance | 3 | [studio-quality-assurance](../assets/team-skills/studio-quality-assurance.md) |
 | Cybersecurity | 2 | [studio-application-security](../assets/team-skills/studio-application-security.md) |
+| Technical Staffing | 3 | [studio-technical-staffing](../assets/team-skills/studio-technical-staffing.md) |
+
+When the team lacks a skill an outcome needs, the CTO opens a staffing request for EMP-051. EMP-052 researches the skill and EMP-053 builds and tests the bundle. The CTO approves the project seat before it receives work. [Technical staffing workflow](../assets/team-skills/references/technical-staffing.md) · [Assign an approved project specialist](cli-and-configuration.md#assign-an-approved-project-specialist)
 
 ## Start the work in parallel
 

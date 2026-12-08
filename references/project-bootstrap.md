@@ -29,7 +29,7 @@ python3 scripts/install_team.py --dry-run
 python3 scripts/install_team.py
 ```
 
-The bundle installs the canonical skill and all seven department skills into both `~/.agents/skills/` and `~/.claude/skills/`. Use `--home PATH` to choose the destination home directory. Use `--replace` to replace current copies, with backups under `~/.skill-backups/`. Start a new agent session if a newly installed skill does not appear.
+The bundle installs the canonical skill and all eight department skills into both `~/.agents/skills/` and `~/.claude/skills/`. Use `--home PATH` to choose the destination home directory. Use `--replace` to replace current copies, with backups under `~/.skill-backups/`. Start a new agent session if a newly installed skill does not appear.
 
 ## Migrate from the Herdr skill ID
 

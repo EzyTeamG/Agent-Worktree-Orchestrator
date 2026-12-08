@@ -21,6 +21,17 @@ def worktree_task(task_id, seat, **metadata):
 
 
 class StudioPlanTests(unittest.TestCase):
+    def test_every_roster_skill_is_bundled(self):
+        team = Path(__file__).resolve().parents[1] / "assets" / "team-skills"
+        departments = {}
+        for seat, entry in ROSTER.items():
+            with self.subTest(seat=seat):
+                self.assertTrue((team / f"{entry['skill']}.md").is_file())
+                departments.setdefault(entry["department"], set()).add(entry["skill"])
+        self.assertEqual(len(ROSTER), 53)
+        self.assertEqual(len(departments), 8)
+        self.assertTrue(all(len(skills) == 1 for skills in departments.values()))
+
     def test_ready_task_is_reported_for_dispatch(self):
         plan = {
             "run": "release-004",
