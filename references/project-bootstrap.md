@@ -18,7 +18,9 @@ python3 scripts/install_project.py --repo /path/to/project
 | Codex CLI | `.agents/skills/agent-worktree-orchestrator/` |
 | Claude Code | `.claude/skills/agent-worktree-orchestrator/` |
 
-Point `--repo` at any directory inside the target Git project. Both copies are installed by default. Use `--agents codex` or `--agents claude` for a single copy. Use `--force` to replace a current installation with timestamped backups in the respective agent directory’s `.skill-backups/` folder.
+Point `--repo` at any directory inside the target Git project. The installer uses the `skills` executable on PATH to install AWO from its GitHub repository. If `skills` is unavailable, it copies the files from the trusted checkout. To run Skills CLI through npx, add `--use-npx`. A dry run previews the selected method without invoking it.
+
+Both agents are selected by default. Use `--agents codex` or `--agents claude` for a single copy. Use `--force` to replace an existing installation. The local copy method keeps timestamped backups under the respective agent’s `.skill-backups/` folder. The Skills CLI method reports a backup under Git metadata when replacing an existing installation or lockfile.
 
 Use `--link-instructions` to add or update the managed directive in `AGENTS.md` and ensure a `CLAUDE.md` import with `@AGENTS.md` when installing for Claude Code. The managed directive names the AWO instructions version and directs each agent to its own installed `SKILL.md`. Put custom instructions outside the managed markers so they survive refreshes. Codex reads `AGENTS.md`. Claude Code instruction-file loading depends on version, session, and the project's existing files. [Claude Code project memory](https://code.claude.com/docs/en/memory)
 
@@ -58,9 +60,9 @@ After approval, substitute the exact approved stable tag for `APPROVED_TAG`:
 python3 scripts/update_skill.py --repo /path/to/project --scope project --approved-version APPROVED_TAG
 ```
 
-The updater rechecks the latest tag before writing. It backs up the target skill directories under Git metadata and installs through Skills CLI pinned to the approved tag in copy mode. For a project linked through `--link-instructions`, the updater backs up `AGENTS.md` in the same location, refreshes its existing AWO block from the approved release template, and records the exact tag as the instructions version. Text outside the AWO markers and the existing `CLAUDE.md` import stay intact. Global updates and project updates without a current AWO block leave project instructions alone.
+The updater rechecks the latest tag before writing. It backs up the target skill directories under Git metadata. With `skills` on PATH, it runs `skills add` in copy mode pinned to the approved tag. When `skills` is unavailable, it fetches that exact GitHub tag into a temporary checkout and copies the files using the local installer code. This method leaves the Skills CLI lockfile as it was. Add `--use-npx` to use Skills CLI through npx. For a project linked through `--link-instructions`, the updater backs up `AGENTS.md` in the same location, refreshes its existing AWO block from the approved release template, and records the exact tag as the instructions version. Text outside the AWO markers and the existing `CLAUDE.md` import stay intact. Global updates and project updates without a current AWO block leave project instructions alone.
 
-The updater uses the installed template as text. If installation or the managed refresh fails, it restores the previous skill and lockfile from the backup. Use `--agents codex` or `--agents claude` to select one copy. Run the updater from a trusted checkout that includes the instruction refresh. [Skills CLI command reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)
+The updater uses the installed template as text. If installation or the managed refresh fails, it restores the previous skill and lockfile from the backup and reports the failure. Use `--agents codex` or `--agents claude` to select one copy. Run the updater from a trusted checkout that includes the instruction refresh. [Skills CLI command reference](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)
 
 ## Roll back or uninstall
 

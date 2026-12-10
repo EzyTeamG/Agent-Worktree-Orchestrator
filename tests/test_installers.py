@@ -1,4 +1,6 @@
 from hashlib import sha256
+import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,6 +20,9 @@ class InstallerTests(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        (self.bin / "git").symlink_to(shutil.which("git"))
         self.source = self.root / "source"
         shutil.copytree(REPOSITORY / "scripts", self.source / "scripts")
 
@@ -42,6 +47,7 @@ class InstallerTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-B", str(self.source / "scripts" / script), option, str(destination), *arguments],
             cwd=self.source,
+            env={**os.environ, "PATH": str(self.bin)},
             capture_output=True,
             text=True,
             timeout=30,
@@ -73,6 +79,95 @@ class InstallerTests(unittest.TestCase):
                     with self.subTest(path=path):
                         self.assertFalse((installed / path).exists())
                         self.assertFalse((installed / path).is_symlink())
+
+    def fake_skills_cli(self, executable):
+        command = self.bin / executable
+        command.write_text(f"#!{sys.executable}\n" + dedent(f"""
+            import json
+            from pathlib import Path
+            import sys
+
+            root = Path.cwd()
+            args = sys.argv[1:]
+            with (root / "cli-calls.jsonl").open("a", encoding="utf-8") as log:
+                print(json.dumps([{executable!r}, args]), file=log)
+            for index, flag in enumerate(args[:-1]):
+                if flag != "--agent":
+                    continue
+                agent = {{'codex': '.agents', 'claude-code': '.claude'}}[args[index + 1]]
+                skill = root / agent / 'skills' / {SKILL_NAME!r}
+                skill.mkdir(parents=True)
+                (skill / 'SKILL.md').write_text("# Installed from GitHub")
+                (skill / 'assets').mkdir()
+                template = Path({str(self.source)!r}) / 'assets' / 'AGENTS_ORCHESTRATION_SNIPPET.md'
+                (skill / 'assets' / template.name).write_bytes(template.read_bytes())
+                (skill / 'awo').mkdir()
+                (skill / 'awo' / '__init__.py').write_text('__version__ = "0.1.0"')
+            (root / "skills-lock.json").write_text("New lock")
+            if (root / "fail-cli").exists():
+                sys.exit(4)
+            """), encoding="utf-8")
+        command.chmod(0o700)
+
+    def test_project_install_prefers_skills_and_uses_the_installed_instruction_version(self):
+        project, _ = self.project_with_existing_instructions()
+        self.fake_skills_cli("skills")
+        self.fake_skills_cli("npx")
+        codex = project / ".agents" / "skills" / SKILL_NAME
+        claude = project / ".claude" / "skills" / SKILL_NAME
+        codex.mkdir(parents=True)
+        (codex / "SKILL.md").write_text("# Existing Codex")
+
+        preview = self.project_install(project, "--dry-run")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("with Skills CLI", preview.stdout)
+        self.assertFalse((project / "cli-calls.jsonl").exists())
+        result = self.project_install(project)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = (project / "cli-calls.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(line) for line in log], [["skills", [
+            "add", "EzyTeamG/Agent-Worktree-Orchestrator", "--skill", SKILL_NAME,
+            "--agent", "claude-code", "--copy", "--yes",
+        ]]])
+        self.assertEqual((codex / "SKILL.md").read_text(), "# Existing Codex")
+        self.assertEqual((claude / "SKILL.md").read_text(), "# Installed from GitHub")
+        self.assertIn("`0.1.0`", (project / "AGENTS.md").read_text())
+
+    def test_project_missing_skills_copies_locally_unless_npx_is_requested(self):
+        project, _ = self.project_with_existing_instructions()
+        self.fake_skills_cli("npx")
+        fallback = self.project_install(project, "--agents", "codex")
+        self.assertEqual(fallback.returncode, 0, fallback.stdout + fallback.stderr)
+        self.assertFalse((project / "cli-calls.jsonl").exists())
+        codex = project / ".agents" / "skills" / SKILL_NAME
+        self.assertEqual((codex / "SKILL.md").read_text(), self.packaged_files["SKILL.md"])
+
+        selected = self.project_install(project, "--agents", "codex", "--force", "--use-npx")
+
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        executable, command = json.loads((project / "cli-calls.jsonl").read_text())
+        self.assertEqual(executable, "npx")
+        self.assertEqual(command[:3], ["--yes", "skills", "add"])
+        self.assertEqual((codex / "SKILL.md").read_text(), "# Installed from GitHub")
+
+    def test_project_skills_failure_restores_previous_copy_and_lock(self):
+        project, _ = self.project_with_existing_instructions()
+        initial = self.project_install(project, "--agents", "codex")
+        self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
+        codex = project / ".agents" / "skills" / SKILL_NAME
+        existing = self.snapshot(codex)
+        lock = project / "skills-lock.json"
+        lock.write_text("Previous lock")
+        (project / "fail-cli").touch()
+        self.fake_skills_cli("skills")
+
+        failed = self.project_install(project, "--agents", "codex", "--force")
+
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn("Skills CLI exited with status 4.", failed.stderr)
+        self.assertEqual(self.snapshot(codex), existing)
+        self.assertEqual(lock.read_text(), "Previous lock")
 
     def test_project_install_excludes_local_files_and_symlinks(self):
         project = self.root / "project"
@@ -167,6 +262,7 @@ class InstallerTests(unittest.TestCase):
                 "--repo", str(project), "--link-instructions", *arguments,
             ],
             cwd=self.source,
+            env={**os.environ, "PATH": str(self.bin)},
             capture_output=True,
             text=True,
             timeout=30,
@@ -219,6 +315,7 @@ class InstallerTests(unittest.TestCase):
 
             shutil.copyfile = copy_with_concurrent_install
             sys.argv.pop(0)
+            sys.path.insert(0, str(Path(sys.argv[0]).parent))
             runpy.run_path(sys.argv[0], run_name="__main__")
         """)
         result = self.project_install(
@@ -338,6 +435,7 @@ class InstallerTests(unittest.TestCase):
             else:
                 Path.rename = rename_with_interrupt
             sys.argv.pop(0)
+            sys.path.insert(0, str(Path(sys.argv[0]).parent))
             runpy.run_path(sys.argv[0], run_name="__main__")
         """)
         for fault in (
