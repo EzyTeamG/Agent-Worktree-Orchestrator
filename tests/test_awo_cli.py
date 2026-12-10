@@ -120,18 +120,21 @@ class CliTests(unittest.TestCase):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example"}', encoding="utf-8")
         engine = Mock()
-        engine.validate_plan.return_value = {"run": "example"}
+        engine.validate_plan.return_value = {"run": "example", "commit_policy": {"conflicts": []}}
         with (patch("awo.engine", engine, create=True),
               patch.dict("os.environ", {"HERDR_ENV": ""})):
             code, output, errors = self.invoke("run", "--plan", str(path), "--dry-run")
 
         self.assertEqual((code, errors), (0, ""))
-        self.assertEqual(json.loads(output), {"run": "example", "dry_run": True, "backend": "native"})
+        self.assertEqual(json.loads(output), {
+            "run": "example", "commit_policy": {"conflicts": []}, "dry_run": True, "backend": "native",
+        })
         call = engine.validate_plan.call_args
         self.assertEqual(call.args[:2], (self.repo, {"run": "example"}))
         self.assertEqual(call.args[2]["execution"]["backend"], "native")
         self.assertEqual(call.kwargs, {
-            "runnable": True, "lead_provider": None, "allow_mixed_providers": False, "inherit_full_access": False,
+            "runnable": True, "report_policy_conflicts": True, "lead_provider": None,
+            "allow_mixed_providers": False, "inherit_full_access": False,
         })
         engine.run.assert_not_called()
 
@@ -139,7 +142,7 @@ class CliTests(unittest.TestCase):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example", "worker_limit": 2}', encoding="utf-8")
         engine = Mock()
-        engine.validate_plan.return_value = {"run": "example"}
+        engine.validate_plan.return_value = {"run": "example", "commit_policy": {"conflicts": []}}
         placement = {"source_workspace_id": "w42", "source_checkout_path": str(self.repo),
                      "selector": "workspace", "warnings": []}
         context = {"path": "/tmp/herdr-test.sock", "device": 1, "inode": 2}
@@ -177,7 +180,7 @@ class CliTests(unittest.TestCase):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example"}', encoding="utf-8")
         engine = Mock()
-        engine.validate_plan.return_value = {"run": "example"}
+        engine.validate_plan.return_value = {"run": "example", "commit_policy": {"conflicts": []}}
         reason = "No supported project source is available in Herdr."
         with (patch("awo.engine", engine, create=True), patch.dict("os.environ", {"HERDR_ENV": "1"}),
               patch.object(cli, "_herdr_capability", return_value={"available": True, "binary": "/opt/herdr"}),

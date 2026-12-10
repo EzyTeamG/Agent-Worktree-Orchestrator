@@ -60,6 +60,24 @@ request_timeout_seconds = 5
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Retries use bounded backoff with jitter and respect numeric delay hints exposed by the provider. A delay beyond the configured timeout requires review.
 - The optional `[herdr]` settings bound agent startup and prompt acknowledgement in seconds. An ambiguous acknowledgement holds the original assignment for reconciliation. The adapter opens background workspaces and uses inherited Herdr context. Configure Herdr itself separately. [Herdr configuration](https://herdr.dev/tui/docs/configuration/)
 
+### Declare the project's commit policy
+
+Set `[commit_policy]` in the primary checkout's `awo.toml` when the project restricts where commits can be created. Configure worker and candidate prefixes independently to match project branch conventions.
+
+```toml
+[commit_policy]
+worker_prefix = "automation/workers"
+candidate_prefix = "automation/candidates"
+worker_branches = ["automation/workers/*"]
+candidate_branches = ["automation/candidates/*"]
+```
+
+AWO appends `/<run>/<task>` to the worker prefix and `/<run>/integration` to the candidate prefix. Both prefixes default to `awo`. Branch lists match full branch names using case-sensitive shell patterns. An omitted list leaves that stage on the AWO default policy. An empty list disallows the stage. AWO uses dedicated branches and a separate candidate by default.
+
+`awo run --dry-run` reports the exact branches and returns a nonzero exit status when the plan conflicts with a declared rule. The real run checks the same rules before starting workers or reserving worktrees. For example, a project that permits commits only on `dev` can declare `["dev"]` for both stages and will see which planned branches prevent the run. Use a project-approved branch policy before starting such a run.
+
+AWO reports detected commit hooks as unverified during preview. Git runs the active commit hooks on the destination branch when AWO creates a commit. A fast-forward uses an existing commit and still has its destination checked against the declared branch policy. A rejected commit is reported with its branch, and AWO preserves the checkout for inspection. When the project-approved cause has been corrected, use `awo resume` to retry. Resume keeps the original branches assigned to the run and checks them against the current project policy.
+
 ### Choose the Herdr source workspace
 
 Run from a managed Herdr pane. With Herdr selected, AWO resolves the project to its canonical Git checkout and verifies an existing source workspace or uses that checkout to open the worktree group. To select a particular primary workspace, pass its ID to `awo run` and preview the same command before launch.

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scripts import studio_plan, worktree_slots
 
-from . import engine, git, staffing
+from . import commit_policy, engine, git, staffing
 from .store import RunStore
 
 
@@ -90,7 +90,8 @@ def _check_changes(root, common, state, current, revised, planned):
         path = Path(state["checkouts"]) / task_id
         if f"{state['run']}/{task_id}" in reserved_ids or str(path.resolve()) in reserved_paths:
             raise ValueError(f"{task_id}: reconcile the existing worktree reservation before revising this assignment.")
-        if path.exists() or path.is_symlink() or git.ref_value(root, f"awo/{state['run']}/{task_id}"):
+        branch = commit_policy.worker_branch(state["config"], state["run"], task_id)
+        if path.exists() or path.is_symlink() or git.ref_value(root, branch):
             raise ValueError(f"{task_id}: reconcile the existing checkout or branch before revising this assignment.")
     _check_gate_changes(state, revised, old, new)
     return {"added": added, "changed": changed, "removed": removed, "fields": sorted(fields)}

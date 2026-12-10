@@ -261,13 +261,13 @@ def _dispatch(args) -> tuple[dict, int]:
             config["execution"]["herdr_unavailable_reason"] = herdr["reason"]
         config["execution"]["backend"] = backend
         if args.dry_run:
-            result = engine.validate_plan(repo, plan, config, runnable=True, **policy)
+            result = engine.validate_plan(repo, plan, config, runnable=True, report_policy_conflicts=True, **policy)
             result.update(dry_run=True, backend=backend)
             if placement:
                 result["herdr_placement"] = placement
             elif reason := config["execution"].get("herdr_unavailable_reason"):
                 result["herdr_unavailable_reason"] = reason
-            return result, 0
+            return result, int(bool(result["commit_policy"]["conflicts"]))
         result = engine.run(repo, plan, config, **policy)
     elif command in {"status", "report"}:
         return engine.status(repo, args.run), 0

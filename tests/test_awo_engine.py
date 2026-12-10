@@ -11,7 +11,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from awo import engine
+from awo import cli, engine
+from awo.config import project_commit_policy
 from awo.execution import herdr, native
 
 
@@ -243,6 +244,96 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
                     return
             time.sleep(0.025)
         self.fail(f"Provider fixture did not record the expected receipt for {task}")
+
+    def test_dev_only_policy_blocks_dry_run_and_dispatch(self):
+        hook_dir = self.repo / ".githooks"
+        hook_dir.mkdir()
+        hook = hook_dir / "pre-commit"
+        script = '#!/bin/sh\ntest "$(git branch --show-current)" = dev\n'
+        hook.write_text(script, encoding="utf-8")
+        hook.chmod(0o700)
+        self.git("config", "core.hooksPath", ".githooks")
+        config = self.repo / "awo.toml"
+        config.write_text('[commit_policy]\nworker_branches = ["dev"]\ncandidate_branches = ["dev"]\n',
+                          encoding="utf-8")
+        self.config["commit_policy"] = project_commit_policy(self.repo)
+        plan = self.plan("restricted", [self.task("first", "EMP-008")], final_files=("first.txt",))
+        plan_file = self.root / "plan.json"
+        plan_file.write_text(json.dumps(plan), encoding="utf-8")
+        args = ["run", "--repo", str(self.repo), "--plan", str(plan_file)]
+        refs_before = self.git("show-ref")
+        with patch.object(cli, "load_config", return_value=self.config):
+            preview, code = cli._dispatch(cli.make_parser().parse_args([*args, "--dry-run"]))
+            self.assertEqual(code, 1)
+            with self.assertRaisesRegex(ValueError, "Commit policy conflict.*awo/restricted/first.*dev"):
+                cli._dispatch(cli.make_parser().parse_args(args))
+        policy = preview["commit_policy"]
+        self.assertEqual(policy["source"], "awo.toml")
+        self.assertEqual([item["branch"] for item in policy["conflicts"]],
+                         ["awo/restricted/first", "awo/restricted/integration"])
+        self.assertEqual(Path(policy["hooks"]["pre-commit"]), hook)
+        self.assertEqual(hook.read_text(encoding="utf-8"), script)
+        self.assertEqual(self.git("config", "core.hooksPath"), ".githooks")
+        self.assertEqual(self.git("show-ref"), refs_before)
+        self.assertFalse(Path(preview["checkout_directory"]).exists())
+        self.assertFalse((self.fixtures / "first.starts").exists())
+
+    def test_candidate_hook_uses_configured_branch_and_retries_after_rejection(self):
+        # A real pre-commit hook rejects the divergent merge until the operator allows it.
+        hooks = self.fixtures / "hooks"
+        hooks.mkdir()
+        log = self.fixtures / "hook-branches"
+        approved = self.fixtures / "allow-merge"
+        hook = hooks / "pre-commit"
+        hook.write_text(
+            '#!/bin/sh\nbranch=$(git branch --show-current)\n'
+            f'printf "%s\\n" "$branch" >> "{log}"\n'
+            'case "$branch" in\n'
+            '  team/work/*) exit 0 ;;\n'
+            f'  team/candidate/*) test -f "{approved}" && exit 0 ;;\n'
+            'esac\necho "candidate review required" >&2\nexit 1\n',
+            encoding="utf-8",
+        )
+        hook.chmod(0o700)
+        self.git("config", "core.hooksPath", str(hooks))
+        (self.repo / "awo.toml").write_text(
+            '[commit_policy]\nworker_prefix = "team/work"\ncandidate_prefix = "team/candidate"\n'
+            'worker_branches = ["team/work/*"]\ncandidate_branches = ["team/candidate/*"]\n',
+            encoding="utf-8",
+        )
+        self.config["commit_policy"] = project_commit_policy(self.repo)
+        api = self.task("api", "EMP-008")
+        ui = self.task("ui", "EMP-009")
+        qa = self.task("qa", "EMP-047", needs=("api", "ui"))
+        del qa["prompt"]
+        qa["writes"] = []
+        plan = self.plan("hooks", [api, ui, qa], final_files=("api.txt", "ui.txt"), parallel=True)
+        plan["baseline_checks"] = [self.check("baseline")]
+
+        blocked = engine.run(self.repo, plan, self.config)
+
+        self.assertEqual(blocked["status"], "blocked", blocked)
+        self.assertIn("candidate review required", blocked["reason"])
+        self.assertEqual(self.git("rev-parse", blocked["candidate_branch"]), blocked["candidate_sha"])
+        self.assertEqual(blocked["candidate_branch"], "team/candidate/hooks/integration")
+        pending = blocked["pending_integration"]
+        self.assertTrue(Path(blocked["tasks"][pending["task"]]["worktree"]).is_dir())
+        approved.touch()
+
+        result = engine.resume(self.repo, plan["run"])
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertNotIn("pending_integration", result)
+        self.assertEqual(result["cleanup"]["api"]["status"], "removed")
+        self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
+        self.assertEqual(self.git("show", "-s", "--format=%P", result["candidate_sha"]),
+                         f"{pending['before']} {pending['proposed']}")
+        requests = log.read_text(encoding="utf-8").splitlines()
+        self.assertCountEqual(requests, ["team/work/hooks/api", "team/work/hooks/ui",
+                                        result["candidate_branch"], result["candidate_branch"]])
+        self.assertEqual(len(self.starts("api")), 1)
+        self.assertEqual(len(self.starts("ui")), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
 
     def test_duplicate_check_warning_preserves_phases_and_execution(self):
         task = self.task("first", "EMP-008")
