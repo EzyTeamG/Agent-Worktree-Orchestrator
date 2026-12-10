@@ -11,9 +11,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from awo import cli, engine
+from awo import cli, engine, git
 from awo.config import project_commit_policy
 from awo.execution import herdr, native
+from awo.store import RunStore
 
 
 CODEX_SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
@@ -244,6 +245,83 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
                     return
             time.sleep(0.025)
         self.fail(f"Provider fixture did not record the expected receipt for {task}")
+
+    def test_nested_layout_uses_primary_checkout_and_ignores_only_generated_worktrees(self):
+        lead = self.root / "lead"
+        self.git("worktree", "add", "--detach", str(lead), self.base)
+        (self.repo / ".awo").mkdir()
+        (self.repo / ".awo" / "staffing.json").write_text("{}", encoding="utf-8")
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.write_text("# existing local rule\n/local-cache/\n", encoding="utf-8")
+        plan = self.plan("nested", [self.task("first", "EMP-008")], final_files=("first.txt",))
+        expected = self.repo / ".awo" / "worktrees" / plan["run"]
+
+        preview = engine.validate_plan(lead, plan, self.config, runnable=True)
+
+        self.assertEqual(preview["checkout_directory"], str(expected))
+        self.assertFalse(expected.parent.exists())
+        self.assertNotIn("worktrees", exclude.read_text(encoding="utf-8"))
+
+        result = engine.run(lead, plan, self.config)
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["checkouts"], str(expected))
+        self.assertEqual(result["checkout_layout"], "project")
+        self.assertEqual(result["tasks"]["first"]["worktree"], str(expected / "first"))
+        self.assertEqual(result["cleanup"]["first"]["status"], "removed")
+        self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
+        self.assertEqual(self.git("status", "--porcelain", "-uall"), "?? .awo/staffing.json")
+        self.assertEqual(exclude.read_text(encoding="utf-8"),
+                         "# existing local rule\n/local-cache/\n/.awo/worktrees/\n")
+
+    def test_worktree_layout_refuses_symlink_and_tracked_collision(self):
+        target = self.root / "external"
+        target.mkdir()
+        awo = self.repo / ".awo"
+        awo.symlink_to(target, target_is_directory=True)
+        plan = self.plan("collision", [self.task("first", "EMP-008")], final_files=("first.txt",))
+
+        with self.assertRaisesRegex(ValueError, "Invalid or linked AWO worktree path"):
+            engine.validate_plan(self.repo, plan, self.config, runnable=True)
+        self.assertEqual(list(target.iterdir()), [])
+        awo.unlink()
+        folder = awo / "worktrees"
+        folder.mkdir(parents=True)
+        (folder / "tracked.txt").write_text("existing data", encoding="utf-8")
+        self.git("add", "-f", "--", ".awo/worktrees/tracked.txt")
+
+        with self.assertRaisesRegex(ValueError, "project index tracks files"):
+            engine.run(self.repo, plan, self.config)
+        self.assertEqual(self.git("ls-files", "--", ".awo"), ".awo/worktrees/tracked.txt")
+        self.assertEqual(engine.status(self.repo)["runs"], [])
+        self.assertFalse((self.fixtures / "first.starts").exists())
+
+    def test_resume_and_cleanup_preserve_a_pre_upgrade_run_directory(self):
+        task = "asking"
+        request = {"status": "waiting_input", "kind": "text", "question": "Which label?"}
+        (self.fixtures / f"{task}.outcome").write_text(json.dumps(request), encoding="utf-8")
+        plan = self.plan("old-path", [self.task(task, "EMP-008")], final_files=(f"{task}.txt",))
+        root, common = git.layout(self.repo)
+        legacy = git.legacy_checkout_parent(root, common) / plan["run"]
+        with patch.object(git, "checkout_placement", return_value=("legacy", legacy)):
+            waiting = engine.run(self.repo, plan, self.config)
+        self.assertEqual(waiting["status"], "waiting_input", waiting)
+        store = RunStore(common, plan["run"])
+        state = store.load()
+        state.pop("checkout_layout")
+        state.pop("commit_policy")
+        store.save(state)
+        request_id = waiting["tasks"][task]["input_request"]["id"]
+        engine.answer(self.repo, plan["run"], task, text="Use the reviewed label.", request_id=request_id)
+
+        result = engine.resume(self.repo, plan["run"])
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["checkouts"], str(legacy))
+        self.assertEqual(result["tasks"][task]["worktree"], str(legacy / task))
+        self.assertEqual(result["cleanup"][task]["status"], "removed")
+        self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
+        self.assertFalse((self.repo / ".awo").exists())
 
     def test_dev_only_policy_blocks_dry_run_and_dispatch(self):
         hook_dir = self.repo / ".githooks"

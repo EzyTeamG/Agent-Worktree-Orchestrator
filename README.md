@@ -25,7 +25,7 @@ python3 -m awo plan validate --repo . --file examples/plan.json
 python3 -m awo run --repo . --plan examples/plan.json --dry-run
 ```
 
-Use the [example plan](examples/plan.json) as a template. For a real run, set `--repo` to the target Git project, set `--plan` to a plan for that project, and omit `--dry-run` when ready to dispatch workers. Review the task prompts and the check commands first. The plan validator and dry run are for preview. A real run creates worker checkouts and runs the configured checks.
+Use the [example plan](examples/plan.json) as a template. For a real run, set `--repo` to the target Git project, set `--plan` to a plan for that project, and omit `--dry-run` when ready to dispatch workers. Review the task prompts and the check commands first. The plan validator and dry run are for preview. A real run creates worker checkouts and runs the configured checks. New runs in a project with a primary checkout place them under `.awo/worktrees/<run>/`. [Worktree layout](references/cli-and-configuration.md#locate-the-runs-worktrees)
 
 Set simultaneous workers per run with `worker_limit` in the plan or `--workers N` at launch. Allow capacity for the independent QA checkout and any separate integration checkout. [Worktree capacity](references/worktree-capacity.md)
 

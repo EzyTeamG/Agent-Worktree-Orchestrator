@@ -78,6 +78,14 @@ AWO appends `/<run>/<task>` to the worker prefix and `/<run>/integration` to the
 
 AWO reports detected commit hooks as unverified during preview. Git runs the active commit hooks on the destination branch when AWO creates a commit. A fast-forward uses an existing commit and still has its destination checked against the declared branch policy. A rejected commit is reported with its branch, and AWO preserves the checkout for inspection. When the project-approved cause has been corrected, use `awo resume` to retry. Resume keeps the original branches assigned to the run and checks them against the current project policy.
 
+### Locate the run's worktrees
+
+For a repository with a primary checkout, new runs use `<project>/.awo/worktrees/<run>/` even when launched from a linked checkout. Preview the path in `checkout_directory`. Worker and QA paths use the same repository-wide capacity registry in both Native and Herdr.
+
+AWO uses the project's existing ignore rules when they cover `/.awo/worktrees/`. Otherwise the real run adds that one rule to Git's local `info/exclude`. The dry run leaves the file untouched. The rule only covers generated worktrees. Keep tracking project files such as `.awo/staffing.json` and `.awo/skills/` under the existing project rules. Resolve any tracked file or symlink that collides with the worktree storage before dispatch.
+
+Existing runs keep their recorded paths on resume, plan repair, and cleanup. AWO also uses the external layout for bare repositories, which have no primary checkout to hold `.awo/worktrees/`.
+
 ### Choose the Herdr source workspace
 
 Run from a managed Herdr pane. With Herdr selected, AWO resolves the project to its canonical Git checkout and verifies an existing source workspace or uses that checkout to open the worktree group. To select a particular primary workspace, pass its ID to `awo run` and preview the same command before launch.

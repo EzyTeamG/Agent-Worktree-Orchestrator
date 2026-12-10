@@ -109,7 +109,7 @@ def _prepared_revision(root, common, state, plan, expected_revision):
         config["agents"][f"{provider}_bin"] = binary
     preview = engine.validate_plan(root, plan, config, runnable=True, lead_provider=state.get("lead_provider"),
                                    allow_mixed_providers=state.get("allow_mixed_providers", False),
-                                   inherit_full_access=state.get("worker_access") == "full")
+                                   inherit_full_access=state.get("worker_access") == "full", existing_run=state)
     roster = staffing.plan_roster(root, state["base_sha"], plan["tasks"])
     planned = engine._planned_tasks(plan, preview["providers"], {}, roster)
     providers = {task["provider"] for task in state["tasks"].values() if task["mode"] == "worktree" and not task["qa"]}
