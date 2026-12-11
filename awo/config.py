@@ -8,6 +8,7 @@ import re
 import stat
 import tomllib
 
+from . import commit_policy, git
 from .agents import valid_model_id
 
 
@@ -18,6 +19,7 @@ ENGINEERING_MODEL_FIELDS = ("agents.codex_engineering_model", "agents.claude_eng
 DEFAULTS = {
     "schema_version": 1,
     "execution": {"backend": "auto"},
+    "commit_policy": commit_policy.DEFAULTS,
     "agents": {
         "default": "codex", "codex_bin": "codex", "claude_bin": "claude",
         "codex_engineering_model": "latest-luna", "claude_engineering_model": "sonnet",
@@ -94,6 +96,8 @@ def _binary(value, directory):
 
 
 def _validated(field, value, directory):
+    if field.startswith("commit_policy."):
+        return commit_policy.validate_setting(field.split(".", 1)[1], value)
     if field == "execution.backend":
         return _choice(value, BACKENDS)
     if field == "agents.default":
@@ -130,6 +134,8 @@ def _merge(config: dict, values: dict, source: Path, *, project=False):
                 if type(table) is not int or table != DEFAULTS["schema_version"]:
                     raise ValueError("schema_version must be 1")
                 continue
+            if section == "commit_policy" and not project:
+                raise ValueError("commit_policy belongs in the project awo.toml")
             if not isinstance(table, dict):
                 raise ValueError(f"{section} must be a table")
             for key, value in table.items():
@@ -151,7 +157,8 @@ def load_config(repo: Path, *, backend: str | None = None) -> dict:
     """Return a fresh config, applying user, project and explicit settings in order."""
     config = deepcopy(DEFAULTS)
     user = user_config_path()
-    project = repo / "awo.toml"
+    primary = git.primary_checkout(repo) if (repo / ".git").exists() else repo
+    project = primary / "awo.toml"
     _merge(config, _read_config(user), user)
     _merge(config, _read_config(project), project, project=True)
     environment_backend = os.environ.get("AWO_BACKEND")
@@ -160,3 +167,12 @@ def load_config(repo: Path, *, backend: str | None = None) -> dict:
     if backend is not None:
         config["execution"]["backend"] = _choice(backend, BACKENDS)
     return config
+
+
+def project_commit_policy(repo):
+    project = git.primary_checkout(repo) / "awo.toml"
+    policy = _read_config(project)
+    config = {"commit_policy": deepcopy(commit_policy.DEFAULTS)}
+    if "commit_policy" in policy:
+        _merge(config, {"commit_policy": policy["commit_policy"]}, project, project=True)
+    return config["commit_policy"]

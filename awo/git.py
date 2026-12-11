@@ -11,6 +11,10 @@ import sys
 from scripts import worktree_slots
 
 
+class CommitRejected(RuntimeError):
+    """Git rejected a commit. The checkout is retained for correction and retry."""
+
+
 class IntegrationConflict(RuntimeError):
     """Git reported a merge conflict while building the candidate."""
 
@@ -80,6 +84,11 @@ def worktrees(repo):
         if "worktree" in fields:
             entries[Path(fields["worktree"]).resolve()] = fields
     return entries
+
+
+def primary_checkout(repo):
+    primary, entry = next(iter(worktrees(repo).items()))
+    return primary if "bare" not in entry else layout(repo)[0]
 
 
 def ensure_checkout(repo, path, sha, branch=None):
@@ -172,25 +181,64 @@ def stage_result(path, base, branch, allowed, task):
     if status(path):
         output(path, "add", "-A", "--")
         if execute(path, "diff", "--cached", "--quiet", check=False).returncode == 1:
-            output(path, "commit", "-m", f"AWO task {task}")
+            commit(path, f"AWO task {task}")
         verify_ownership()
     if status(path):
         raise RuntimeError("Uncommitted changes remain after collecting task output.")
     return head(path)
 
 
-def candidate_commit(repo, candidate, proposed, task):
-    if candidate == proposed or execute(repo, "merge-base", "--is-ancestor", proposed, candidate, check=False).returncode == 0:
-        return candidate
-    if execute(repo, "merge-base", "--is-ancestor", candidate, proposed, check=False).returncode == 0:
-        return proposed
-    result = execute(repo, "merge-tree", "--write-tree", candidate, proposed, check=False)
+def commit(path, message):
+    result = execute(path, "commit", "-m", message, check=False)
+    if result.returncode:
+        branch = output(path, "symbolic-ref", "--short", "HEAD")
+        detail = "\n".join(part.strip() for part in (result.stderr, result.stdout) if part.strip())
+        raise CommitRejected(f"Git rejected commit on {branch}: {detail or result.returncode}")
+
+
+def plan_merge(repo, before, proposed, task):
+    if before == proposed or execute(repo, "merge-base", "--is-ancestor", proposed, before, check=False).returncode == 0:
+        return {"after": before}
+    if execute(repo, "merge-base", "--is-ancestor", before, proposed, check=False).returncode == 0:
+        return {"after": proposed}
+    result = execute(repo, "merge-tree", "--write-tree", before, proposed, check=False)
     if result.returncode == 1:
         raise IntegrationConflict(f"Cannot integrate {task} cleanly. Both branches are preserved.")
     if result.returncode:
         raise RuntimeError(f"Git merge-tree failed for {task}: {result.stderr.strip() or result.returncode}")
-    tree = result.stdout.splitlines()[0]
-    return output(repo, "commit-tree", tree, "-p", candidate, "-p", proposed, "-m", f"Integrate AWO task {task}")
+    return {"tree": result.stdout.splitlines()[0], "proposed": proposed, "message": f"Integrate AWO task {task}"}
+
+
+def apply_merge(path, branch, operation):
+    """Create or reconcile a journaled merge on the actual destination branch."""
+    before, proposed = operation["before"], operation["proposed"]
+    if output(path, "symbolic-ref", "--short", "HEAD") != branch:
+        raise RuntimeError(f"Expected the checkout to be on {branch}.")
+    if head(path) == before:
+        merge_head = execute(path, "rev-parse", "--verify", "MERGE_HEAD", check=False)
+        if merge_head.returncode:
+            if status(path):
+                raise RuntimeError(f"Checkout has changes before merging on {branch}.")
+            output(path, "merge", "--no-ff", "--no-commit", "--no-edit", "--no-overwrite-ignore", proposed)
+        elif merge_head.stdout.strip() != proposed:
+            raise RuntimeError(f"An unexpected merge is in progress on {branch}.")
+        unstaged = execute(path, "diff", "--quiet", check=False)
+        untracked = output(path, "ls-files", "--others", "--exclude-standard")
+        if output(path, "write-tree") != operation["tree"] or unstaged.returncode or untracked:
+            raise RuntimeError(f"Merge contents differ from the reviewed tree on {branch}.")
+        commit(path, operation["message"])
+    return reconcile_merge(path, branch, operation)
+
+
+def reconcile_merge(repo, branch, operation):
+    sha = ref_value(repo, branch)
+    if sha is None:
+        raise RuntimeError(f"The destination branch {branch} is missing.")
+    info = output(repo, "show", "-s", "--format=%T%n%P", sha)
+    expected = f"{operation['tree']}\n{operation['before']} {operation['proposed']}"
+    if info != expected:
+        raise RuntimeError(f"The merge commit on {branch} does not match the recorded tree and parents.")
+    return sha
 
 
 def reservation(repo, verb, *args):
