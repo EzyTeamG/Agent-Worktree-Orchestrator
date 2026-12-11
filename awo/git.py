@@ -75,27 +75,33 @@ def verify_project_worktrees(repo, run_path, base):
         if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
             raise ValueError(f"AWO worktree storage requires a real directory: {folder}")
 
+    verify_untracked_storage(primary, PROJECT_WORKTREES, base)
+
+
+def verify_untracked_storage(primary, directory, base):
     indexed = output(primary, "ls-files", "-z", "--", ":(literal).awo").split("\0")
-    occupied = {".awo", PROJECT_WORKTREES}
-    if any(path in occupied or path.startswith(f"{PROJECT_WORKTREES}/") for path in indexed):
-        raise ValueError(f"The project index tracks files at {PROJECT_WORKTREES} or its parent.")
+    if any(path in {".awo", directory} or path.startswith(directory + "/") for path in indexed):
+        raise ValueError(f"The project index tracks files at {directory} or its parent.")
     base_awo = output(primary, "ls-tree", base, "--", ".awo")
     if ((base_awo and not base_awo.startswith("040000 tree "))
-            or output(primary, "ls-tree", base, "--", PROJECT_WORKTREES)):
-        raise ValueError(f"The selected base tracks files at {PROJECT_WORKTREES} or uses a non-directory .awo.")
+            or output(primary, "ls-tree", base, "--", directory)):
+        raise ValueError(f"The selected base tracks files at {directory} or uses a non-directory .awo.")
 
 
-def _worktrees_ignored(primary):
-    result = execute(primary, "check-ignore", "--quiet", "--no-index", "--", f"{PROJECT_WORKTREES}/", check=False)
+def _storage_ignored(primary, directory):
+    result = execute(primary, "check-ignore", "--quiet", "--no-index", "--", f"{directory}/", check=False)
     if result.returncode not in (0, 1):
-        raise RuntimeError(f"Git could not check the AWO worktree exclusion. {result.stderr.strip()}")
+        raise RuntimeError(f"Git could not check the /{directory}/ exclusion. {result.stderr.strip()}")
     return result.returncode == 0
 
 
 def ignore_project_worktrees(repo, common):
-    """Keep generated checkouts out of the primary index using a repository-local rule."""
-    primary = primary_checkout(repo)
-    if _worktrees_ignored(primary):
+    ignore_local_storage(primary_checkout(repo), common, PROJECT_WORKTREES)
+
+
+def ignore_local_storage(primary, common, directory):
+    """Keep generated storage out of the primary index using a repository-local rule."""
+    if _storage_ignored(primary, directory):
         return
     info = common / "info"
     info.mkdir(exist_ok=True)
@@ -107,8 +113,8 @@ def ignore_project_worktrees(repo, common):
         if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             raise ValueError("Git's local exclude path must be a regular file.")
         fcntl.flock(file, fcntl.LOCK_EX)
-        if not _worktrees_ignored(primary):
-            rule = b"/.awo/worktrees/"
+        if not _storage_ignored(primary, directory):
+            rule = f"/{directory}/".encode()
             file.seek(0)
             rules = file.read()
             if rule not in rules.splitlines():
@@ -116,8 +122,8 @@ def ignore_project_worktrees(repo, common):
                     file.write(b"\n")
                 file.write(rule + b"\n")
                 file.flush()
-    if not _worktrees_ignored(primary):
-        raise ValueError(f"Git does not ignore /{PROJECT_WORKTREES}/. Check the project's ignore rules.")
+    if not _storage_ignored(primary, directory):
+        raise ValueError(f"Git does not ignore /{directory}/. Check the project's ignore rules.")
 
 
 def commit_id(repo, revision):

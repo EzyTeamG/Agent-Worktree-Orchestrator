@@ -272,6 +272,52 @@ Use `stop` to request cancellation and check the resulting status. Native cancel
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
 
+## Share project memory between workers
+
+A new run records each implementation assignment as `task.json` and each structured worker handoff as a separate `update.json`. The supervisor keeps the originals under `<git-common-dir>/agent-worktree-orchestrator/runs/<run>/memory/<task>/<attempt>/`. It imports them into `.awo/memory/project.sqlite3` in the primary checkout. All linked worktrees use the same database. A linked checkout of a bare repository uses `<git-common-dir>/agent-worktree-orchestrator/memory/`. The supervisor adds the project directory to Git's local excludes when creating the database. It preserves tracked files at that path by rejecting the collision.
+
+The worker gets the assignment path and selected context in its prompt. It writes its handoff inside the usual outcome JSON in its own checkout. For example:
+
+```json
+{
+  "status": "completed",
+  "handoff": {
+    "completed": "Added the empty-value case to the parser.",
+    "checks": "Ran the focused parser test successfully.",
+    "remaining": "Run the integration check on the candidate.",
+    "reference": "tests/test_parser.py"
+  }
+}
+```
+
+Each handoff field accepts up to 500 characters. A worker may include the same object when asking for input. The existing minimal completed outcome is still valid. Run status and QA receipts remain authoritative for execution and verification. Worker reports are attributed observations. Keep secrets and raw conversations out of assignments, decisions and handoffs.
+
+Read the resulting documents as JSON from any linked checkout:
+
+```bash
+awo memory show --run parser-fix --task parser
+awo memory show
+```
+
+The second command lists current project decisions. To approve a decision, the CTO checks the current project policy, then passes a JSON file to `awo memory decide --file decision.json`:
+
+```json
+{"key":"git/branch-policy","value":"Worker commits require an approved branch.","source":"AGENTS.md, Git policy section at f24c1ad","expected_revision":0}
+```
+
+Use revision zero for a new key and the current revision to supersede it. A stale conflicting edit reports the current revision. The decision command is an operator action. Worker outcome files can report findings but cannot promote them to decisions. As with the other local CLI commands, the host user's permissions govern access.
+
+On a retry, the worker receives its own latest structured handoff. To carry knowledge into a different task or a new run, the CTO can select up to three earlier tasks and five current decisions in the consuming task's plan:
+
+```json
+{
+  "memory_from": [{"run": "parser-fix", "task": "parser"}],
+  "memory_keys": ["git/branch-policy"]
+}
+```
+
+Each matching task contributes its most recent structured handoff. A missing record contributes no context. Use the normal plan dependencies and gates for execution ordering. Verify decisions against the current repository instructions before acting on them. Reads and dry runs can run before the database exists. Runs saved before project memory was introduced continue with their original outcome protocol on resume. AWO writes locally at dispatch and handoff without a background service. A retry imports the same attempt once.
+
 ## Revise an existing plan
 
 ```bash

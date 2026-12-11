@@ -17,7 +17,7 @@ def new_outcome():
     return f".awo-outcome-{uuid4().hex}.json"
 
 
-def instructions(filename, *, recovery=False):
+def instructions(filename, *, recovery=False, memory=False):
     prompt = (
         f"\nOutcome file: {filename}\n"
         "Before ending the turn, write one JSON object to that exact file in the checkout. "
@@ -28,6 +28,12 @@ def instructions(filename, *, recovery=False):
         'For an unavailable permission, use kind "permission" and describe the exact action needed in "question". '
         "Keep all work and wait for a reply. Never assume that a reply expands your permissions.\n"
     )
+    if memory:
+        prompt += (
+            'Include a "handoff" object with four short text fields: "completed", "checks", '
+            '"remaining", and "reference" (file, test or commit). Use "none" where appropriate. '
+            "Record observed work only. Omit secrets and raw transcripts.\n"
+        )
     if recovery:
         prompt += (
             'You may add "recovery_evidence" to a completed outcome with these three brief text fields: '
@@ -52,7 +58,7 @@ def _identity(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
-def read_outcome(checkout, filename, *, recovery=False):
+def read_outcome(checkout, filename, *, recovery=False, memory=False):
     """Read the assigned sidecar and return its request, identity, and optional evidence."""
     path = _outcome_path(checkout, filename)
     fallback = {"kind": "unclassified",
@@ -61,7 +67,7 @@ def read_outcome(checkout, filename, *, recovery=False):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return fallback, None, None
+        return fallback, None, None, None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -72,31 +78,37 @@ def read_outcome(checkout, filename, *, recovery=False):
         outcome = json.loads(content) if len(content) <= _LIMIT else None
     except (ValueError, RecursionError):
         outcome = None
+    handoff = None
     if not isinstance(outcome, dict):
-        return fallback, identity, None
+        return fallback, identity, None, None
+    if memory and "handoff" in outcome:
+        handoff = outcome.pop("handoff")
+        if (not isinstance(handoff, dict) or handoff.keys() != {"completed", "checks", "remaining", "reference"}
+                or not all(_valid_text(value, 500) for value in handoff.values())):
+            return {**fallback, "question": "Invalid handoff. Provide the four required short text fields."}, identity, None, None
     if outcome == {"status": "completed"}:
-        return None, identity, None
+        return None, identity, None, handoff
     if recovery and outcome.get("status") == "completed" and outcome.keys() == {"status", "recovery_evidence"}:
         evidence = outcome["recovery_evidence"]
         if (isinstance(evidence, dict) and evidence.keys() == {"hypothesis", "observation", "rejected_approach"}
                 and all(_valid_text(value, 400) for value in evidence.values())):
-            return None, identity, {**evidence, "source": "worker_reported"}
-        return None, identity, None
+            return None, identity, {**evidence, "source": "worker_reported"}, handoff
+        return None, identity, None, handoff
     kind = outcome.get("kind")
     question = outcome.get("question")
     if (outcome.get("status") != "waiting_input" or kind not in ("text", "choice", "permission")
             or not _valid_text(question, 2000)):
-        return fallback, identity, None
+        return fallback, identity, None, None
     request = {"kind": kind, "question": question.strip()}
     if kind == "choice":
         options = outcome.get("options")
         if (not isinstance(options, list) or not 2 <= len(options) <= 10
                 or any(not _valid_text(option, 300) or "\n" in option for option in options)):
-            return fallback, identity, None
+            return fallback, identity, None, None
         request["options"] = [option.strip() for option in options]
         if len(set(request["options"])) != len(options):
-            return fallback, identity, None
-    return request, identity, None
+            return fallback, identity, None, None
+    return request, identity, None, handoff
 
 
 def remove_outcome(checkout, filename, identity):
