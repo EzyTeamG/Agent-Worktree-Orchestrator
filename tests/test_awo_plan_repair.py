@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 import unittest
 
-from awo import cli, engine, git
+from awo import cli, engine, git, plan_repair
 from awo.execution import native
 from awo.store import RunStore
 import test_awo_engine as fixtures
@@ -129,6 +129,57 @@ class PlanRepairTests(unittest.TestCase):
         self.assertEqual(len(self.fixture.starts("handoff")), 1)
         self.assertEqual(len(self.fixture.starts("inventory")), 1)
         self.assertEqual(self.fixture.witness("final")["sha"], final["candidate_sha"])
+
+    def test_repair_pins_worker_fallback_and_existing_worktree_layout(self):
+        self.fixture.config["agents"]["codex_bin"] = str(self.fixture.fixtures / "missing-codex")
+        self.fixture.config["agents"]["fallback_provider"] = "claude"
+        before = self.waiting_run()
+        state = self.store.load()
+        self.assertEqual(state["provider_fallbacks"], {"codex": "claude"})
+        self.assertEqual(state["checkout_layout"], "project")
+        original_checkouts = state["checkouts"]
+
+        proposal = self.export()["plan"]
+        proposal["goal"] = "Preserve the original worker route and checkout while repairing the goal."
+        proposal["tasks"][2]["writes"] = ["delivery.txt"]
+        proposal["tasks"].append(self.fixture.task("handoff", "EMP-011", needs=("question",)))
+        root, common = git.layout(self.repo)
+        revision, changes, planned, preview = plan_repair._prepared_revision(
+            root, common, state, proposal, expected_revision=1,
+        )
+        self.assertEqual(revision, 1)
+        self.assertEqual(set(changes["fields"]), {"goal", "tasks"})
+        self.assertEqual(planned["handoff"]["provider"], "claude")
+        self.assertEqual(preview["providers"]["question"], "claude")
+        self.assertEqual(preview["provider_fallbacks"], {"codex": "claude"})
+        self.assertEqual(preview["executables"], state["executables"])
+        self.assertEqual(preview["checkout_directory"], original_checkouts)
+        self.assertEqual(preview["checkout_layout"], "project")
+
+        code, output, errors = self.repair(proposal, apply=True)
+        self.assertEqual((code, errors), (0, ""))
+        self.assertEqual(json.loads(output)["revision"], 2)
+        after = self.store.load()
+        self.assertEqual(after["provider_fallbacks"], {"codex": "claude"})
+        self.assertEqual(after["checkouts"], original_checkouts)
+        self.assertEqual(after["checkout_layout"], "project")
+        self.assertEqual(after["tasks"]["question"]["provider"], "claude")
+        self.assertEqual(after["tasks"]["handoff"]["provider"], "claude")
+
+        question = after["tasks"]["question"]
+        engine.answer(self.repo, self.run_id, "question", text="Keep the verified route.",
+                      request_id=question["input_request"]["id"])
+        final = engine.resume(self.repo, self.run_id)
+        self.assertEqual(final["status"], "accepted", json.dumps({
+            "status": final["status"], "checks": final.get("checks"), "tasks": final.get("tasks"),
+            "provider_fallbacks": final.get("provider_fallbacks"),
+        }, indent=2))
+        self.assertEqual(final["provider_fallbacks"], {"codex": "claude"})
+        self.assertEqual([task["provider"] for task in final["tasks"].values() if task["mode"] == "worktree"],
+                         ["claude", "claude", "claude", "claude"])
+        self.assertEqual(len(self.fixture.starts("question")), 2)
+        for task in ("inventory", "delivery", "handoff"):
+            self.assertEqual(len(self.fixture.starts(task)), 1)
 
     def test_invalid_repairs_cannot_replace_started_work_or_weaken_authority(self):
         self.waiting_run()
