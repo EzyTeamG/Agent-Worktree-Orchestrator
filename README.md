@@ -2,6 +2,8 @@
 
 Run Codex CLI, Claude Code, or both across isolated Git worktrees. AWO uses Herdr for interactive workers when automatic selection verifies a compatible managed session. It uses Native from a regular terminal. The project also includes a reusable agent skill, a 53-seat Product Studio roster that projects can extend with CTO-approved specialists, and eight department skills.
 
+Workers inherit the CTO's CLI by default. Choose a different CLI, assign both by task, or set a fallback for a missing CLI in `awo.toml` or for a single run. Select the work method independently. [Worker preferences and examples](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## Run from a terminal

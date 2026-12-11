@@ -8,7 +8,7 @@
 4. Start with one pilot checkout on unfamiliar large repos. Measure checkout size, dependency install cost, RAM and disk while tests run; increase concurrency only with evidence.
 5. Use the capacity registry before every assignment. Include the dedicated QA worktree and any separate integration worktree in the limit of 50. Start only task tickets with ready dependencies and confirmed capacity. Refill available slots after reviewing completed work.
 6. Within the run, reuse idle workers and their owned worktrees when task scope allows. Queue additional tasks. Do not create a fresh checkout solely because a worker finished a subtask.
-7. Assign workers to the CTO session's provider. Enable a mixed run only after the user requests both Codex and Claude Code. Use the authorized run options from the provider and permission policy. [Provider and permission policy](cli-and-configuration.md#choose-worker-providers)
+7. Use the customer's round preferences, then saved project preferences, then the CTO's CLI. Select an approved alternative, fallback or task distribution when requested. Use the authorized run options from the provider and permission policy. [Provider and permission policy](cli-and-configuration.md#choose-worker-providers)
 
 ## Schedule for elapsed time
 
@@ -40,7 +40,7 @@ Define the earliest check that safely releases each dependency. Use `contract_ve
 
 ```yaml
 task_id: TASK-007
-worker_kind: codex  # inherit the CTO session's provider
+worker_kind: codex  # resolved from the customer's preferences and CTO context
 objective: concise desired behavior
 base_sha: <verified-commit>
 owned_paths: [src/module/**, tests/module/**]

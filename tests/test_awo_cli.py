@@ -264,6 +264,34 @@ class CliTests(unittest.TestCase):
             self.assertEqual((code, errors), (0, ""))
             self.assertEqual(json.loads(output)["providers"], {"api": "claude", "ui": "codex"})
 
+    def test_project_and_round_preferences_route_workers_independently_of_method(self):
+        plan = json.loads((Path(__file__).resolve().parents[1] / "examples" / "plan.json").read_text())
+        first, second = plan["tasks"][:2]
+        plan["tasks"][0]["provider"] = "claude"
+        path = self.repo / "plan.json"
+        path.write_text(json.dumps(plan))
+        self.local_config.write_text('[agents]\nworker_provider = "codex"\n[execution]\nwork_method = "plan"\n')
+        with patch.dict(os.environ, CLAUDECODE="1"):
+            for flags, expected, method in (
+                ((), ("codex", "codex"), "plan"),
+                (("--worker-provider", "lead"), ("claude", "claude"), "plan"),
+                (("--worker-provider", "claude", "--work-method", "direct"), ("claude", "claude"), "direct"),
+                (("--allow-mixed-providers",), ("claude", "codex"), "plan"),
+            ):
+                with self.subTest(flags=flags):
+                    code, output, errors = self.invoke("plan", "validate", "--file", str(path), *flags)
+                    self.assertEqual((code, errors), (0, ""))
+                    result = json.loads(output)
+                    self.assertEqual(result["lead_provider"], "claude")
+                    self.assertEqual(result["work_method"], method)
+                    self.assertEqual(tuple(result["providers"][t["id"]] for t in (first, second)), expected)
+
+        self.local_config.write_text('[agents]\nworker_provider = "plan"\n')
+        with patch.dict(os.environ, CODEX_THREAD_ID="thread"):
+            code, output, errors = self.invoke("plan", "validate", "--file", str(path))
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["providers"][first["id"]], "claude")
+
     def test_run_requires_an_explicit_lead_when_both_client_markers_are_set(self):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example"}', encoding="utf-8")

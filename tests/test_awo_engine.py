@@ -305,6 +305,29 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
         self.assertEqual(result["cleanup"]["first"]["status"], "removed")
         close.assert_called_once()
 
+    def test_missing_cli_requires_a_choice_and_only_uses_the_configured_fallback(self):
+        self.config["agents"]["codex_bin"] = str(self.fixtures / "missing")
+        self.config["execution"]["work_method"] = "verify"
+        plan = self.plan("fallback", [self.task("first", "EMP-008")], final_files=("first.txt",))
+        with self.assertRaisesRegex(ValueError, "--fallback-provider"):
+            engine.run(self.repo, plan, self.config, lead_provider="codex")
+        self.assertFalse((self.fixtures / "first.starts").exists())
+        self.config["agents"]["fallback_provider"] = "claude"
+        preview = engine.validate_plan(self.repo, plan, self.config, runnable=True, lead_provider="codex")
+        self.assertEqual(preview["providers"], {"first": "claude"})
+        self.assertEqual(preview["provider_fallbacks"], {"codex": "claude"})
+        with patch.object(engine.agents, "command", wraps=engine.agents.command) as command:
+            result = engine.run(self.repo, plan, self.config, lead_provider="codex")
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["tasks"]["first"]["provider"], "claude")
+        self.assertEqual(result["work_method"], "verify")
+        self.assertIn("test a consequential assumption", command.call_args.args[2])
+        self.config["agents"]["codex_bin"] = str(self.fixtures / "fake-codex")
+        repair_preview = engine.validate_plan(self.repo, plan, self.config, runnable=True, lead_provider="codex",
+                                              pinned_fallbacks=result["provider_fallbacks"])
+        self.assertEqual(repair_preview["providers"], preview["providers"])
+        self.assertEqual(engine.resume(self.repo, "fallback")["provider_fallbacks"], {"codex": "claude"})
+
     def test_parallel_providers_integrate_then_verify_one_candidate_in_isolated_checkout(self):
         api = self.task("api", "EMP-008")
         api["checks"] = [self.check("api", "api.txt")]

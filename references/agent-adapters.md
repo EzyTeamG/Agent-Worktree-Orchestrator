@@ -1,6 +1,6 @@
 # Codex CLI and Claude Code adapters
 
-The native backend launches the selected provider in its assigned Git worktree. Worker assignments follow the CTO session's provider unless the user authorizes both. Use the same outcome, scope, acceptance checks, and evidence requirements for both providers. Check provider availability and authenticate using that provider's CLI before running a plan. A Git worktree shares the host and Git metadata. Use scoped permissions and isolate mutable test resources. [Worker provider policy](cli-and-configuration.md#choose-worker-providers)
+The native backend launches the selected provider in its assigned Git worktree. Worker assignments follow the CTO session's provider by default. Respect the customer's round or project preference for a single CLI, a distribution, or a fallback. Use the same outcome, scope, acceptance checks, and evidence requirements for both providers. Check provider availability and authenticate using that provider's CLI before running a plan. A Git worktree shares the host and Git metadata. Use scoped permissions and isolate mutable test resources. [Worker provider policy](cli-and-configuration.md#choose-worker-providers)
 
 ## Codex CLI
 
