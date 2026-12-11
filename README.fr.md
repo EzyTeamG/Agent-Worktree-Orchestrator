@@ -32,18 +32,19 @@ Consultez le [guide des commandes et de la configuration](references/cli-and-con
 
 AWO figure dans les deux répertoires de compétences. AgentSkill.sh conserve l’URL d’origine de la fiche. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-Depuis le dossier de votre projet, installez la compétence principale d’AWO avec Skills CLI.
+Depuis le dossier de votre projet, installez la compétence principale d’AWO avec Skills CLI déjà installé.
 
 ```bash
-npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
-  --skill agent-worktree-orchestrator
+skills add EzyTeamG/Agent-Worktree-Orchestrator --skill agent-worktree-orchestrator
 ```
 
 Skills.sh utilise les données de télémétrie anonymes de Skills CLI pour compter les installations. [Comment Skills.sh compte les installations](https://www.skills.sh/docs/faq)
 
-Pour installer la compétence depuis un clone local de confiance ou lier les instructions du projet, lancez l’installateur et indiquez avec `--repo` le chemin du projet cible.
+Pour installer depuis un clone local de confiance ou lier les instructions du projet, lancez d’abord l’installateur avec `--dry-run` afin de vérifier les changements, puis relancez-le sans cette option pour installer. Indiquez le projet cible avec `--repo`. L’installateur utilise Skills CLI s’il est dans PATH ; sinon, il copie les fichiers depuis le clone local. Ajoutez `--use-npx` pour lancer explicitement Skills CLI via npx.
 
 ```bash
+python3 /path/to/checkout/scripts/install_project.py \
+  --repo /path/to/your/project --dry-run
 python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
@@ -74,7 +75,7 @@ python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
-Après approbation, le programme sauvegarde les dossiers existants dans les métadonnées Git et utilise [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) pour installer la version approuvée. Il n’exécute jamais `install_project.py` téléchargé depuis l’archive. Utilisez `--scope global` pour une installation utilisateur, `--agents codex` ou `--agents claude` pour n’en mettre à jour qu’une, et `--force-check` pour ignorer l’attente de 24 heures. Si la dernière version change avant l’approbation, le programme s’arrête et demande un nouvel accord. En cas d’échec de Skills CLI, il restaure les dossiers précédents et conserve la sauvegarde.
+Après approbation, le programme sauvegarde les dossiers existants dans les métadonnées Git. Si Skills CLI est dans PATH, il l’utilise pour installer exactement le tag approuvé ; sinon, il télécharge ce tag depuis GitHub et copie les fichiers avec l’installateur local. Ajoutez `--use-npx` pour lancer explicitement Skills CLI via npx. Le programme n’exécute jamais `install_project.py` téléchargé depuis l’archive. Utilisez `--scope global` pour une installation utilisateur, `--agents codex` ou `--agents claude` pour n’en mettre à jour qu’une, et `--force-check` pour ignorer l’attente de 24 heures. Si la dernière version change avant l’approbation, le programme s’arrête et demande un nouvel accord. En cas d’échec de Skills CLI, il restaure les dossiers précédents et conserve la sauvegarde.
 
 Après une mise à jour approuvée dans un projet, l’outil actualise la section existante gérée par AWO dans `AGENTS.md` et y consigne le tag de la version approuvée. Utilisez `--scope project` pour inclure cette étape.
 

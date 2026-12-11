@@ -32,18 +32,19 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 AWO दोनों स्किल निर्देशिकाओं में उपलब्ध है। AgentSkill.sh पर सूची का मूल URL कायम है। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-अपने प्रोजेक्ट की डायरेक्टरी से Skills CLI के ज़रिए AWO की मुख्य स्किल इंस्टॉल करें।
+अपने प्रोजेक्ट की डायरेक्टरी से पहले से इंस्टॉल किए गए Skills CLI के ज़रिए AWO की मुख्य स्किल इंस्टॉल करें।
 
 ```bash
-npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
-  --skill agent-worktree-orchestrator
+skills add EzyTeamG/Agent-Worktree-Orchestrator --skill agent-worktree-orchestrator
 ```
 
 Skills.sh इंस्टॉल की गिनती के लिए Skills CLI से मिली गुमनाम टेलीमेट्री का इस्तेमाल करता है। [Skills.sh इंस्टॉल कैसे गिनता है](https://www.skills.sh/docs/faq)
 
-स्थानीय इंस्टॉलेशन के लिए या प्रोजेक्ट के निर्देश जोड़ने के लिए, भरोसेमंद स्थानीय clone से इंस्टॉलर चलाएँ। `--repo` में उस प्रोजेक्ट का पथ दें जहाँ आप स्किल इस्तेमाल करना चाहते हैं।
+भरोसेमंद स्थानीय clone से इंस्टॉल करने या प्रोजेक्ट निर्देश जोड़ने के लिए, पहले बदलाव देखने हेतु इंस्टॉलर को `--dry-run` के साथ चलाएँ, फिर इंस्टॉल करने के लिए बिना इस विकल्प के दोबारा चलाएँ। `--repo` में लक्ष्य प्रोजेक्ट का पथ दें। PATH में Skills CLI मिलने पर इंस्टॉलर उसका उपयोग करता है; अन्यथा स्थानीय clone से फ़ाइलें कॉपी करता है। Skills CLI को npx से स्पष्ट रूप से चलाने के लिए `--use-npx` जोड़ें।
 
 ```bash
+python3 /path/to/checkout/scripts/install_project.py \
+  --repo /path/to/your/project --dry-run
 python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
@@ -74,7 +75,7 @@ python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
-मंज़ूरी के बाद updater मौजूदा स्किल फ़ोल्डरों का Git metadata में बैकअप रखता है और [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) से मंज़ूर release tag इंस्टॉल करता है। यह डाउनलोड किए release archive से `install_project.py` नहीं चलाता। यूज़र-स्तर की स्किल के लिए `--scope global`, केवल एक CLI के लिए `--agents codex` या `--agents claude`, और 24 घंटे का अंतराल अनदेखा करने के लिए `--force-check` दें। मंज़ूरी से पहले नवीनतम संस्करण बदल जाए तो यह रुककर नई मंज़ूरी माँगता है। Skills CLI विफल होने पर पिछली स्किल कॉपी बहाल की जाती है और बैकअप रखा रहता है।
+मंज़ूरी के बाद updater मौजूदा स्किल फ़ोल्डरों का Git metadata में बैकअप रखता है। PATH में Skills CLI मिलने पर यह उससे ठीक मंज़ूर release tag इंस्टॉल करता है; अन्यथा GitHub से वही tag लेकर स्थानीय installer code से फ़ाइलें कॉपी करता है। Skills CLI को npx से स्पष्ट रूप से चलाने के लिए `--use-npx` जोड़ें। यह डाउनलोड किए release archive से `install_project.py` नहीं चलाता। यूज़र-स्तर की स्किल के लिए `--scope global`, केवल एक CLI के लिए `--agents codex` या `--agents claude`, और 24 घंटे का अंतराल अनदेखा करने के लिए `--force-check` दें। मंज़ूरी से पहले नवीनतम संस्करण बदल जाए तो यह रुककर नई मंज़ूरी माँगता है। Skills CLI विफल होने पर पिछली स्किल कॉपी बहाल की जाती है और बैकअप रखा रहता है।
 
 प्रोजेक्ट के लिए मंज़ूर अपडेट के बाद, अपडेटर `AGENTS.md` में AWO के मौजूदा प्रबंधित अनुभाग को ताज़ा करता है और स्वीकृत रिलीज़ टैग दर्ज करता है। इस चरण को शामिल करने के लिए `--scope project` का उपयोग करें।
 
