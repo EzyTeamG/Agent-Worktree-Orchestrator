@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-from scripts.worktree_slots import git_output
+from .worktree_slots import git_output
 
 from . import __version__
 from .config import BACKENDS, FALLBACK_PROVIDERS, PROVIDERS, WORK_METHODS, WORKER_PROVIDERS, load_config

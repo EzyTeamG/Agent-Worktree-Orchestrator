@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import shutil
 
-from scripts.studio_plan import is_qa
+from .studio_plan import is_qa
 
 from .config import PROVIDERS, WORKER_PROVIDERS
 
