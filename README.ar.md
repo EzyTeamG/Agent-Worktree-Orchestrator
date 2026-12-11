@@ -30,6 +30,59 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 اطّلع على [دليل الأوامر والإعدادات](references/cli-and-configuration.md) لإعداد خطة لمشروعك وفحص فرع الدمج ونتائج الاختبارات. لاستخدام Herdr TUI، ابدأ من لوحة تديرها Herdr وتحقّق من البيئة الموروثة. راجع [دليل Herdr](references/herdr-cli.md).
 
+## معاينة جولة على Herdr قبل إطلاق الوكلاء
+
+### تحقّق من تثبيت AWO
+
+من داخل مجلد المشروع وفي نافذة يديرها Herdr، شغّل:
+
+```bash
+command -v awo
+awo --version
+awo doctor --repo . --backend herdr
+```
+
+تأكد من ظهور `ok: true` و`backend: herdr`. إذا عمل أمر `awo` وظهر `No module named awo` عند استخدام `python3 -m awo`، استخدم الأمر المثبّت `awo`. يعرض `head -n 1 "$(command -v awo)"` مفسّر Python عندما يكون الأمر سكربت Python، وقد يشير إلى بيئة افتراضية أو إلى بيئة أنشأها مدير أدوات مثل uv. إذا لم تجد الأمر، [ثبّت واجهة AWO في بيئة Python](#التشغيل-من-الطرفية). تحديث المهارة عبر Skills CLI خطوة مستقلة عن تثبيت واجهة الأوامر.
+
+### اعثر على ملف الخطة
+
+استخدم ملف JSON الذي جهّزه الـCTO للمهمة الحالية. إذا تعرف معرّف الجولة، ابحث من داخل المشروع واستبدل `my-run` بالمعرّف الفعلي. إذا ما تعرف المعرّف، استخدم نمط البحث `"worktree_limit"\s*:` للعثور على ملفات مرشحة. يشمل البحث المجلدات التي يتجاهلها Git ويستبعد بيانات Git ونسخ العمل التي ينشئها AWO ومجلدات البناء الشائعة.
+
+```bash
+rg -l --hidden --no-ignore -g '*.json' \
+  -g '!.git/**' -g '!.awo/worktrees/**' -g '!**/build/**' -g '!**/node_modules/**' \
+  '"run"\s*:\s*"my-run"' .
+```
+
+تأكد أن الملف يحتوي على `run` و`worktree_limit` و`tasks` في المستوى الأعلى. قد يظهر تقرير تشخيص في نتائج البحث إذا تضمّن معرّف الجولة. راجع المهام وتعليمات الوكلاء وأوامر الاختبار. المسار التالي مثال.
+
+```bash
+plan=./review/my-run.json
+jq '{run, goal, worktree_limit, tasks: [.tasks[] | {id, title}]}' "$plan"
+awo plan validate --repo . --file "$plan"
+```
+
+إذا كانت الجولة قد بدأت، افحصها بـ`awo status --repo . --run my-run`، واعرض خطتها المحفوظة بـ`awo plan export --repo . --run my-run`. إذا ظهر `Unknown run`، فلا يوجد سجل محفوظ بهذا المعرّف في المستودع الحالي. ممكن يكون ملف الخطة موجودًا قبل بدء الجولة. راجع [استئناف الجولات الحالية](references/cli-and-configuration.md#inspect-and-recover-a-run).
+
+### راجع المعاينة
+
+```bash
+awo run --repo . --plan "$plan" --backend herdr --dry-run
+```
+
+شغّل الأمر بحسابك العادي داخل Herdr. المعاينة تعرض الخطة دون إنشاء worktrees أو إطلاق وكلاء. إذا احتجت تحديد مساحة المصدر صراحةً، استخدم `--herdr-source-workspace ID` مع معرّف مساحة أساسية متحقق منها.
+
+| الحقل | وش تتحقّق منه؟ |
+| --- | --- |
+| `dry_run` و`backend` | القيم المتوقعة `true` و`herdr`. |
+| `herdr_placement.source_workspace_id` و`herdr_placement.source_checkout_path` | تطابق مساحة الـCTO ونسخة المشروع التي ينطلق منها. راجع أي تحذيرات. |
+| `checkout_directory` و`checkout_layout` | قارن جذر نسخ عمل الوكلاء المقترح بتعليمات المشروع. المسار الافتراضي للجولات الجديدة في مشروع له نسخة عمل أساسية هو `.awo/worktrees/<run>/`. استخدم `git worktree list --porcelain` لفحص نسخ العمل الموجودة. |
+| `commit_policy` | راجع مصدر السياسة والفروع المقترحة وأي تعارض. خطافات Git تُختبر فعليًا عند إنشاء commits. |
+| `worker_access` و`providers` | راجع المزود ونمط الصلاحيات المخطط. `provider-managed` يصف سياسة Herdr. التحقق من الصلاحيات الفعلية لوكيل شغّال يتم من جلسته نفسها. |
+| `dispatch_preview` | راجع أول دفعة، والمهام المنتظرة وشروطها، والتحذيرات والحجوزات القائمة. |
+
+أبقِ `--dry-run` إذا خالف مسار العمل أو الفروع أو سياسة الصلاحيات تعليمات المشروع. إذا اشترطت المهمة worktree موجودًا ومرتبطًا بـHerdr، تحقّق من النسخة المطلوبة واتبع طريقة التشغيل المعتمدة في المشروع. [دليل Herdr](references/herdr-cli.md) · [مسار نسخ العمل](references/cli-and-configuration.md#locate-the-runs-worktrees) · [أنماط الصلاحيات](references/cli-and-configuration.md#inherit-verified-lead-permissions)
+
 ## التثبيت في مشروع
 
 تجد مهارة AWO في الدليلين. يحتفظ AgentSkill.sh برابط الإدراج الأصلي. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
