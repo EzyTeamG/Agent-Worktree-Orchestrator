@@ -22,10 +22,25 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run unit tests
         run: python3 -B -m unittest discover -s tests -v
-      - name: Check installed command and packaged roster
+      - name: Check regular and editable installs from a separate project
         run: |
-          python -m venv "$RUNNER_TEMP/awo-venv"
-          "$RUNNER_TEMP/awo-venv/bin/pip" install .
-          "$RUNNER_TEMP/awo-venv/bin/awo" --version
-          "$RUNNER_TEMP/awo-venv/bin/awo" plan validate --repo . --file examples/plan.json
-          "$RUNNER_TEMP/awo-venv/bin/awo" staff list --repo .
+          unset PYTHONPATH
+          fixture="$RUNNER_TEMP/awo-consumer"
+          git init --initial-branch=main "$fixture"
+          git -C "$fixture" -c user.name=Fixture -c user.email=fixture@example.invalid \
+            commit --allow-empty -m "Create test project"
+          for mode in regular editable; do
+            venv="$RUNNER_TEMP/awo-$mode"
+            python -m venv "$venv"
+            install_args=()
+            if [ "$mode" = editable ]; then
+              install_args+=(--editable)
+            fi
+            "$venv/bin/python" -m pip install "${install_args[@]}" "$GITHUB_WORKSPACE"
+            (
+              cd "$fixture"
+              "$venv/bin/awo" --version
+              "$venv/bin/awo" plan validate --file "$GITHUB_WORKSPACE/examples/plan.json"
+              "$venv/bin/awo" staff list
+            )
+          done

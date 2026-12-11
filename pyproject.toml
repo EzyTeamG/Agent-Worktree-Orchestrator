@@ -17,9 +17,6 @@ Repository = "https://github.com/EzyTeamG/herdr-worktree-orchestrator"
 [project.scripts]
 awo = "awo.cli:main"
 
-[tool.setuptools]
-py-modules = ["scripts.studio_plan", "scripts.worktree_slots"]
-
 [tool.setuptools.dynamic]
 version = {attr = "awo.__version__"}
 

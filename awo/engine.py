@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from scripts import studio_plan, worktree_slots
+from . import studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, recovery, staffing, worker_input
 from .config import project_commit_policy
