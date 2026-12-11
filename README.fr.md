@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator coordonne Codex CLI, Claude Code ou les deux dans des worktrees Git distincts. Le mode natif fonctionne depuis un terminal standard. Herdr TUI est facultatif. Le projet comprend une compétence réutilisable, un organigramme Product Studio de 53 postes, que chaque projet peut compléter par des spécialistes approuvés par le CTO, et huit compétences départementales.
 
+Par défaut, les agents utilisent le CLI du CTO. Vous pouvez choisir un autre CLI pour une exécution, répartir les tâches entre les deux ou enregistrer dans `awo.toml` les préférences et un recours si le CLI manque. La méthode de travail se choisit séparément. [Préférences des agents et exemples](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## Contenu

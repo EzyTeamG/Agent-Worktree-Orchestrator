@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator अलग-अलग Git worktree में Codex CLI, Claude Code या दोनों का समन्वय करता है। नेटिव रनर सामान्य टर्मिनल से चलता है। Herdr TUI वैकल्पिक है। प्रोजेक्ट में एक पुनः उपयोग योग्य स्किल, 53 भूमिकाओं वाला Product Studio, जिसमें हर प्रोजेक्ट CTO द्वारा स्वीकृत विशेषज्ञ जोड़ सकता है, और आठ विभागीय स्किल शामिल हैं।
 
+वर्कर डिफ़ॉल्ट रूप से CTO का CLI इस्तेमाल करते हैं। एक रन के लिए दूसरा CLI चुनें, काम को task के अनुसार दोनों में बाँटें, या `awo.toml` में पसंद और CLI न मिलने पर fallback तय करें। काम करने का तरीका अलग से चुना जा सकता है। [वर्कर की पसंद और उदाहरण](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## इसमें क्या है

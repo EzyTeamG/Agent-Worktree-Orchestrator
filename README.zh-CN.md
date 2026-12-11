@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator 通过独立的 Git worktree 协调 Codex CLI、Claude Code 或两者。默认的原生运行方式可在普通终端中使用，Herdr TUI 为可选项。项目包含可复用的技能、设有 53 个岗位且每个项目可添加经 CTO 批准的专家的 Product Studio 名册，以及八个部门技能。
 
+工作代理默认使用 CTO 当前的 CLI。你可以为单次运行选择其他 CLI、按任务分配两种 CLI，或在 `awo.toml` 中保存偏好及 CLI 缺失时的备用选项。工作方法可单独选择。[代理偏好与示例](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## 项目内容

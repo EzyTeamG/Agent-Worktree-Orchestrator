@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator coordina Codex CLI, Claude Code o ambos en worktrees de Git independientes. El ejecutor nativo funciona en un terminal normal. Herdr TUI es opcional. Incluye una skill reutilizable, una plantilla de 53 puestos para Product Studio, ampliable en cada proyecto con especialistas aprobados por el CTO, y ocho skills de departamento.
 
+Los workers heredan por defecto el CLI del CTO. Puedes elegir otro CLI para una ejecución, asignar ambos por tarea o guardar en `awo.toml` las preferencias y un fallback si falta el CLI. El método de trabajo se configura por separado. [Preferencias de workers y ejemplos](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## Qué incluye

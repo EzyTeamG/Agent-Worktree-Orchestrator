@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator আলাদা Git worktree-তে Codex CLI, Claude Code বা দুটিকেই চালায়। ডিফল্ট রানার সাধারণ টার্মিনালে চলে। Herdr TUI ঐচ্ছিক। এতে একটি পুনর্ব্যবহারযোগ্য স্কিল, ৫৩ আসনের Product Studio, যাতে প্রতিটি প্রকল্প CTO-অনুমোদিত বিশেষজ্ঞ যোগ করতে পারে, এবং আটটি বিভাগীয় স্কিল রয়েছে।
 
+ওয়ার্কাররা ডিফল্টভাবে CTO-র CLI ব্যবহার করে। এক রানের জন্য অন্য CLI বেছে নিন, task অনুযায়ী দুই CLI-তে কাজ ভাগ করুন, অথবা `awo.toml`-এ পছন্দ ও CLI না থাকলে fallback নির্ধারণ করুন। কাজের পদ্ধতি আলাদাভাবে বেছে নেওয়া যায়। [ওয়ার্কার পছন্দ ও উদাহরণ](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## এতে যা রয়েছে
