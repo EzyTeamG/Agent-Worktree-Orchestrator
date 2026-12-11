@@ -9,11 +9,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "eval_cto_planning.py"
-BASE = "40bc17098bdd02e73ae72b9627ff699f83f57c4c"
 
 
 class CtoPlanningEvaluationTests(unittest.TestCase):
     def test_dry_run_records_both_arms_and_summarizes_audited_pair(self):
+        commit = subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
+        ).strip()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             binaries = root / "bin"
@@ -42,7 +44,7 @@ class CtoPlanningEvaluationTests(unittest.TestCase):
             run = subprocess.run(
                 [
                     sys.executable, str(SCRIPT), "run", "--provider", "codex",
-                    "--model", "fixture-codex", "--ref", BASE, "--case", "dry-run",
+                    "--model", "fixture-codex", "--ref", commit, "--case", "dry-run",
                     "--repeat", "1", "--timeout", "10", "--output", str(output),
                 ],
                 cwd=ROOT, env=env, capture_output=True, text=True, check=False,
@@ -54,7 +56,7 @@ class CtoPlanningEvaluationTests(unittest.TestCase):
             rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
             by_arm = {row["arm"]: row for row in rows}
             self.assertEqual(set(by_arm), {"current", "two-stage"})
-            self.assertEqual(by_arm["current"]["commit"], BASE)
+            self.assertEqual(by_arm["current"]["commit"], commit)
             self.assertEqual(len(by_arm["current"]["stages"]), 1)
             self.assertEqual(len(by_arm["two-stage"]["stages"]), 2)
             for row in rows:
