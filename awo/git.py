@@ -9,7 +9,7 @@ import stat
 import subprocess
 import sys
 
-from scripts import worktree_slots
+from . import worktree_slots
 
 
 class CommitRejected(RuntimeError):

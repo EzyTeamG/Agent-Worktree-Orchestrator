@@ -4,7 +4,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
-from scripts import studio_plan
+from . import studio_plan
 
 from . import git
 

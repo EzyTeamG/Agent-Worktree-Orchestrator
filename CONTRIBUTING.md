@@ -29,6 +29,8 @@ python3 -B scripts/install_project.py --repo . --agents codex --dry-run
 python3 -B scripts/install_team.py --dry-run
 ```
 
+For Python packaging changes, verify regular and editable installs in separate virtual environments. From an unrelated Git checkout with `PYTHONPATH` unset, run the installed `awo --version`, `awo plan validate --file /path/to/awo/examples/plan.json`, and `awo staff list`. The tests workflow runs these checks on both Python versions in its matrix.
+
 Verify Herdr command changes against the installed `herdr --skill` and the relevant `--help` in a managed Herdr TUI pane. Keep live tests in a disposable project and report the Herdr and worker CLI versions used. For changes to user-facing commands, update their canonical documentation and flag any translations that need follow-up.
 
 ## Open a pull request

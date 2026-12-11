@@ -3,7 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 
-from scripts import studio_plan, worktree_slots
+from . import studio_plan, worktree_slots
 
 from . import commit_policy, engine, git, staffing
 from .store import RunStore

@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import unittest
 
-from scripts import studio_plan
+from awo import studio_plan
 
 
 ROSTER = json.loads(
