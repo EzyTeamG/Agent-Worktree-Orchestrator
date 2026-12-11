@@ -1,13 +1,15 @@
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts import update_skill
+from scripts import skill_installation, update_skill
 
 
 REPOSITORY = "EzyTeamG/herdr-worktree-orchestrator"
@@ -141,7 +143,7 @@ class UpdateSkillTests(unittest.TestCase):
 
             with (
                 patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
-                patch.object(update_skill, "git_directory", return_value=git_dir),
+                patch.object(skill_installation, "git_directory", return_value=git_dir),
                 patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
                 patch.object(update_skill.subprocess, "run", side_effect=run_cli),
                 patch.object(update_skill, "save_update_log"),
@@ -195,7 +197,7 @@ class UpdateSkillTests(unittest.TestCase):
 
                 with (
                     patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
-                    patch.object(update_skill, "git_directory", return_value=git_dir),
+                    patch.object(skill_installation, "git_directory", return_value=git_dir),
                     patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
                     patch.object(update_skill.subprocess, "run", side_effect=install),
                 ):
@@ -234,7 +236,7 @@ class UpdateSkillTests(unittest.TestCase):
             with (
                 patch.object(update_skill.Path, "home", return_value=home),
                 patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
-                patch.object(update_skill, "git_directory", return_value=git_dir),
+                patch.object(skill_installation, "git_directory", return_value=git_dir),
                 patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
                 patch.object(update_skill.subprocess, "run", side_effect=install),
             ):
@@ -268,7 +270,7 @@ class UpdateSkillTests(unittest.TestCase):
 
                 with (
                     patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
-                    patch.object(update_skill, "git_directory", return_value=git_dir),
+                    patch.object(skill_installation, "git_directory", return_value=git_dir),
                     patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
                     patch.object(update_skill.subprocess, "run", side_effect=install),
                 ):
@@ -281,6 +283,72 @@ class UpdateSkillTests(unittest.TestCase):
                 self.assertEqual(update_skill.installed_release(skill, CANONICAL_REPOSITORY), "0.0.2")
                 self.assertEqual(instructions.read_bytes(), MANAGED)
                 self.assertEqual(lock_file.read_bytes(), b"Original lock\n")
+
+    def test_approved_update_without_skills_fetches_the_exact_git_tag(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "upstream"
+            root = base / "project"
+            for path in (source, root):
+                subprocess.run(["git", "init", "-q", str(path)], check=True)
+
+            def git(*args):
+                subprocess.run(["git", "-C", str(source), *args], check=True, capture_output=True)
+
+            git("config", "user.name", "Release fixture")
+            git("config", "user.email", "release@example.invalid")
+            git("config", "commit.gpgsign", "false")
+            (source / "SKILL.md").write_text("# exact release\n", encoding="utf-8")
+            (source / "assets").mkdir()
+            (source / "assets" / "AGENTS_ORCHESTRATION_SNIPPET.md").write_bytes(RELEASE_TEMPLATE)
+            script = source / "scripts" / "install_project.py"
+            script.parent.mkdir()
+            script.write_text("raise RuntimeError('A downloaded installer must never run')\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "Approved release")
+            git("tag", "-a", "0.1.0", "-m", "Approved release")
+            (source / "SKILL.md").write_text("# newer branch content\n", encoding="utf-8")
+            git("commit", "-am", "Later changes")
+            git("branch", "0.1.0")  # A same-named branch must lose to refs/tags/0.1.0.
+            installed = make_install(root, "codex")
+            claude = make_install(root, "claude")
+            (root / "AGENTS.md").write_bytes(MANAGED)
+            lock = root / "skills-lock.json"
+            lock.write_text("existing lock\n", encoding="utf-8")
+            log = root / ".git" / update_skill.UPDATE_LOG_PATH
+
+            with (
+                patch.dict(os.environ, {
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{source}.insteadOf",
+                    "GIT_CONFIG_VALUE_0": f"https://github.com/{CANONICAL_REPOSITORY}.git",
+                }),
+                patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
+                patch.object(skill_installation.shutil, "which", return_value=None) as which,
+            ):
+                result = update_skill.apply_approved_release(
+                    root, "codex", "project", CANONICAL_REPOSITORY, "0.1.0", log,
+                )
+
+            self.assertEqual(result, 0)
+            which.assert_called_once_with("skills")
+            self.assertEqual((installed / "SKILL.md").read_text(), "# exact release\n")
+            self.assertEqual((claude / "SKILL.md").read_text(), "# 0.0.2\n")
+            self.assertEqual((installed / update_skill.RELEASE_MARKER).read_text(), f"{CANONICAL_REPOSITORY}@0.1.0\n")
+            self.assertFalse((installed / ".git").exists())
+            self.assertIn(b"Apply the updated release guidance.", (root / "AGENTS.md").read_bytes())
+            self.assertIn(b"AWO instructions version: `0.1.0`", (root / "AGENTS.md").read_bytes())
+            self.assertEqual(lock.read_text(), "existing lock\n")
+            backups = list((root / ".git" / update_skill.BACKUP_ROOT_PATH).glob("*/installs/codex/SKILL.md"))
+            self.assertEqual([path.read_text() for path in backups], ["# 0.0.2\n"])
+
+    def test_use_npx_is_explicit_and_reports_when_unavailable(self):
+        with patch.object(skill_installation.shutil, "which", side_effect={"skills": None, "npx": "/bin/npx"}.get) as which:
+            self.assertIsNone(update_skill.skills_cli_base())
+            which.assert_called_once_with("skills")
+            self.assertEqual(update_skill.skills_cli_base(use_npx=True), ["/bin/npx", "--yes", "skills"])
+        with patch.object(skill_installation.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(update_skill.UpdateError, "--use-npx option requires npx"):
+                update_skill.skills_cli_base(use_npx=True)
 
     def test_cli_failure_restores_installation_and_lockfile(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -301,7 +369,7 @@ class UpdateSkillTests(unittest.TestCase):
 
             with (
                 patch.object(update_skill, "latest_stable_release", return_value=RELEASE),
-                patch.object(update_skill, "git_directory", return_value=git_dir),
+                patch.object(skill_installation, "git_directory", return_value=git_dir),
                 patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
                 patch.object(update_skill.subprocess, "run", side_effect=fail_cli),
                 patch.object(update_skill, "save_update_log"),
@@ -359,7 +427,7 @@ class UpdateSkillTests(unittest.TestCase):
 
             with (
                 patch.object(update_skill.Path, "home", return_value=fake_home),
-                patch.object(update_skill, "git_directory", return_value=git_dir),
+                patch.object(skill_installation, "git_directory", return_value=git_dir),
             ):
                 installs = update_skill.selected_installs(root, "codex", "global")
                 backup_root, states, lock_state = update_skill.backup_installs(
@@ -412,7 +480,7 @@ class UpdateSkillTests(unittest.TestCase):
                 return SimpleNamespace(returncode=0)
 
             with (
-                patch.object(update_skill, "git_directory", return_value=git_dir),
+                patch.object(skill_installation, "git_directory", return_value=git_dir),
                 patch.object(update_skill, "latest_stable_release", return_value={**RELEASE, "tag": "0.0.5"}),
                 patch.object(update_skill, "skills_cli_base", return_value=["skills"]),
                 patch.object(update_skill.subprocess, "run", side_effect=run_cli),

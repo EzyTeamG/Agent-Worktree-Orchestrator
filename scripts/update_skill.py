@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Check for a stable skill release and install it with the Skills CLI after approval."""
+"""Check for a stable skill release and install the approved GitHub tag."""
 
 import argparse
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -17,14 +17,25 @@ from urllib.request import Request, urlopen
 
 if __package__:
     from .install_project import (
-        managed_block, read_instruction_template, read_instructions, refresh_instruction_block, write_instructions,
+        install_directory, managed_block, read_instruction_template, read_instructions,
+        refresh_instruction_block, write_instructions,
+    )
+    from .skill_installation import (
+        AGENT_DIRS, BACKUP_ROOT_PATH, DEFAULT_REPOSITORY, InstallationError as UpdateError,
+        backup_installs, git_directory, remove_path, restore_backup, run_skills, skills_cli_base,
+        skills_command, verify_skill,
     )
 else:
     from install_project import (
-        managed_block, read_instruction_template, read_instructions, refresh_instruction_block, write_instructions,
+        install_directory, managed_block, read_instruction_template, read_instructions,
+        refresh_instruction_block, write_instructions,
+    )
+    from skill_installation import (
+        AGENT_DIRS, BACKUP_ROOT_PATH, DEFAULT_REPOSITORY, InstallationError as UpdateError,
+        backup_installs, git_directory, remove_path, restore_backup, run_skills, skills_cli_base,
+        skills_command, verify_skill,
     )
 
-DEFAULT_REPOSITORY = "EzyTeamG/Agent-Worktree-Orchestrator"
 PREVIOUS_REPOSITORY = "ezyteamg/herdr-worktree-orchestrator"
 SKILL_NAME = "agent-worktree-orchestrator"
 LEGACY_SKILL_NAME = "herdr-worktree-orchestrator"
@@ -32,19 +43,9 @@ LEGACY_RELEASE_TAGS = {"0.0.2", "0.0.3", "0.0.4", "0.0.5"}
 # Keep the existing release marker and Git metadata paths across the rename.
 RELEASE_MARKER = ".herdr-release"
 UPDATE_LOG_PATH = "herdr-worktree-orchestrator/update-check.json"
-BACKUP_ROOT_PATH = "herdr-worktree-orchestrator/backups"
 CHECK_INTERVAL = timedelta(hours=24)
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 MAX_NOTES_PREVIEW = 8_000
-
-AGENT_DIRS = {
-    "codex": (".agents", "skills"),
-    "claude": (".claude", "skills"),
-}
-
-
-class UpdateError(Exception):
-    """An expected update error with a user-facing explanation."""
 
 
 def read_url(url):
@@ -120,28 +121,8 @@ def project_root(repo_path):
     return Path(result.stdout.strip()).resolve()
 
 
-def git_directory(root):
-    result = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
-        text=True,
-        capture_output=True,
-        check=False,
-        timeout=15,
-    )
-    if result.returncode or not result.stdout.strip():
-        detail = result.stderr.strip() or "could not resolve the Git directory"
-        raise UpdateError(f"Could not locate the Git metadata directory: {detail}")
-    return Path(result.stdout.strip()).expanduser()
-
-
 def update_log_path(root):
     return git_directory(root) / UPDATE_LOG_PATH
-
-
-def skills_lock_path(root, scope):
-    if scope == "global":
-        return Path.home() / ".agents" / ".skill-lock.json"
-    return root / "skills-lock.json"
 
 
 def read_update_log(path):
@@ -346,117 +327,34 @@ def print_release_details(current, release, repository):
         print("Changes: No release notes were published.")
 
 
-def remove_path(path):
-    if path.is_symlink() or path.is_file():
-        path.unlink()
-    elif path.is_dir():
-        shutil.rmtree(path)
+def skills_add_command(repository, tag, agents, scope, cli_base):
+    selected = AGENT_DIRS if agents == "both" else (agents,)
+    return skills_command(cli_base, f"{repository}@{tag}", release_skill_name(repository, tag), selected, scope)
 
 
-def backup_installs(root, installs, repository, tag, scope, *, project_instructions=None):
-    now = datetime.now(timezone.utc)
-    stamp = now.strftime("%Y%m%dT%H%M%S%fZ")
-    backup_root = git_directory(root) / BACKUP_ROOT_PATH / f"{stamp}-{tag}"
-    backup_root.mkdir(mode=0o700, parents=True, exist_ok=False)
-    states = {}
-    try:
-        for name, path in installs:
-            state = {"kind": "missing"}
-            if path.is_symlink():
-                link_target = os.readlink(path)
-                state = {"kind": "symlink", "link_target": link_target}
-                resolved = path.resolve()
-                if resolved.is_dir() and (resolved / "SKILL.md").is_file():
-                    destination = backup_root / "installs" / name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copytree(resolved, destination, symlinks=True)
-                    state["backup"] = str(destination.relative_to(backup_root))
-            elif path.is_dir():
-                destination = backup_root / "installs" / name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(path, destination, symlinks=True)
-                state = {"kind": "directory", "backup": str(destination.relative_to(backup_root))}
-            elif path.exists():
-                destination = backup_root / "installs" / f"{name}.file"
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, destination)
-                state = {"kind": "file", "backup": str(destination.relative_to(backup_root))}
-            states[name] = state
-
-        lock_path = skills_lock_path(root, scope)
-        lock_backup_name = lock_path.name
-        lock_state = {"kind": "missing"}
-        if lock_path.is_file() and not lock_path.is_symlink():
-            destination = backup_root / lock_backup_name
-            shutil.copy2(lock_path, destination)
-            lock_state = {"kind": "file", "backup": lock_backup_name}
-        elif lock_path.is_symlink():
-            destination = backup_root / lock_backup_name
-            destination.write_text(os.readlink(lock_path), encoding="utf-8")
-            lock_state = {"kind": "symlink", "link_target": os.readlink(lock_path)}
-
-        manifest = {
-            "created_at": now.isoformat(),
-            "repository": repository,
-            "approved_release": tag,
-            "targets": states,
-            "skills_lock": lock_state,
-        }
-        if project_instructions is not None:
-            (backup_root / "AGENTS.md").write_bytes(project_instructions.encode("utf-8"))
-            manifest["project_instructions"] = "AGENTS.md"
-        (backup_root / "backup-manifest.json").write_text(
-            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+@contextmanager
+def release_checkout(repository, tag):
+    """Fetch the exact tag into a temporary checkout used only as a file source."""
+    with tempfile.TemporaryDirectory(prefix="awo-release-") as directory:
+        source = Path(directory) / "source"
+        ref = f"refs/tags/{tag}"
+        commands = (
+            ["git", "init", "--quiet", str(source)],
+            ["git", "-C", str(source), "fetch", "--quiet", "--depth=1", "--no-tags",
+             f"https://github.com/{repository}.git", ref],
+            ["git", "-C", str(source), "-c", f"core.hooksPath={Path(directory) / 'hooks'}",
+             "checkout", "--quiet", "--detach", "FETCH_HEAD"],
         )
-    except Exception:
-        shutil.rmtree(backup_root, ignore_errors=True)
-        raise
-    return backup_root, states, lock_state
-
-
-def restore_backup(root, backup_root, installs, states, scope, lock_state):
-    for name, path in installs:
-        remove_path(path)
-        state = states.get(name, {"kind": "missing"})
-        if state["kind"] == "directory":
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(backup_root / state["backup"], path, symlinks=True)
-        elif state["kind"] == "file":
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(backup_root / state["backup"], path)
-        elif state["kind"] == "symlink":
-            path.parent.mkdir(parents=True, exist_ok=True)
-            os.symlink(state["link_target"], path, target_is_directory=True)
-
-    lock_path = skills_lock_path(root, scope)
-    remove_path(lock_path)
-    if lock_state["kind"] == "file":
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(backup_root / lock_state["backup"], lock_path)
-    elif lock_state["kind"] == "symlink":
-        os.symlink(lock_state["link_target"], lock_path)
-
-
-def skills_cli_base():
-    installed_cli = shutil.which("skills")
-    if installed_cli:
-        return [installed_cli]
-    npx = shutil.which("npx")
-    if npx:
-        return [npx, "--yes", "skills"]
-    raise UpdateError("Skills CLI is unavailable; install Node.js/npm or add `skills` to PATH.")
-
-
-def skills_add_command(repository, tag, agents, scope, cli_base=None):
-    command = list(cli_base if cli_base is not None else skills_cli_base())
-    command.extend(["add", f"{repository}@{tag}", "--skill", release_skill_name(repository, tag)])
-    selected = ("codex", "claude-code") if agents == "both" else (("codex",) if agents == "codex" else ("claude-code",))
-    for agent in selected:
-        command.extend(["--agent", agent])
-    command.extend(["--copy", "--yes"])
-    if scope == "global":
-        command.append("--global")
-    return command
+        env = {key: value for key, value in os.environ.items()
+               if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"}}
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        for command in commands:
+            result = subprocess.run(command, cwd=directory, env=env, capture_output=True, text=True, timeout=120)
+            if result.returncode:
+                raise UpdateError(f"Could not fetch the approved GitHub release {repository}@{tag}. "
+                                  f"{result.stderr.strip()}")
+        verify_skill(source)
+        yield source
 
 
 def linked_project_instructions(path):
@@ -472,7 +370,7 @@ def linked_project_instructions(path):
     return content if block and block[0] == SKILL_NAME else None
 
 
-def apply_approved_release(root, agents, scope, repository, approved_tag, log_path):
+def apply_approved_release(root, agents, scope, repository, approved_tag, log_path, *, use_npx=False):
     release = latest_stable_release(repository)
     installs, blocked = release_targets(root, agents, scope, repository, release["tag"])
     if release["tag"] != approved_tag:
@@ -487,12 +385,22 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
     if blocked:
         raise UpdateError(blocked)
 
+    cli = skills_cli_base(use_npx=use_npx)
+    command = skills_add_command(repository, approved_tag, agents, scope, cli) if cli else None
+    source_context = nullcontext() if command else release_checkout(repository, approved_tag)
+    with source_context as source:
+        install_release(root, repository, approved_tag, installs, scope, command, source)
+
+    save_update_log(log_path, repository, release, datetime.now(timezone.utc))
+    return 0
+
+
+def install_release(root, repository, approved_tag, installs, scope, command, source):
     instructions = root / "AGENTS.md"
     original = None
     if scope == "project" and release_skill_name(repository, approved_tag) == SKILL_NAME:
         original = linked_project_instructions(instructions)
 
-    command = skills_add_command(repository, approved_tag, agents, scope)
     backup_root, states, lock_state = backup_installs(
         root, installs, repository, approved_tag, scope, project_instructions=original,
     )
@@ -501,17 +409,21 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
     try:
         for _, path in installs:
             remove_path(path)
-        print(f"Installing {repository}@{approved_tag} with Skills CLI...")
-        result = subprocess.run(command, cwd=str(root), check=False, timeout=600)
-        if result.returncode:
-            raise UpdateError(f"Skills CLI exited with status {result.returncode}.")
+        if command:
+            print(f"Installing {repository}@{approved_tag} with Skills CLI...")
+            run_skills(command, root)
+        else:
+            print(f"Installing {repository}@{approved_tag} from a GitHub checkout...")
+            for _, path in installs:
+                message, installed = install_directory(path, source=source, force=False, dry_run=False)
+                if not installed:
+                    raise UpdateError(message)
 
         for name, path in installs:
-            if path.is_symlink() or not path.is_dir() or not (path / "SKILL.md").is_file():
-                raise UpdateError(f"Skills CLI did not install the expected skill for {name}: {path}")
+            verify_skill(path)
             marker = path / RELEASE_MARKER
             if marker.is_symlink() or (marker.exists() and not marker.is_file()):
-                raise UpdateError(f"Skills CLI installed an invalid release marker for {name}: {marker}")
+                raise UpdateError(f"The installed skill contains an invalid release marker for {name}: {marker}")
             marker.write_text(f"{repository}@{approved_tag}\n", encoding="utf-8")
         if original is not None:
             templates = {read_instruction_template(path) for _, path in installs}
@@ -539,11 +451,9 @@ def apply_approved_release(root, agents, scope, repository, approved_tag, log_pa
             f"Its backup is retained at {backup_root}."
         ) from exc
 
-    save_update_log(log_path, repository, release, datetime.now(timezone.utc))
     if updated_instructions is not None:
         print(f"Refreshed the managed AGENTS.md instructions to {approved_tag}.")
     print(f"Updated to {approved_tag}. Previous skill files are backed up at {backup_root}.")
-    return 0
 
 
 def main(argv=None):
@@ -553,6 +463,7 @@ def main(argv=None):
     parser.add_argument("--scope", choices=("project", "global"), default="project", help="Update project skill copies or user-wide copies")
     parser.add_argument("--check-only", action="store_true", help="Check and display release details without prompting or installing")
     parser.add_argument("--approved-version", help="Install this exact release after the user has approved it")
+    parser.add_argument("--use-npx", action="store_true", help="Run Skills CLI with npx for installation")
     parser.add_argument("--force-check", action="store_true", help="Ignore the 24-hour check log and query GitHub now")
     parser.add_argument(
         "--github-repository",
@@ -578,6 +489,7 @@ def main(argv=None):
                 args.github_repository,
                 args.approved_version,
                 log_path,
+                use_npx=args.use_npx,
             )
 
         release, from_cache = cached_or_latest(
@@ -614,7 +526,7 @@ def main(argv=None):
             )
             return 0
 
-        answer = input(f"Update from {current} to {release['tag']} with Skills CLI? [y/N] ")
+        answer = input(f"Update from {current} to {release['tag']}? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             print("Update declined; no files were changed.")
             return 0
@@ -625,6 +537,7 @@ def main(argv=None):
             args.github_repository,
             release["tag"],
             log_path,
+            use_npx=args.use_npx,
         )
     except KeyboardInterrupt:
         print("Update interrupted.", file=sys.stderr)
