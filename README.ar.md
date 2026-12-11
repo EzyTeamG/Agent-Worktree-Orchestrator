@@ -2,6 +2,8 @@
 
 ينسّق Agent Worktree Orchestrator عمل Codex CLI أو Claude Code أو كليهما عبر مساحات عمل Git مستقلة. يعمل المشغّل مباشرةً من الطرفية افتراضيًا، ويمكن استخدام Herdr TUI اختياريًا. يتضمن المشروع مهارة قابلة لإعادة الاستخدام وهيكل فريق Product Studio من 53 دورًا يمكن لكل مشروع أن يضيف إليه متخصصين يعتمدهم CTO، وثماني مهارات للأقسام.
 
+يستخدم الوكلاء أداة الـCTO افتراضيًا. تقدر تختار أداة أخرى لجولة واحدة، أو تحفظ تفضيل المشروع في `awo.toml`، أو توزّع المهام بين Codex وClaude Code وتحدد بديلًا عند غياب الأداة. وتقدر تختار طريقة العمل بشكل مستقل. [الإعدادات والأمثلة](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## ما الذي يتضمنه المشروع؟

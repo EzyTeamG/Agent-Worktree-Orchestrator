@@ -15,9 +15,20 @@ from scripts import studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, recovery, staffing, worker_input
 from .config import project_commit_policy
-from .provider_policy import validate_providers
+from .provider_policy import resolve_worker_clis, validate_providers
 from .store import RunStore, public_report, timestamp
 
+
+WORK_METHOD_INSTRUCTIONS = {
+    "auto": "Follow any work method in the assignment. Otherwise implement a clear task directly. "
+            "If correctness hinges on an uncertain assumption, check it before editing and record what you observed.",
+    "project": "Follow the customer workflow documented in the project instructions and the assignment.",
+    "direct": "Implement the assignment directly and run the relevant checks.",
+    "plan": "In this session, outline the changes, review the plan against the acceptance criteria, "
+            "state the implementation goal, then execute it.",
+    "verify": "In this session, outline and review the plan. Before editing, test a consequential assumption "
+              "with a read-only check. Record the observation and its effect on the goal, then implement and verify.",
+}
 
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
@@ -216,7 +227,8 @@ def _require_full_lead(lead_provider):
 
 
 def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, allow_mixed_providers=False,
-                  inherit_full_access=False, report_policy_conflicts=False, existing_run=None):
+                  inherit_full_access=False, report_policy_conflicts=False, existing_run=None,
+                  pinned_fallbacks=None):
     if not isinstance(plan, dict):
         raise ValueError("A plan must be a JSON object.")
     root, common = git.layout(repo)
@@ -235,8 +247,14 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         if preview["backend"] != "native":
             raise ValueError("Full worker access requires the Native backend.")
         _require_full_lead(lead_provider)
+    worker_provider = config["agents"].get("worker_provider", "lead")
     providers = validate_providers(plan, roster, config["agents"]["default"], lead_provider=lead_provider,
-                                   allow_mixed_providers=allow_mixed_providers)
+                                   allow_mixed_providers=allow_mixed_providers,
+                                   worker_provider=worker_provider)
+    if runnable:
+        providers, executables, fallbacks = resolve_worker_clis(plan, roster, providers, config, root,
+                                                                pinned=pinned_fallbacks)
+        preview.update(executables=executables, provider_fallbacks=fallbacks)
     if inherit_full_access:
         worker_access = "full"
     elif preview["backend"] == "native":
@@ -245,8 +263,9 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         worker_access = "provider-managed"
     else:
         worker_access = "backend-dependent"
-    preview.update(providers=providers, lead_provider=lead_provider, allow_mixed_providers=allow_mixed_providers,
-                   worker_access=worker_access)
+    preview.update(providers=providers, lead_provider=lead_provider, worker_provider=worker_provider,
+                   allow_mixed_providers=allow_mixed_providers,
+                   worker_access=worker_access, work_method=config["execution"].get("work_method", "auto"))
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview.update(_capacity_limits(plan, config, worktree_limit))
     if existing_run is None:
@@ -269,7 +288,6 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     paths_by_task = {task["id"]: [studio_plan.relative_path(path) for path in task["writes"]] for task in plan["tasks"]}
     writes = [path for task_paths in paths_by_task.values() for path in task_paths]
     _check_staffing_writes(plan, roster, preview, paths_by_task)
-    executables = {}
     engineering_models = {}
     repair_budgets = {}
     test_command_warnings = []
@@ -299,6 +317,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 if not entry.startswith(("100644 blob ", "100755 blob ")):
                     raise ValueError(f"{task_id}: contract {path} must be a tracked regular file on the base SHA.")
         provider = providers[task_id]
+        qa = studio_plan.is_qa(task, roster)
         role = roster[task["seat"]]
         model = config["agents"].get(f"{provider}_engineering_model")
         if (model and task["mode"] == "worktree" and role["department"] == "software-engineering"
@@ -309,7 +328,6 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 raise ValueError(f"{task_id}: start new runs with queued tasks. Use resume for an existing run.")
             if task_id in {"qa-checkout", "integration"}:
                 raise ValueError(f"{task_id}: reserved internal ID.")
-            qa = studio_plan.is_qa(task, roster)
             if qa and task["writes"]:
                 raise ValueError(f"{task_id}: independent QA must leave candidate files unchanged.")
             if qa and task.get("prompt"):
@@ -318,15 +336,6 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 raise ValueError(f"{task_id}: supply an authorized implementation prompt.")
             if task.get("prompt") is not None and not str(task["prompt"]).strip():
                 raise ValueError(f"{task_id}: prompt is empty.")
-            if task["mode"] == "worktree" and not qa and preview["backend"] == "native":
-                binary = config["agents"][f"{provider}_bin"]
-                found = shutil.which(binary)
-                if not found:
-                    raise ValueError(f"Unavailable coding CLI for {task_id}: {binary}")
-                executable = Path(found).resolve()
-                if executable.is_relative_to(root):
-                    raise ValueError(f"{task_id}: configure the coding CLI outside the target checkout.")
-                executables[provider] = str(executable)
             if not qa and any(studio_plan.is_qa(other, roster) for other in plan["tasks"] if other["id"] in task["needs"]):
                 raise ValueError(f"{task_id}: use baseline checks for gates before implementation and QA tasks for candidate checks.")
     if runnable:
@@ -340,7 +349,6 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
             raise ValueError("Select the execution backend before dispatch.")
         if not plan["tasks"] or not plan.get("final_checks"):
             raise ValueError("Supply at least one task and the final candidate checks.")
-        preview["executables"] = executables
         preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
     preview["engineering_models"] = engineering_models
     preview["test_command_warnings"] = test_command_warnings
@@ -428,6 +436,8 @@ def _new_state(root, plan, config, preview, models, roster):
         "tasks": _planned_tasks(plan, preview["providers"], models, roster),
         "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
+        "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
+        "work_method": preview["work_method"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
@@ -827,6 +837,8 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         context += (f"Role: {task['role']}, an approved project specialist for staffing request {task['request']}. "
                     f"Before starting, read and follow each approved skill in this checkout: {bundles}. "
                     "AWO verified these trees for this attempt. Leave them unchanged.\n")
+    if method := state.get("work_method"):
+        context += f"Work method: {WORK_METHOD_INSTRUCTIONS[method]}\n"
     if evidence:
         context += f"Verified upstream evidence: {json.dumps(evidence)}.\n"
     if spec.get("acceptance"):

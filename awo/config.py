@@ -14,13 +14,17 @@ from .agents import valid_model_id
 
 BACKENDS = ("native", "herdr", "auto")
 PROVIDERS = ("codex", "claude")
+WORKER_PROVIDERS = ("lead", *PROVIDERS, "plan")
+FALLBACK_PROVIDERS = ("none", *PROVIDERS)
+WORK_METHODS = ("auto", "direct", "plan", "verify", "project")
 EXECUTABLE_FIELDS = ("agents.codex_bin", "agents.claude_bin", "herdr.binary")
 ENGINEERING_MODEL_FIELDS = ("agents.codex_engineering_model", "agents.claude_engineering_model")
 DEFAULTS = {
     "schema_version": 1,
-    "execution": {"backend": "auto"},
+    "execution": {"backend": "auto", "work_method": "auto"},
     "commit_policy": commit_policy.DEFAULTS,
     "agents": {
+        "worker_provider": "lead", "fallback_provider": "none",
         "default": "codex", "codex_bin": "codex", "claude_bin": "claude",
         "codex_engineering_model": "latest-luna", "claude_engineering_model": "sonnet",
     },
@@ -100,6 +104,12 @@ def _validated(field, value, directory):
         return commit_policy.validate_setting(field.split(".", 1)[1], value)
     if field == "execution.backend":
         return _choice(value, BACKENDS)
+    if field == "execution.work_method":
+        return _choice(value, WORK_METHODS)
+    if field == "agents.worker_provider":
+        return _choice(value, WORKER_PROVIDERS)
+    if field == "agents.fallback_provider":
+        return _choice(value, FALLBACK_PROVIDERS)
     if field == "agents.default":
         return _choice(value, PROVIDERS)
     if field in ("agents.codex_bin", "agents.claude_bin", "herdr.binary"):
