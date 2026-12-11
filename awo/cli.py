@@ -11,8 +11,8 @@ import sys
 from scripts.worktree_slots import git_output
 
 from . import __version__
-from .config import BACKENDS, PROVIDERS, load_config
-from .provider_policy import detect_lead_provider
+from .config import BACKENDS, FALLBACK_PROVIDERS, PROVIDERS, WORK_METHODS, WORKER_PROVIDERS, load_config
+from .provider_policy import default_worker, detect_lead_provider, resolve_worker_cli
 
 
 def _add_repo(parser):
@@ -23,7 +23,26 @@ def _add_backend(parser):
     parser.add_argument("--backend", choices=BACKENDS, help="Override the configured execution backend")
 
 
+def _add_worker_preferences(parser):
+    parser.add_argument("--worker-provider", choices=WORKER_PROVIDERS,
+                        help="Use the lead, a specific worker CLI, or the plan's provider assignments")
+    parser.add_argument("--fallback-provider", choices=FALLBACK_PROVIDERS,
+                        help="Use this alternative only if the requested worker CLI is missing")
+
+
+def _run_config(repo, args):
+    config = load_config(repo, backend=getattr(args, "backend", None))
+    for key in ("worker_provider", "fallback_provider"):
+        if (value := getattr(args, key)) is not None:
+            config["agents"][key] = value
+    if getattr(args, "work_method", None) is not None:
+        config["execution"]["work_method"] = args.work_method
+    return config
+
+
 def _add_provider_policy(parser):
+    _add_worker_preferences(parser)
+    parser.add_argument("--work-method", choices=WORK_METHODS, help="Select the worker's approach to the task")
     parser.add_argument("--lead-provider", choices=PROVIDERS, help="Identify the CTO's provider explicitly")
     parser.add_argument("--allow-mixed-providers", action="store_true",
                         help="Authorize worker providers beyond the single-provider default")
@@ -47,6 +66,8 @@ def make_parser() -> argparse.ArgumentParser:
     doctor = commands.add_parser("doctor", help="Check local runtime requirements")
     _add_repo(doctor)
     _add_backend(doctor)
+    _add_worker_preferences(doctor)
+    doctor.add_argument("--lead-provider", choices=PROVIDERS, help="Identify the current CTO session")
 
     config = commands.add_parser("config", help="Inspect configuration")
     config_commands = config.add_subparsers(required=True)
@@ -154,7 +175,7 @@ def _selected_backend(config: dict, *, native_for_full_access=False) -> tuple[st
     return "native", capability
 
 
-def _doctor(repo: Path, config: dict) -> dict:
+def _doctor(repo: Path, config: dict, lead_provider=None) -> dict:
     from . import git
     from .execution import native
 
@@ -165,7 +186,8 @@ def _doctor(repo: Path, config: dict) -> dict:
         head = None
     free = shutil.disk_usage(repo).free / 1024**3
     required_free = config["capacity"]["min_free_disk_gib"]
-    provider = config["agents"]["default"]
+    agents = config["agents"]
+    provider = default_worker(agents["worker_provider"], lead_provider, agents["default"])
     disk_ok = free >= required_free
     git_version = git.version(repo)
     git_ok = bool(head and git_version >= (2, 38))
@@ -177,19 +199,20 @@ def _doctor(repo: Path, config: dict) -> dict:
     checks["supervision"] = {"available": platform_supported}
     if not platform_supported:
         checks["supervision"]["reason"] = "The run supervisor requires Linux with /proc, pidfd and memfd support"
+    requested = provider
+    if backend == "native" or agents["fallback_provider"] != "none":
+        provider, binary, provider_path = resolve_worker_cli(requested, agents, backend, repo)
+        checks["provider"] = {
+            "requested": requested, "name": provider, "binary": binary, "path": provider_path, "ok": bool(provider_path),
+        }
     if backend == "native":
         checks["native"] = {"available": platform_supported}
         if not platform_supported:
             checks["native"]["reason"] = "Native execution requires Linux with /proc, pidfd and memfd support"
-        binary = config["agents"][f"{provider}_bin"]
-        provider_path = shutil.which(binary)
-        checks["provider"] = {
-            "name": provider, "binary": binary, "path": provider_path, "ok": bool(provider_path),
-        }
-        backend_ok = platform_supported and bool(provider_path)
+        backend_ok = platform_supported and checks["provider"]["ok"]
     else:
-        checks["provider"] = {"name": provider, "managed_by": "herdr"}
-        backend_ok = herdr["available"] and platform_supported
+        checks.setdefault("provider", {"name": provider})["managed_by"] = "herdr"
+        backend_ok = herdr["available"] and platform_supported and checks["provider"].get("ok", True)
     if herdr is not None:
         checks["herdr"] = herdr
     return {
@@ -205,7 +228,7 @@ def _dispatch(args) -> tuple[dict, int]:
     repo = _repo_root(args.repo)
     command = args.command
     if command == "doctor":
-        result = _doctor(repo, load_config(repo, backend=args.backend))
+        result = _doctor(repo, _run_config(repo, args), detect_lead_provider(args.lead_provider))
         return result, int(not result["ok"])
     if command == "config":
         return load_config(repo), 0
@@ -219,7 +242,7 @@ def _dispatch(args) -> tuple[dict, int]:
     if command == "plan":
         if args.plan_command == "validate":
             policy = _provider_policy(args)
-            config = load_config(repo)
+            config = _run_config(repo, args)
             if config["execution"]["backend"] == "auto" and policy["inherit_full_access"]:
                 config["execution"]["backend"] = "native"
             plan = _read_plan(args.file, workers=args.workers)
@@ -232,7 +255,7 @@ def _dispatch(args) -> tuple[dict, int]:
     if command == "run":
         plan = _read_plan(args.plan, workers=args.workers)
         policy = _provider_policy(args)
-        config = load_config(repo, backend=args.backend)
+        config = _run_config(repo, args)
         backend, herdr = _selected_backend(config, native_for_full_access=policy["inherit_full_access"])
         if backend == "herdr" and not herdr["available"]:
             raise ValueError(f"Herdr backend unavailable: {herdr['reason']}")
@@ -261,13 +284,13 @@ def _dispatch(args) -> tuple[dict, int]:
             config["execution"]["herdr_unavailable_reason"] = herdr["reason"]
         config["execution"]["backend"] = backend
         if args.dry_run:
-            result = engine.validate_plan(repo, plan, config, runnable=True, **policy)
+            result = engine.validate_plan(repo, plan, config, runnable=True, report_policy_conflicts=True, **policy)
             result.update(dry_run=True, backend=backend)
             if placement:
                 result["herdr_placement"] = placement
             elif reason := config["execution"].get("herdr_unavailable_reason"):
                 result["herdr_unavailable_reason"] = reason
-            return result, 0
+            return result, int(bool(result["commit_policy"]["conflicts"]))
         result = engine.run(repo, plan, config, **policy)
     elif command in {"status", "report"}:
         return engine.status(repo, args.run), 0

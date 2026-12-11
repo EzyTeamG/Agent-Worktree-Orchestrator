@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator 通过独立的 Git worktree 协调 Codex CLI、Claude Code 或两者。默认的原生运行方式可在普通终端中使用，Herdr TUI 为可选项。项目包含可复用的技能、设有 53 个岗位且每个项目可添加经 CTO 批准的专家的 Product Studio 名册，以及八个部门技能。
 
+工作代理默认使用 CTO 当前的 CLI。你可以为单次运行选择其他 CLI、按任务分配两种 CLI，或在 `awo.toml` 中保存偏好及 CLI 缺失时的备用选项。工作方法可单独选择。[代理偏好与示例](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## 项目内容
@@ -32,18 +34,19 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 两个技能目录均收录了 AWO。AgentSkill.sh 沿用原有的收录页面地址。 [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-在项目目录中使用 Skills CLI 安装 AWO 主技能。
+在项目目录中使用已安装的 Skills CLI 安装 AWO 主技能。
 
 ```bash
-npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
-  --skill agent-worktree-orchestrator
+skills add EzyTeamG/Agent-Worktree-Orchestrator --skill agent-worktree-orchestrator
 ```
 
 Skills.sh 根据 Skills CLI 上报的匿名遥测数据统计安装量。 [Skills.sh 如何统计安装量](https://www.skills.sh/docs/faq)
 
-如需从本地安装技能或关联项目说明，请从可信的本地克隆运行安装脚本，并将 `--repo` 指向目标项目。
+如需从可信的本地克隆安装技能或关联项目说明，请先运行带 `--dry-run` 的安装脚本预览变更，再去掉该选项执行安装。用 `--repo` 指定目标项目。若 PATH 中存在 Skills CLI，脚本会使用它；否则从可信本地克隆复制文件。添加 `--use-npx` 可明确通过 npx 运行 Skills CLI。
 
 ```bash
+python3 /path/to/checkout/scripts/install_project.py \
+  --repo /path/to/your/project --dry-run
 python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
@@ -74,7 +77,7 @@ python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
-批准后，脚本会把现有技能目录备份到 Git 元数据中，并调用 [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md)，固定安装已批准的发行标签。它不会运行从发行包下载的 `install_project.py`。使用 `--scope global` 更新用户级技能，使用 `--agents codex` 或 `--agents claude` 只更新一个 CLI，使用 `--force-check` 忽略 24 小时缓存。如果最新版本在确认前发生变化，脚本会停止并要求重新批准。Skills CLI 失败时会恢复之前的目录，并保留备份。
+批准后，脚本会把现有技能目录备份到 Git 元数据中。若 PATH 中存在 Skills CLI，脚本会用它安装确切获批的发行标签；否则从 GitHub 获取该标签，并用本地安装代码复制文件。添加 `--use-npx` 可明确通过 npx 运行 Skills CLI。脚本不会运行从发行包下载的 `install_project.py`。使用 `--scope global` 更新用户级技能，使用 `--agents codex` 或 `--agents claude` 只更新一个 CLI，使用 `--force-check` 忽略 24 小时缓存。如果最新版本在确认前发生变化，脚本会停止并要求重新批准。Skills CLI 失败时会恢复之前的目录，并保留备份。
 
 完成已批准的项目更新后，更新工具会刷新 `AGENTS.md` 中已有的 AWO 托管区块，并在其中记录获准安装的发行标签。使用 `--scope project` 以包含此步骤。
 

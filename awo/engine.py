@@ -13,10 +13,22 @@ import time
 
 from scripts import studio_plan, worktree_slots
 
-from . import agents, git, lifecycle, recovery, staffing, worker_input
-from .provider_policy import validate_providers
+from . import agents, commit_policy, git, lifecycle, recovery, staffing, worker_input
+from .config import project_commit_policy
+from .provider_policy import resolve_worker_clis, validate_providers
 from .store import RunStore, public_report, timestamp
 
+
+WORK_METHOD_INSTRUCTIONS = {
+    "auto": "Follow any work method in the assignment. Otherwise implement a clear task directly. "
+            "If correctness hinges on an uncertain assumption, check it before editing and record what you observed.",
+    "project": "Follow the customer workflow documented in the project instructions and the assignment.",
+    "direct": "Implement the assignment directly and run the relevant checks.",
+    "plan": "In this session, outline the changes, review the plan against the acceptance criteria, "
+            "state the implementation goal, then execute it.",
+    "verify": "In this session, outline and review the plan. Before editing, test a consequential assumption "
+              "with a read-only check. Record the observation and its effect on the goal, then implement and verify.",
+}
 
 MAX_ID_LENGTH = 64
 ACTIVE = {"starting", "running", "unknown"}
@@ -215,7 +227,8 @@ def _require_full_lead(lead_provider):
 
 
 def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, allow_mixed_providers=False,
-                  inherit_full_access=False):
+                  inherit_full_access=False, report_policy_conflicts=False, existing_run=None,
+                  pinned_fallbacks=None):
     if not isinstance(plan, dict):
         raise ValueError("A plan must be a JSON object.")
     root, common = git.layout(repo)
@@ -234,8 +247,14 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         if preview["backend"] != "native":
             raise ValueError("Full worker access requires the Native backend.")
         _require_full_lead(lead_provider)
+    worker_provider = config["agents"].get("worker_provider", "lead")
     providers = validate_providers(plan, roster, config["agents"]["default"], lead_provider=lead_provider,
-                                   allow_mixed_providers=allow_mixed_providers)
+                                   allow_mixed_providers=allow_mixed_providers,
+                                   worker_provider=worker_provider)
+    if runnable:
+        providers, executables, fallbacks = resolve_worker_clis(plan, roster, providers, config, root,
+                                                                pinned=pinned_fallbacks)
+        preview.update(executables=executables, provider_fallbacks=fallbacks)
     if inherit_full_access:
         worker_access = "full"
     elif preview["backend"] == "native":
@@ -244,16 +263,31 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         worker_access = "provider-managed"
     else:
         worker_access = "backend-dependent"
-    preview.update(providers=providers, lead_provider=lead_provider, allow_mixed_providers=allow_mixed_providers,
-                   worker_access=worker_access)
+    preview.update(providers=providers, lead_provider=lead_provider, worker_provider=worker_provider,
+                   allow_mixed_providers=allow_mixed_providers,
+                   worker_access=worker_access, work_method=config["execution"].get("work_method", "auto"))
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview.update(_capacity_limits(plan, config, worktree_limit))
-    preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
+    if existing_run is None:
+        layout, checkout = git.checkout_placement(root, common, run_id)
+        if layout == "project":
+            git.verify_project_worktrees(root, checkout, base_sha)
+    else:
+        layout = existing_run.get("checkout_layout", "legacy")
+        checkout = existing_run["checkouts"]
+    preview.update(checkout_directory=str(checkout), checkout_layout=layout)
+    planned_branches = commit_policy.branches(config, run_id, (
+        item["id"] for item in plan["tasks"] if item["mode"] == "worktree" and not studio_plan.is_qa(item, roster)
+    ))
+    preview["commit_policy"] = commit_policy.assess(root, config, planned_branches)
+    if preview["commit_policy"]["conflicts"]:
+        if report_policy_conflicts:
+            return preview
+        commit_policy.require_allowed(preview["commit_policy"])
     gate_requirements = _gate_requirements(plan)
     paths_by_task = {task["id"]: [studio_plan.relative_path(path) for path in task["writes"]] for task in plan["tasks"]}
     writes = [path for task_paths in paths_by_task.values() for path in task_paths]
     _check_staffing_writes(plan, roster, preview, paths_by_task)
-    executables = {}
     engineering_models = {}
     repair_budgets = {}
     test_command_warnings = []
@@ -283,6 +317,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 if not entry.startswith(("100644 blob ", "100755 blob ")):
                     raise ValueError(f"{task_id}: contract {path} must be a tracked regular file on the base SHA.")
         provider = providers[task_id]
+        qa = studio_plan.is_qa(task, roster)
         role = roster[task["seat"]]
         model = config["agents"].get(f"{provider}_engineering_model")
         if (model and task["mode"] == "worktree" and role["department"] == "software-engineering"
@@ -293,8 +328,6 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 raise ValueError(f"{task_id}: start new runs with queued tasks. Use resume for an existing run.")
             if task_id in {"qa-checkout", "integration"}:
                 raise ValueError(f"{task_id}: reserved internal ID.")
-            git.valid_branch(root, f"awo/{run_id}/{task_id}")
-            qa = studio_plan.is_qa(task, roster)
             if qa and task["writes"]:
                 raise ValueError(f"{task_id}: independent QA must leave candidate files unchanged.")
             if qa and task.get("prompt"):
@@ -303,15 +336,6 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 raise ValueError(f"{task_id}: supply an authorized implementation prompt.")
             if task.get("prompt") is not None and not str(task["prompt"]).strip():
                 raise ValueError(f"{task_id}: prompt is empty.")
-            if task["mode"] == "worktree" and not qa and preview["backend"] == "native":
-                binary = config["agents"][f"{provider}_bin"]
-                found = shutil.which(binary)
-                if not found:
-                    raise ValueError(f"Unavailable coding CLI for {task_id}: {binary}")
-                executable = Path(found).resolve()
-                if executable.is_relative_to(root):
-                    raise ValueError(f"{task_id}: configure the coding CLI outside the target checkout.")
-                executables[provider] = str(executable)
             if not qa and any(studio_plan.is_qa(other, roster) for other in plan["tasks"] if other["id"] in task["needs"]):
                 raise ValueError(f"{task_id}: use baseline checks for gates before implementation and QA tasks for candidate checks.")
     if runnable:
@@ -321,12 +345,10 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
             raise ValueError("Supervised test commands require Linux /proc, pidfd and memfd support.")
         if git.version(root) < (2, 38):
             raise ValueError("Candidate integration requires Git 2.38 or newer.")
-        git.valid_branch(root, f"awo/{run_id}/integration")
         if preview["backend"] not in {"native", "herdr"}:
             raise ValueError("Select the execution backend before dispatch.")
         if not plan["tasks"] or not plan.get("final_checks"):
             raise ValueError("Supply at least one task and the final candidate checks.")
-        preview["executables"] = executables
         preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
     preview["engineering_models"] = engineering_models
     preview["test_command_warnings"] = test_command_warnings
@@ -404,15 +426,18 @@ def _planned_tasks(plan, providers, models, roster):
 
 
 def _new_state(root, plan, config, preview, models, roster):
-    branch = f"awo/{plan['run']}/integration"
+    branch = preview["commit_policy"]["branches"]["candidate"]
     state = {
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
-        "checkouts": preview["checkout_directory"],
+        "checkouts": preview["checkout_directory"], "checkout_layout": preview["checkout_layout"],
+        "commit_policy": preview["commit_policy"],
         "tasks": _planned_tasks(plan, preview["providers"], models, roster),
         "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
+        "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
+        "work_method": preview["work_method"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
@@ -616,20 +641,62 @@ def _candidate(store, state, repo):
     pending = state.get("pending_integration")
     actual = git.ref_value(repo, branch)
     if pending:
-        if actual == pending["before"] and pending["after"] != actual:
+        if "tree" in pending:
+            actual = _complete_candidate_merge(store, state, repo, pending, actual)
+            if actual is None:
+                return
+        elif actual == pending["before"] and pending["after"] != actual:
             if any(item.get("branch") == f"refs/heads/{branch}" for item in git.worktrees(repo).values()):
                 raise RuntimeError("The integration branch is checked out elsewhere.")
             git.update_branch(repo, branch, pending["after"], actual)
+            actual = pending["after"]
         elif actual != pending["after"]:
             raise RuntimeError("The integration branch has been changed outside this run.")
-        state["candidate_sha"] = pending["after"]
+        state["candidate_sha"] = actual
         task = state["tasks"][pending["task"]]
         state.pop("pending_integration")
-        store.write_progress(state, task, "integrated", integrated_sha=pending["after"])
+        store.write_progress(state, task, "integrated", integrated_sha=actual)
     elif actual is None and state["candidate_sha"] == state["base_sha"]:
         git.update_branch(repo, branch, state["candidate_sha"], None)
     elif actual != state["candidate_sha"]:
         raise RuntimeError("The integration branch has been changed outside this run.")
+
+
+def _complete_candidate_merge(store, state, repo, operation, actual):
+    branch = state["candidate_branch"]
+    path = Path(state["checkouts"]) / "qa-checkout"
+    if any(item.get("checkout") == str(path) and item["status"] == "running"
+           for item in state["checks"].values()):
+        return None
+    if not _reservation(state, repo, "qa-checkout", path, "qa"):
+        raise RuntimeError("No QA worktree slot is available to create the candidate merge commit.")
+    registered = git.worktrees(repo).get(path, {})
+    if registered.get("branch") == f"refs/heads/{branch}":
+        identity = state.get("checkout_identities", {}).get("qa-checkout")
+        if not identity or git.checkout_identity(path) != identity:
+            raise RuntimeError("The candidate merge checkout is not owned by this run.")
+    elif actual == operation["before"]:
+        _owned_checkout(state, repo, "qa-checkout", path, actual)
+        store.save(state)
+        if git.status(path):
+            raise RuntimeError("The QA checkout has changes and cannot create the candidate merge.")
+        git.output(path, "checkout", "--no-overwrite-ignore", branch)
+    else:
+        # The supervisor can stop after detaching the checkout but before recording completion.
+        actual = git.reconcile_merge(repo, branch, operation)
+        if not state["qa_reserved_slots"]:
+            _release(state, repo, "qa-checkout")
+        return actual
+
+    if lifecycle.checkout_in_use(path):
+        raise RuntimeError("The candidate merge checkout is in use.")
+    actual = git.apply_merge(path, branch, operation)
+    if git.status(path):
+        raise RuntimeError("The candidate merge hook left changes in the QA checkout.")
+    git.output(path, "checkout", "--detach", "--no-overwrite-ignore", actual)
+    if not state["qa_reserved_slots"]:
+        _release(state, repo, "qa-checkout")
+    return actual
 
 
 def _record_gate(store, state, task, gate, key, sha, passed):
@@ -673,6 +740,52 @@ def _inputs(task, specs, tasks):
     return evidence, None, None
 
 
+def _prepare_worker_checkout(store, state, repo, task, path, branch, evidence):
+    if "start_sha" in task:
+        start = task["start_sha"]
+        _owned_checkout(state, repo, task["id"], path, start, branch)
+        return start
+
+    preparation = task.get("dependency_preparation")
+    if preparation is None:
+        preparation = {"sha": state["candidate_sha"], "remaining": list(evidence)}
+        store.write_progress(state, task, "reserved", worktree=str(path), branch=branch,
+                             dependency_evidence=evidence, dependency_preparation=preparation)
+    elif evidence != task["dependency_evidence"]:
+        raise RuntimeError("Upstream evidence changed while preparing the worker checkout.")
+
+    _owned_checkout(state, repo, task["id"], path, preparation["sha"], branch)
+    store.save(state)
+    while preparation["remaining"]:
+        upstream = preparation["remaining"][0]
+        before = preparation["sha"]
+        operation = preparation.get("operation")
+        if operation is None:
+            if git.head(path) != before or git.status(path):
+                raise RuntimeError("The worker checkout changed while preparing dependencies.")
+            operation = {"before": before, **git.plan_merge(repo, before, evidence[upstream]["sha"],
+                                                           f"{upstream} for {task['id']}")}
+            preparation["operation"] = operation
+            store.save(state)
+        if "tree" in operation:
+            after = git.apply_merge(path, branch, operation)
+        else:
+            after = operation["after"]
+            actual = git.head(path)
+            if actual == before and actual != after and not git.status(path):
+                git.output(path, "merge", "--ff-only", "--no-overwrite-ignore", after)
+            elif actual != after:
+                raise RuntimeError("The worker branch changed while updating dependency evidence.")
+        preparation["sha"] = after
+        preparation["remaining"].pop(0)
+        preparation.pop("operation")
+        store.save(state)
+    start = preparation["sha"]
+    task.pop("dependency_preparation")
+    store.write_progress(state, task, "reserved", start_sha=start)
+    return start
+
+
 def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if store.stop_file.exists():
         raise StopRequested
@@ -680,7 +793,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     path = Path(state["checkouts"]) / task_id
     if not _reservation(state, repo, task_id, path, "implementation"):
         return False
-    branch = f"awo/{state['run']}/{task_id}"
+    branch = commit_policy.worker_branch(state["config"], state["run"], task_id)
     review = task.get("recovery", {})
     repair_sha = review["sha"] if review.get("decision") == "repair" and review["sha"] == task.get("result_sha") else None
     try:
@@ -697,16 +810,13 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
             if saved != repair_sha:
                 git.output(repo, "update-ref", repair_ref, repair_sha, "0" * len(repair_sha))
         else:
-            if "start_sha" not in task:
-                for upstream, item in evidence.items():
-                    start_sha = git.candidate_commit(repo, start_sha, item["sha"], f"{upstream} for {task_id}")
-            store.write_progress(state, task, "reserved", worktree=str(path), branch=branch, start_sha=start_sha,
-                                 dependency_evidence=evidence)
-            _owned_checkout(state, repo, task_id, path, start_sha, branch)
+            start_sha = _prepare_worker_checkout(store, state, repo, task, path, branch, evidence)
             if not task["attempts"] and (git.head(path) != start_sha or git.status(path)):
                 raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
         if task.get("skills"):
             staffing.verify_checkout(path, task["skills"])
+    except git.CommitRejected:
+        raise
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         if repair_sha:
             task["recovery"] = {**task["recovery"], "decision": "escalate", "reason": "checkpoint_unavailable"}
@@ -727,6 +837,8 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         context += (f"Role: {task['role']}, an approved project specialist for staffing request {task['request']}. "
                     f"Before starting, read and follow each approved skill in this checkout: {bundles}. "
                     "AWO verified these trees for this attempt. Leave them unchanged.\n")
+    if method := state.get("work_method"):
+        context += f"Work method: {WORK_METHOD_INSTRUCTIONS[method]}\n"
     if evidence:
         context += f"Verified upstream evidence: {json.dumps(evidence)}.\n"
     if spec.get("acceptance"):
@@ -737,6 +849,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         context += f"The runner will record these checks on the collected SHA: {json.dumps(spec['checks'])}.\n"
     prompt = (
         f"Work only in this assigned checkout on branch {branch}, based on {start_sha}. "
+        "Keep the project's Git hooks and commit policy in effect. "
         f"Your only writable project paths are {json.dumps(spec['writes'])}. "
         "Read the project's instructions. Leave changes for the integration owner. "
         "Do not push, deploy, broaden permissions, or switch checkout. Report the result and checks.\n\n"
@@ -870,15 +983,20 @@ def _integrate(store, state, repo, task, spec, required):
         return
     current = state["candidate_sha"]
     try:
-        after = git.candidate_commit(repo, current, proposed, task["id"])
+        operation = git.plan_merge(repo, current, proposed, task["id"])
     except git.IntegrationConflict as exc:
         _recovery_decision(store, state, task, {
             "decision": "escalate", "reason": "integration_conflict", "stage": "integration",
             "sha": proposed, "candidate_sha": current,
         }, detail=str(exc))
         return
-    state["pending_integration"] = {"task": task["id"], "before": current, "after": after}
-    store.record(state, "integration-prepared", task=task["id"], sha=after)
+    if "tree" in operation:
+        qa_path = str(Path(state["checkouts"]) / "qa-checkout")
+        if any(item.get("checkout") == qa_path and item["status"] == "running"
+               for item in state["checks"].values()):
+            return
+    state["pending_integration"] = {"task": task["id"], "before": current, **operation}
+    store.record(state, "integration-prepared", task=task["id"], **operation)
     if store.stop_file.exists():
         raise StopRequested
     _candidate(store, state, repo)
@@ -974,7 +1092,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         try:
             _integrate(store, state, repo, task, spec, required)
         except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-            if state.get("pending_integration"):
+            if isinstance(exc, git.CommitRejected) or state.get("pending_integration"):
                 raise
             prefixes = (f"task/{task['id']}/", f"handoff_verified/{task['id']}/")
             if any(key.startswith(prefixes) and item["status"] == "running" for key, item in state["checks"].items()):
@@ -1302,7 +1420,12 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
     result = {"path": str(path), "status": "retained"}
     candidate = state["candidate_sha"]
     root, common = git.layout(repo)
-    if path != git.checkout_parent(root, common) / state["run"] / task_id:
+    if state.get("checkout_layout", "legacy") == "project":
+        expected = git.primary_checkout(root) / git.PROJECT_WORKTREES / state["run"]
+    else:
+        recorded_root = Path(state.get("repository", root))
+        expected = git.legacy_checkout_parent(recorded_root, common) / state["run"]
+    if Path(state["checkouts"]) != expected or path != expected / task_id:
         return {**result, "reason": "Path is outside the recorded run assignment."}
     identity = state.get("checkout_identities", {}).get(task_id)
     if not identity:
@@ -1315,7 +1438,8 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
 
     branch = task.get("branch") if task else None
     receipt = task["attempts"][-1].get("receipt", {}) if task and task["attempts"] else {}
-    if task and (receipt.get("status") != "succeeded" or branch != f"awo/{state['run']}/{task_id}"):
+    expected_branch = commit_policy.worker_branch(state["config"], state["run"], task_id)
+    if task and (receipt.get("status") != "succeeded" or branch != expected_branch):
         return {**result, "reason": "The run cannot prove that the recorded worker completed."}
     cleanup_id = f"cleanup/{task_id}"
     role = "qa" if task is None else "implementation"
@@ -1446,10 +1570,15 @@ def run(repo, plan, config, *, lead_provider=None, allow_mixed_providers=False, 
         if store.state_file.exists():
             raise ValueError(f"Run {plan['run']} already exists. Use resume.")
         checkout = Path(preview["checkout_directory"])
-        branches = [f"awo/{plan['run']}/{item['id']}" for item in plan["tasks"] if item["mode"] == "worktree"]
-        branches.append(f"awo/{plan['run']}/integration")
-        if checkout.exists() or checkout.is_symlink() or any(git.ref_value(root, branch) for branch in branches):
+        planned = preview["commit_policy"]["branches"]
+        branches = [*planned["workers"].values(), planned["candidate"]]
+        if (checkout.exists() or checkout.is_symlink()
+                or any(path.is_relative_to(checkout) for path in git.worktrees(root))
+                or any(git.ref_value(root, branch) for branch in branches)):
             raise ValueError("A planned checkout or branch already exists. Choose a fresh run ID.")
+        if preview["checkout_layout"] == "project":
+            git.verify_project_worktrees(root, checkout, preview["base_sha"])
+            git.ignore_project_worktrees(root, common)
         roster = staffing.plan_roster(root, preview["base_sha"], plan["tasks"])
         state = _new_state(root, plan, config, preview, _pin_models(root, preview), roster)
         store.save(state)
@@ -1489,6 +1618,17 @@ def resume(repo, run_id):
             store.stop_file.unlink(missing_ok=True)
         if state["status"] in {"failed"}:
             return public_report(state)
+        planned = {
+            "workers": {task["id"]: commit_policy.worker_branch(state["config"], run_id, task["id"])
+                        for task in state["tasks"].values() if task["mode"] == "worktree" and not task["qa"]},
+            "candidate": state["candidate_branch"],
+        }
+        report = commit_policy.assess(root, {"commit_policy": project_commit_policy(root)}, planned)
+        commit_policy.require_allowed(report)
+        if state.get("checkout_layout") == "project":
+            git.verify_project_worktrees(root, Path(state["checkouts"]), state["base_sha"])
+            git.ignore_project_worktrees(root, common)
+        state["commit_policy"] = report
         return _supervise(store, state, root)
 
 

@@ -4,6 +4,8 @@ schema_version = 1
 backend = "auto"
 
 [agents]
+# Optional project preferences: worker_provider = "lead" | "codex" | "claude" | "plan".
+# fallback_provider = "none"
 default = "codex"
 codex_bin = "codex"
 claude_bin = "claude"

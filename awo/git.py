@@ -1,5 +1,6 @@
 """Git operations for isolated task checkouts and a single candidate ref."""
 
+import fcntl
 from hashlib import sha256
 import os
 from pathlib import Path, PurePosixPath
@@ -9,6 +10,10 @@ import subprocess
 import sys
 
 from scripts import worktree_slots
+
+
+class CommitRejected(RuntimeError):
+    """Git rejected a commit. The checkout is retained for correction and retry."""
 
 
 class IntegrationConflict(RuntimeError):
@@ -44,11 +49,75 @@ def version(repo):
     return tuple(int(part or 0) for part in match.groups()) if match else (0, 0, 0)
 
 
-def checkout_parent(root, common):
+def legacy_checkout_parent(root, common):
     # Normal linked checkouts share the parent of the primary repository as well as its registry.
     primary_parent = common.parent.parent if common.name == ".git" else root.parent
     identity = sha256(os.fsencode(common)).hexdigest()[:12]
     return primary_parent / f".awo-worktrees-{identity}"
+
+
+PROJECT_WORKTREES = ".awo/worktrees"
+
+
+def checkout_placement(repo, common, run):
+    primary, entry = next(iter(worktrees(repo).items()))
+    if "bare" in entry:
+        return "legacy", legacy_checkout_parent(repo, common) / run
+    return "project", primary / PROJECT_WORKTREES / run
+
+
+def verify_project_worktrees(repo, run_path, base):
+    primary = primary_checkout(repo)
+    parent = primary / PROJECT_WORKTREES
+    if run_path.parent != parent or run_path.resolve() != run_path:
+        raise ValueError(f"Invalid or linked AWO worktree path: {run_path}")
+    for folder in (parent.parent, parent):
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise ValueError(f"AWO worktree storage requires a real directory: {folder}")
+
+    indexed = output(primary, "ls-files", "-z", "--", ":(literal).awo").split("\0")
+    occupied = {".awo", PROJECT_WORKTREES}
+    if any(path in occupied or path.startswith(f"{PROJECT_WORKTREES}/") for path in indexed):
+        raise ValueError(f"The project index tracks files at {PROJECT_WORKTREES} or its parent.")
+    base_awo = output(primary, "ls-tree", base, "--", ".awo")
+    if ((base_awo and not base_awo.startswith("040000 tree "))
+            or output(primary, "ls-tree", base, "--", PROJECT_WORKTREES)):
+        raise ValueError(f"The selected base tracks files at {PROJECT_WORKTREES} or uses a non-directory .awo.")
+
+
+def _worktrees_ignored(primary):
+    result = execute(primary, "check-ignore", "--quiet", "--no-index", "--", f"{PROJECT_WORKTREES}/", check=False)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"Git could not check the AWO worktree exclusion. {result.stderr.strip()}")
+    return result.returncode == 0
+
+
+def ignore_project_worktrees(repo, common):
+    """Keep generated checkouts out of the primary index using a repository-local rule."""
+    primary = primary_checkout(repo)
+    if _worktrees_ignored(primary):
+        return
+    info = common / "info"
+    info.mkdir(exist_ok=True)
+    if info.resolve() != info:
+        raise ValueError("Git's info directory is a symbolic link.")
+    exclude = info / "exclude"
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(exclude, flags, 0o666), "a+b") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError("Git's local exclude path must be a regular file.")
+        fcntl.flock(file, fcntl.LOCK_EX)
+        if not _worktrees_ignored(primary):
+            rule = b"/.awo/worktrees/"
+            file.seek(0)
+            rules = file.read()
+            if rule not in rules.splitlines():
+                if rules and not rules.endswith(b"\n"):
+                    file.write(b"\n")
+                file.write(rule + b"\n")
+                file.flush()
+    if not _worktrees_ignored(primary):
+        raise ValueError(f"Git does not ignore /{PROJECT_WORKTREES}/. Check the project's ignore rules.")
 
 
 def commit_id(repo, revision):
@@ -82,9 +151,16 @@ def worktrees(repo):
     return entries
 
 
+def primary_checkout(repo):
+    primary, entry = next(iter(worktrees(repo).items()))
+    return primary if "bare" not in entry else layout(repo)[0]
+
+
 def ensure_checkout(repo, path, sha, branch=None):
     """Ensure the expected checkout exists and report a new registration."""
-    entry = worktrees(repo).get(path.resolve())
+    if path.resolve() != path:
+        raise RuntimeError(f"Refusing to create or reuse a noncanonical checkout path: {path}")
+    entry = worktrees(repo).get(path)
     if entry:
         if branch is not None and entry.get("branch") != f"refs/heads/{branch}":
             raise RuntimeError(f"Checkout is assigned to another branch: {path}")
@@ -172,25 +248,64 @@ def stage_result(path, base, branch, allowed, task):
     if status(path):
         output(path, "add", "-A", "--")
         if execute(path, "diff", "--cached", "--quiet", check=False).returncode == 1:
-            output(path, "commit", "-m", f"AWO task {task}")
+            commit(path, f"AWO task {task}")
         verify_ownership()
     if status(path):
         raise RuntimeError("Uncommitted changes remain after collecting task output.")
     return head(path)
 
 
-def candidate_commit(repo, candidate, proposed, task):
-    if candidate == proposed or execute(repo, "merge-base", "--is-ancestor", proposed, candidate, check=False).returncode == 0:
-        return candidate
-    if execute(repo, "merge-base", "--is-ancestor", candidate, proposed, check=False).returncode == 0:
-        return proposed
-    result = execute(repo, "merge-tree", "--write-tree", candidate, proposed, check=False)
+def commit(path, message):
+    result = execute(path, "commit", "-m", message, check=False)
+    if result.returncode:
+        branch = output(path, "symbolic-ref", "--short", "HEAD")
+        detail = "\n".join(part.strip() for part in (result.stderr, result.stdout) if part.strip())
+        raise CommitRejected(f"Git rejected commit on {branch}: {detail or result.returncode}")
+
+
+def plan_merge(repo, before, proposed, task):
+    if before == proposed or execute(repo, "merge-base", "--is-ancestor", proposed, before, check=False).returncode == 0:
+        return {"after": before}
+    if execute(repo, "merge-base", "--is-ancestor", before, proposed, check=False).returncode == 0:
+        return {"after": proposed}
+    result = execute(repo, "merge-tree", "--write-tree", before, proposed, check=False)
     if result.returncode == 1:
         raise IntegrationConflict(f"Cannot integrate {task} cleanly. Both branches are preserved.")
     if result.returncode:
         raise RuntimeError(f"Git merge-tree failed for {task}: {result.stderr.strip() or result.returncode}")
-    tree = result.stdout.splitlines()[0]
-    return output(repo, "commit-tree", tree, "-p", candidate, "-p", proposed, "-m", f"Integrate AWO task {task}")
+    return {"tree": result.stdout.splitlines()[0], "proposed": proposed, "message": f"Integrate AWO task {task}"}
+
+
+def apply_merge(path, branch, operation):
+    """Create or reconcile a journaled merge on the actual destination branch."""
+    before, proposed = operation["before"], operation["proposed"]
+    if output(path, "symbolic-ref", "--short", "HEAD") != branch:
+        raise RuntimeError(f"Expected the checkout to be on {branch}.")
+    if head(path) == before:
+        merge_head = execute(path, "rev-parse", "--verify", "MERGE_HEAD", check=False)
+        if merge_head.returncode:
+            if status(path):
+                raise RuntimeError(f"Checkout has changes before merging on {branch}.")
+            output(path, "merge", "--no-ff", "--no-commit", "--no-edit", "--no-overwrite-ignore", proposed)
+        elif merge_head.stdout.strip() != proposed:
+            raise RuntimeError(f"An unexpected merge is in progress on {branch}.")
+        unstaged = execute(path, "diff", "--quiet", check=False)
+        untracked = output(path, "ls-files", "--others", "--exclude-standard")
+        if output(path, "write-tree") != operation["tree"] or unstaged.returncode or untracked:
+            raise RuntimeError(f"Merge contents differ from the reviewed tree on {branch}.")
+        commit(path, operation["message"])
+    return reconcile_merge(path, branch, operation)
+
+
+def reconcile_merge(repo, branch, operation):
+    sha = ref_value(repo, branch)
+    if sha is None:
+        raise RuntimeError(f"The destination branch {branch} is missing.")
+    info = output(repo, "show", "-s", "--format=%T%n%P", sha)
+    expected = f"{operation['tree']}\n{operation['before']} {operation['proposed']}"
+    if info != expected:
+        raise RuntimeError(f"The merge commit on {branch} does not match the recorded tree and parents.")
+    return sha
 
 
 def reservation(repo, verb, *args):

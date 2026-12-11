@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator আলাদা Git worktree-তে Codex CLI, Claude Code বা দুটিকেই চালায়। ডিফল্ট রানার সাধারণ টার্মিনালে চলে। Herdr TUI ঐচ্ছিক। এতে একটি পুনর্ব্যবহারযোগ্য স্কিল, ৫৩ আসনের Product Studio, যাতে প্রতিটি প্রকল্প CTO-অনুমোদিত বিশেষজ্ঞ যোগ করতে পারে, এবং আটটি বিভাগীয় স্কিল রয়েছে।
 
+ওয়ার্কাররা ডিফল্টভাবে CTO-র CLI ব্যবহার করে। এক রানের জন্য অন্য CLI বেছে নিন, task অনুযায়ী দুই CLI-তে কাজ ভাগ করুন, অথবা `awo.toml`-এ পছন্দ ও CLI না থাকলে fallback নির্ধারণ করুন। কাজের পদ্ধতি আলাদাভাবে বেছে নেওয়া যায়। [ওয়ার্কার পছন্দ ও উদাহরণ](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## এতে যা রয়েছে
@@ -32,18 +34,19 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 দুটি স্কিল ডিরেক্টরিতেই AWO পাওয়া যায়। AgentSkill.sh তালিকার পুরোনো ঠিকানাটি রেখেছে। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-প্রজেক্টের ডিরেক্টরি থেকে Skills CLI দিয়ে মূল AWO স্কিলটি ইনস্টল করুন।
+প্রজেক্টের ডিরেক্টরি থেকে আগে থেকে ইনস্টল করা Skills CLI দিয়ে মূল AWO স্কিলটি ইনস্টল করুন।
 
 ```bash
-npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
-  --skill agent-worktree-orchestrator
+skills add EzyTeamG/Agent-Worktree-Orchestrator --skill agent-worktree-orchestrator
 ```
 
 ইনস্টল গণনা করতে Skills.sh বেনামি টেলিমেট্রি ব্যবহার করে, যা Skills CLI থেকে আসে। [Skills.sh কীভাবে ইনস্টল গণনা করে](https://www.skills.sh/docs/faq)
 
-স্থানীয়ভাবে ইনস্টল করতে বা প্রজেক্টের নির্দেশনা যুক্ত করতে, বিশ্বাসযোগ্য স্থানীয় clone থেকে ইনস্টলার চালান। `--repo`-তে সেই প্রজেক্টের পথ দিন যেখানে স্কিলটি ব্যবহার করতে চান।
+বিশ্বাসযোগ্য স্থানীয় clone থেকে ইনস্টল করতে বা প্রজেক্টের নির্দেশনা যুক্ত করতে, আগে `--dry-run` দিয়ে প্রস্তাবিত পরিবর্তন দেখুন; পরে একই কমান্ড `--dry-run` ছাড়া চালান। `--repo`-তে লক্ষ্য প্রজেক্টের পথ দিন। ইনস্টলার PATH-এ থাকা Skills CLI ব্যবহার করে; সেটি না থাকলে স্থানীয় clone থেকে ফাইল কপি করে। `--use-npx` দিলে এটি স্পষ্টভাবে npx-এর মাধ্যমে Skills CLI চালায়।
 
 ```bash
+python3 /path/to/checkout/scripts/install_project.py \
+  --repo /path/to/your/project --dry-run
 python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
@@ -74,7 +77,7 @@ python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
-অনুমোদনের পর updater Git metadata-তে আগের স্কিল ফোল্ডারের ব্যাকআপ রাখে এবং অনুমোদিত release tag ইনস্টল করতে [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) ব্যবহার করে। এটি ডাউনলোড করা release archive-এর `install_project.py` চালায় না। ব্যবহারকারীর সব প্রকল্পের জন্য `--scope global`, একটি CLI-র জন্য `--agents codex` বা `--agents claude`, এবং ২৪ ঘণ্টার অপেক্ষা এড়াতে `--force-check` ব্যবহার করুন। অনুমোদনের আগে সর্বশেষ সংস্করণ বদলে গেলে এটি থেমে নতুন অনুমতি চায়। Skills CLI ব্যর্থ হলে আগের ফোল্ডার ফিরিয়ে আনে এবং ব্যাকআপ রেখে দেয়।
+অনুমোদনের পর updater Git metadata-তে আগের স্কিল ফোল্ডারের ব্যাকআপ রাখে। PATH-এ Skills CLI থাকলে এটি দিয়ে ঠিক অনুমোদিত release tag ইনস্টল করে; CLI না থাকলে GitHub থেকে সেই tag এনে স্থানীয় installer code দিয়ে ফাইল কপি করে। `--use-npx` দিলে Skills CLI npx-এর মাধ্যমে চালায়। এটি ডাউনলোড করা release archive-এর `install_project.py` চালায় না। ব্যবহারকারীর সব প্রকল্পের জন্য `--scope global`, একটি CLI-র জন্য `--agents codex` বা `--agents claude`, এবং ২৪ ঘণ্টার অপেক্ষা এড়াতে `--force-check` ব্যবহার করুন। অনুমোদনের আগে সর্বশেষ সংস্করণ বদলে গেলে এটি থেমে নতুন অনুমতি চায়। Skills CLI ব্যর্থ হলে আগের ফোল্ডার ফিরিয়ে আনে এবং ব্যাকআপ রেখে দেয়।
 
 অনুমোদিত প্রকল্প আপডেটের পর আপডেটার `AGENTS.md`-তে AWO-এর বিদ্যমান পরিচালিত অংশটি হালনাগাদ করে এবং অনুমোদিত রিলিজ ট্যাগটি সেখানে লিখে রাখে। এই হালনাগাদ অন্তর্ভুক্ত করতে `--scope project` ব্যবহার করুন।
 

@@ -2,6 +2,8 @@
 
 Run Codex CLI, Claude Code, or both across isolated Git worktrees. AWO uses Herdr for interactive workers when automatic selection verifies a compatible managed session. It uses Native from a regular terminal. The project also includes a reusable agent skill, a 53-seat Product Studio roster that projects can extend with CTO-approved specialists, and eight department skills.
 
+Workers inherit the CTO's CLI by default. Choose a different CLI, assign both by task, or set a fallback for a missing CLI in `awo.toml` or for a single run. Select the work method independently. [Worker preferences and examples](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## Run from a terminal
@@ -25,7 +27,7 @@ python3 -m awo plan validate --repo . --file examples/plan.json
 python3 -m awo run --repo . --plan examples/plan.json --dry-run
 ```
 
-Use the [example plan](examples/plan.json) as a template. For a real run, set `--repo` to the target Git project, set `--plan` to a plan for that project, and omit `--dry-run` when ready to dispatch workers. Review the task prompts and the check commands first. The plan validator and dry run are for preview. A real run creates worker checkouts and runs the configured checks.
+Use the [example plan](examples/plan.json) as a template. For a real run, set `--repo` to the target Git project, set `--plan` to a plan for that project, and omit `--dry-run` when ready to dispatch workers. Review the task prompts and the check commands first. The plan validator and dry run are for preview. A real run creates worker checkouts and runs the configured checks. New runs in a project with a primary checkout place them under `.awo/worktrees/<run>/`. [Worktree layout](references/cli-and-configuration.md#locate-the-runs-worktrees)
 
 Set simultaneous workers per run with `worker_limit` in the plan or `--workers N` at launch. Allow capacity for the independent QA checkout and any separate integration checkout. [Worktree capacity](references/worktree-capacity.md)
 
@@ -45,23 +47,24 @@ For the plan format, configuration, capacity, and recovery, see [CLI and configu
 
 Find AWO in both skill directories. AgentSkill.sh keeps the original listing URL. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-From your project directory, install the main skill with Skills CLI.
+From your project directory, install the main skill with the installed Skills CLI.
 
 ```bash
-npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
-  --skill agent-worktree-orchestrator
+skills add EzyTeamG/Agent-Worktree-Orchestrator --skill agent-worktree-orchestrator
 ```
 
 Skills.sh uses anonymous telemetry from Skills CLI to count installs. [How Skills.sh counts installs](https://www.skills.sh/docs/faq)
 
 The skill installers copy the agent instructions and bundled references. To use the `awo` executable as well, install the Python package as shown above.
 
-For a local installation or to link project instructions, run the project installer from a trusted checkout.
+The project installer from a trusted checkout also selects the installation method and can link project instructions.
 
 ```bash
 python3 scripts/install_project.py --repo /path/to/project --dry-run
 python3 scripts/install_project.py --repo /path/to/project
 ```
+
+The installer uses `skills` on PATH when available. Otherwise, it copies the skill from the trusted checkout without requiring Node.js. Add `--use-npx` to explicitly run Skills CLI through npx.
 
 The default destinations are `.agents/skills/agent-worktree-orchestrator/` for Codex and `.claude/skills/agent-worktree-orchestrator/` for Claude Code. Use `--agents codex` or `--agents claude` to select one. Add `--link-instructions` to add a managed block to `AGENTS.md` and an `@AGENTS.md` import to `CLAUDE.md` where applicable. Start a new agent session if needed and ask for `agent-worktree-orchestrator`.
 
@@ -86,7 +89,7 @@ After reviewing the release notes, replace `APPROVED_TAG` with the exact tag you
 python3 scripts/update_skill.py --repo /path/to/project --scope project --approved-version APPROVED_TAG
 ```
 
-The updater backs up the installed skill and invokes Skills CLI to install the approved stable tag. With `--scope project`, it refreshes the existing AWO-managed section of `AGENTS.md` and records the tag. Use `--scope global` for a user-wide installation. [Installation, updates, and rollback](references/project-bootstrap.md) · [Local Herdr plugin](references/local-plugins.md)
+The updater backs up the installed skill and uses `skills` when available. Otherwise, it fetches the exact approved tag from GitHub and copies the skill files. Add `--use-npx` to run Skills CLI through npx. With `--scope project`, the updater refreshes the existing AWO-managed section of `AGENTS.md` and records the tag. Use `--scope global` for a user-wide installation. [Installation, updates, and rollback](references/project-bootstrap.md) · [Local Herdr plugin](references/local-plugins.md)
 
 ## Move an existing Herdr Worktree Orchestrator installation
 

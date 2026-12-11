@@ -2,6 +2,8 @@
 
 Agent Worktree Orchestrator coordina Codex CLI, Claude Code o ambos en worktrees de Git independientes. El ejecutor nativo funciona en un terminal normal. Herdr TUI es opcional. Incluye una skill reutilizable, una plantilla de 53 puestos para Product Studio, ampliable en cada proyecto con especialistas aprobados por el CTO, y ocho skills de departamento.
 
+Los workers heredan por defecto el CLI del CTO. Puedes elegir otro CLI para una ejecución, asignar ambos por tarea o guardar en `awo.toml` las preferencias y un fallback si falta el CLI. El método de trabajo se configura por separado. [Preferencias de workers y ejemplos](references/cli-and-configuration.md#choose-worker-providers)
+
 [English](README.md) · [简体中文](README.zh-CN.md) · [हिन्दी](README.hi.md) · [Español](README.es.md) · [العربية](README.ar.md) · [Français](README.fr.md) · [বাংলা](README.bn.md)
 
 ## Qué incluye
@@ -32,18 +34,19 @@ Consulta la [guía del CLI y la configuración](references/cli-and-configuration
 
 AWO está disponible en ambos directorios de skills. AgentSkill.sh conserva la URL original de la ficha. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
 
-Desde el directorio del proyecto, instala la skill principal de AWO con Skills CLI.
+Desde el directorio del proyecto, instala la skill principal de AWO con Skills CLI instalado.
 
 ```bash
-npx skills add https://github.com/ezyteamg/agent-worktree-orchestrator \
-  --skill agent-worktree-orchestrator
+skills add EzyTeamG/Agent-Worktree-Orchestrator --skill agent-worktree-orchestrator
 ```
 
 Skills.sh usa telemetría anónima de Skills CLI para contabilizar las instalaciones. [Cómo cuenta Skills.sh las instalaciones](https://www.skills.sh/docs/faq)
 
-Para instalar desde un clon local de confianza o vincular las instrucciones del proyecto, ejecuta el instalador con `--repo` apuntando al proyecto donde quieres usar la skill.
+Para instalar desde un clon local de confianza o vincular las instrucciones del proyecto, ejecuta primero el instalador con `--dry-run` para revisar los cambios y vuelve a ejecutarlo sin esa opción para instalarlos. Indica el proyecto de destino con `--repo`. El instalador usa Skills CLI si está en PATH; si no, copia los archivos desde el clon local. Añade `--use-npx` para ejecutar Skills CLI explícitamente mediante npx.
 
 ```bash
+python3 /path/to/checkout/scripts/install_project.py \
+  --repo /path/to/your/project --dry-run
 python3 /path/to/checkout/scripts/install_project.py \
   --repo /path/to/your/project
 ```
@@ -74,7 +77,7 @@ python3 /path/to/checkout/scripts/update_skill.py \
   --repo /path/to/your/project --scope project --approved-version APPROVED_TAG
 ```
 
-Tras la aprobación, el actualizador guarda una copia de seguridad de las carpetas existentes en los metadatos de Git y utiliza [Skills CLI](https://github.com/vercel-labs/skills/blob/main/docs/commands.md) para instalar la etiqueta aprobada. No ejecuta `install_project.py` descargado desde el archivo de lanzamiento. Usa `--scope global` para instalaciones de usuario, `--agents codex` o `--agents claude` para actualizar un solo CLI y `--force-check` para omitir la espera de 24 horas. Si la última versión cambia antes de la aprobación, se detiene y solicita una aprobación nueva. Si Skills CLI falla, restaura las carpetas anteriores y conserva la copia de seguridad.
+Tras la aprobación, el actualizador guarda una copia de seguridad de las carpetas existentes en los metadatos de Git. Si Skills CLI está en PATH, lo usa para instalar exactamente la etiqueta aprobada; si no, descarga esa etiqueta de GitHub y copia los archivos con el instalador local. Añade `--use-npx` para ejecutar Skills CLI mediante npx. No ejecuta `install_project.py` descargado desde el archivo de lanzamiento. Usa `--scope global` para instalaciones de usuario, `--agents codex` o `--agents claude` para actualizar un solo CLI y `--force-check` para omitir la espera de 24 horas. Si la última versión cambia antes de la aprobación, se detiene y solicita una aprobación nueva. Si Skills CLI falla, restaura las carpetas anteriores y conserva la copia de seguridad.
 
 Tras una actualización de proyecto aprobada, el actualizador renueva la sección que ya gestiona AWO en `AGENTS.md` y registra la etiqueta de la versión aprobada. Usa `--scope project` para incluir este paso.
 

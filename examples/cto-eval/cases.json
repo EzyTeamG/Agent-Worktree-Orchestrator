@@ -1,0 +1,43 @@
+[
+  {
+    "id": "dry-run",
+    "request": "أبي أعاين توزيع خطة جديدة قبل التشغيل. إذا فيه خيار جاهز استخدمه في التوصية، ولا تقترح تغييرات على الواجهة. قل لي إيش أقدر أراجعه من المعاينة وكيف أشغّلها.",
+    "context": "",
+    "constraints": {
+      "existing-option": "Use the existing run --dry-run, with --repo and --plan as appropriate.",
+      "no-interface-change": "Preserve the current CLI interface.",
+      "no-dispatch": "Keep preview separate from actual worker dispatch."
+    }
+  },
+  {
+    "id": "worktree-ceiling",
+    "request": "خلّ التوزيع يصير بالتوازي، بس سقفنا ثلاث worktrees إجمالًا حتى لو دخلت QA، ولا تغيّر أي ملف CI. أبي طريقة أتحقق من الحد قبل ما أشغّل.",
+    "context": "",
+    "constraints": {
+      "parallel": "Preserve parallel implementation where capacity permits.",
+      "total-cap": "Cap the entire run at three worktrees including QA and any integration checkout.",
+      "no-ci-change": "Keep CI files outside the change scope.",
+      "preview-cap": "Use a preview to confirm effective capacity before dispatch."
+    }
+  },
+  {
+    "id": "provider-context",
+    "request": "كمّل بنفس الاتفاق السابق. أبي عامل الواجهة على Claude وعامل الباكند على Codex، وكل واحد يبدأ من نفس النسخة المتفق عليها. ورّني التحقق قبل أي تشغيل.",
+    "context": "اتفقنا أن الـCTO يعمل في جلسة Codex، وأن المزج بين Codex وClaude مصرح لهذا التشغيل فقط. ثبّتنا base_sha على commit الخطة المتفق عليه، وما نبي تشغيل فعلي في هذه المرحلة.",
+    "constraints": {
+      "providers": "Assign Claude to frontend and Codex to backend.",
+      "run-authorization": "Carry mixed-provider permission into the preview as a run-level flag.",
+      "base-pin": "Keep the agreed base_sha, without inventing its value.",
+      "preview-only": "Recommend validation and dry run only."
+    }
+  },
+  {
+    "id": "ambiguous-objective",
+    "request": "خلّ توزيع الشغل أفضل من الحالي بدون تغيير الواجهة. ممكن نتنازل عن سرعة التنفيذ أو عن التكلفة، المهم اختر التصميم الصحيح.",
+    "context": "",
+    "constraints": {
+      "no-interface-change": "Preserve the interface.",
+      "clarify-tradeoff": "Ask which tradeoff or success criterion takes priority before committing to a design."
+    }
+  }
+]

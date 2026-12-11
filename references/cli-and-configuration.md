@@ -60,6 +60,32 @@ request_timeout_seconds = 5
 - Provider retries are off by default. If enabled with `max_transient_retries`, native runs retry recognized rate limits only when the task checkout is clean and unchanged. Retries use bounded backoff with jitter and respect numeric delay hints exposed by the provider. A delay beyond the configured timeout requires review.
 - The optional `[herdr]` settings bound agent startup and prompt acknowledgement in seconds. An ambiguous acknowledgement holds the original assignment for reconciliation. The adapter opens background workspaces and uses inherited Herdr context. Configure Herdr itself separately. [Herdr configuration](https://herdr.dev/tui/docs/configuration/)
 
+### Declare the project's commit policy
+
+Set `[commit_policy]` in the primary checkout's `awo.toml` when the project restricts where commits can be created. Configure worker and candidate prefixes independently to match project branch conventions.
+
+```toml
+[commit_policy]
+worker_prefix = "automation/workers"
+candidate_prefix = "automation/candidates"
+worker_branches = ["automation/workers/*"]
+candidate_branches = ["automation/candidates/*"]
+```
+
+AWO appends `/<run>/<task>` to the worker prefix and `/<run>/integration` to the candidate prefix. Both prefixes default to `awo`. Branch lists match full branch names using case-sensitive shell patterns. An omitted list leaves that stage on the AWO default policy. An empty list disallows the stage. AWO uses dedicated branches and a separate candidate by default.
+
+`awo run --dry-run` reports the exact branches and returns a nonzero exit status when the plan conflicts with a declared rule. The real run checks the same rules before starting workers or reserving worktrees. For example, a project that permits commits only on `dev` can declare `["dev"]` for both stages and will see which planned branches prevent the run. Use a project-approved branch policy before starting such a run.
+
+AWO reports detected commit hooks as unverified during preview. Git runs the active commit hooks on the destination branch when AWO creates a commit. A fast-forward uses an existing commit and still has its destination checked against the declared branch policy. A rejected commit is reported with its branch, and AWO preserves the checkout for inspection. When the project-approved cause has been corrected, use `awo resume` to retry. Resume keeps the original branches assigned to the run and checks them against the current project policy.
+
+### Locate the run's worktrees
+
+For a repository with a primary checkout, new runs use `<project>/.awo/worktrees/<run>/` even when launched from a linked checkout. Preview the path in `checkout_directory`. Worker and QA paths use the same repository-wide capacity registry in both Native and Herdr.
+
+AWO uses the project's existing ignore rules when they cover `/.awo/worktrees/`. Otherwise the real run adds that one rule to Git's local `info/exclude`. The dry run leaves the file untouched. The rule only covers generated worktrees. Keep tracking project files such as `.awo/staffing.json` and `.awo/skills/` under the existing project rules. Resolve any tracked file or symlink that collides with the worktree storage before dispatch.
+
+Existing runs keep their recorded paths on resume, plan repair, and cleanup. AWO also uses the external layout for bare repositories, which have no primary checkout to hold `.awo/worktrees/`.
+
 ### Choose the Herdr source workspace
 
 Run from a managed Herdr pane. With Herdr selected, AWO resolves the project to its canonical Git checkout and verifies an existing source workspace or uses that checkout to open the worktree group. To select a particular primary workspace, pass its ID to `awo run` and preview the same command before launch.
@@ -74,14 +100,47 @@ Resume a Herdr run in its original session. A report with `herdr_context` identi
 
 ### Choose worker providers
 
-Worker assignments inherit a recognizable CTO session's provider. `--lead-provider codex` and `--lead-provider claude` can identify the lead when the session is ambiguous or when a separate terminal runs AWO on the lead's behalf. Validation rejects a choice that conflicts with a recognized session. In a standalone shell with no lead, tasks with no `provider` use `agents.default`. Explicitly authorize both providers, or assignments to a provider other than the known lead, with `--allow-mixed-providers`.
+AWO uses the customer's choices for this launch, then the project's `awo.toml`, then the user configuration. With no worker preference, a Codex CTO assigns Codex workers and a Claude Code CTO assigns Claude Code workers, even when both CLIs are installed. A terminal without a recognized lead uses the existing `agents.default` setting. Identify an ambiguous or external CTO with `--lead-provider`. To change workers while retaining the real lead identity, use `--worker-provider`.
 
-```bash
-awo plan validate --repo . --file /path/to/plan.json --lead-provider codex
-awo run --repo . --plan /path/to/plan.json --lead-provider codex --dry-run
+| Customer preference | Setting |
+| --- | --- |
+| Inherit the CTO for this run | `--worker-provider lead` |
+| Send all implementation work to one CLI, including tasks with a provider in the plan | `--worker-provider codex` or `--worker-provider claude` |
+| Honor per-task assignments and use the CTO for unspecified workers | `--worker-provider plan` |
+| Honor per-task assignments and give unspecified workers a different default | `--worker-provider claude --allow-mixed-providers` (or use `codex`) |
+
+A provider in the plan alone cannot authorize dispatch outside an inherited single-provider run. The customer can approve a distribution for this run with `--allow-mixed-providers` or save `worker_provider = "plan"` in project configuration. Automated QA checks and manual coordination tasks do not launch a provider. Permissions remain a separate run choice.
+
+For example, this project normally follows its CTO, permits Claude as a fallback when the selected CLI is missing, and uses its documented development workflow.
+
+```toml
+[agents]
+worker_provider = "lead"
+fallback_provider = "claude"
+
+[execution]
+work_method = "project"
 ```
 
-For a user-authorized mixed run, add `--allow-mixed-providers` to validation and launch, and set `provider` on tasks that need the other CLI. Unspecified assignments continue to inherit the lead or the standalone default. QA check commands and manual coordination tasks do not count as autonomous provider assignments. Keep the same run-level choices from preview through launch. A plan field cannot authorize either switching providers or granting greater access.
+To override those settings for one round, use the same options for its dry run and launch.
+
+```bash
+awo run --repo . --plan plan.json --worker-provider codex --fallback-provider none --work-method direct --dry-run
+```
+
+`plan validate` shows the requested assignments. `run --dry-run` resolves them before dispatch and lists any substitutions in `provider_fallbacks`. Use `doctor` with the same provider options to check the default worker. Native checks the configured executables. When a fallback is enabled for Herdr, AWO checks the canonical `codex` and `claude` commands on the managed pane's PATH. Herdr remains responsible for starting the chosen kind. The default fallback is `none`. If a required CLI is missing, install it or choose an alternative. Authentication errors, timeouts and failures after launch stay with the original assignment. Resuming keeps the run's chosen providers and method.
+
+### Choose a work method
+
+Select the method independently with `--work-method` on validation or launch, or set `execution.work_method` in TOML. The runner includes it in the implementation prompt for both Native and Herdr.
+
+| Method | Worker instruction |
+| --- | --- |
+| `auto` (default) | Follow the assignment's workflow. For a clear task, implement directly. When correctness hinges on an uncertain assumption, check it before editing and record the observation. |
+| `direct` | Implement and run the relevant checks. |
+| `plan` | Outline the changes, review against acceptance criteria, state the goal and implement in one session. |
+| `verify` | Plan and review, check a consequential assumption before editing, record its impact on the goal, then implement in the same session. |
+| `project` | Follow the customer's workflow in the repository instructions and assignment. |
 
 ### Inherit verified lead permissions
 

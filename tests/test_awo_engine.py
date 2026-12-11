@@ -11,8 +11,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from awo import engine
+from awo import cli, engine, git
+from awo.config import project_commit_policy
 from awo.execution import herdr, native
+from awo.store import RunStore
 
 
 CODEX_SESSION = "0199a213-81c0-7800-8aa1-bbab2a035a53"
@@ -244,6 +246,173 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
             time.sleep(0.025)
         self.fail(f"Provider fixture did not record the expected receipt for {task}")
 
+    def test_nested_layout_uses_primary_checkout_and_ignores_only_generated_worktrees(self):
+        lead = self.root / "lead"
+        self.git("worktree", "add", "--detach", str(lead), self.base)
+        (self.repo / ".awo").mkdir()
+        (self.repo / ".awo" / "staffing.json").write_text("{}", encoding="utf-8")
+        exclude = self.repo / ".git" / "info" / "exclude"
+        exclude.write_text("# existing local rule\n/local-cache/\n", encoding="utf-8")
+        plan = self.plan("nested", [self.task("first", "EMP-008")], final_files=("first.txt",))
+        expected = self.repo / ".awo" / "worktrees" / plan["run"]
+
+        preview = engine.validate_plan(lead, plan, self.config, runnable=True)
+
+        self.assertEqual(preview["checkout_directory"], str(expected))
+        self.assertFalse(expected.parent.exists())
+        self.assertNotIn("worktrees", exclude.read_text(encoding="utf-8"))
+
+        result = engine.run(lead, plan, self.config)
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["checkouts"], str(expected))
+        self.assertEqual(result["checkout_layout"], "project")
+        self.assertEqual(result["tasks"]["first"]["worktree"], str(expected / "first"))
+        self.assertEqual(result["cleanup"]["first"]["status"], "removed")
+        self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
+        self.assertEqual(self.git("status", "--porcelain", "-uall"), "?? .awo/staffing.json")
+        self.assertEqual(exclude.read_text(encoding="utf-8"),
+                         "# existing local rule\n/local-cache/\n/.awo/worktrees/\n")
+
+    def test_worktree_layout_refuses_symlink_and_tracked_collision(self):
+        target = self.root / "external"
+        target.mkdir()
+        awo = self.repo / ".awo"
+        awo.symlink_to(target, target_is_directory=True)
+        plan = self.plan("collision", [self.task("first", "EMP-008")], final_files=("first.txt",))
+
+        with self.assertRaisesRegex(ValueError, "Invalid or linked AWO worktree path"):
+            engine.validate_plan(self.repo, plan, self.config, runnable=True)
+        self.assertEqual(list(target.iterdir()), [])
+        awo.unlink()
+        folder = awo / "worktrees"
+        folder.mkdir(parents=True)
+        (folder / "tracked.txt").write_text("existing data", encoding="utf-8")
+        self.git("add", "-f", "--", ".awo/worktrees/tracked.txt")
+
+        with self.assertRaisesRegex(ValueError, "project index tracks files"):
+            engine.run(self.repo, plan, self.config)
+        self.assertEqual(self.git("ls-files", "--", ".awo"), ".awo/worktrees/tracked.txt")
+        self.assertEqual(engine.status(self.repo)["runs"], [])
+        self.assertFalse((self.fixtures / "first.starts").exists())
+
+    def test_resume_and_cleanup_preserve_a_pre_upgrade_run_directory(self):
+        task = "asking"
+        request = {"status": "waiting_input", "kind": "text", "question": "Which label?"}
+        (self.fixtures / f"{task}.outcome").write_text(json.dumps(request), encoding="utf-8")
+        plan = self.plan("old-path", [self.task(task, "EMP-008")], final_files=(f"{task}.txt",))
+        root, common = git.layout(self.repo)
+        legacy = git.legacy_checkout_parent(root, common) / plan["run"]
+        with patch.object(git, "checkout_placement", return_value=("legacy", legacy)):
+            waiting = engine.run(self.repo, plan, self.config)
+        self.assertEqual(waiting["status"], "waiting_input", waiting)
+        store = RunStore(common, plan["run"])
+        state = store.load()
+        state.pop("checkout_layout")
+        state.pop("commit_policy")
+        store.save(state)
+        request_id = waiting["tasks"][task]["input_request"]["id"]
+        engine.answer(self.repo, plan["run"], task, text="Use the reviewed label.", request_id=request_id)
+
+        result = engine.resume(self.repo, plan["run"])
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["checkouts"], str(legacy))
+        self.assertEqual(result["tasks"][task]["worktree"], str(legacy / task))
+        self.assertEqual(result["cleanup"][task]["status"], "removed")
+        self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
+        self.assertFalse((self.repo / ".awo").exists())
+
+    def test_dev_only_policy_blocks_dry_run_and_dispatch(self):
+        hook_dir = self.repo / ".githooks"
+        hook_dir.mkdir()
+        hook = hook_dir / "pre-commit"
+        script = '#!/bin/sh\ntest "$(git branch --show-current)" = dev\n'
+        hook.write_text(script, encoding="utf-8")
+        hook.chmod(0o700)
+        self.git("config", "core.hooksPath", ".githooks")
+        config = self.repo / "awo.toml"
+        config.write_text('[commit_policy]\nworker_branches = ["dev"]\ncandidate_branches = ["dev"]\n',
+                          encoding="utf-8")
+        self.config["commit_policy"] = project_commit_policy(self.repo)
+        plan = self.plan("restricted", [self.task("first", "EMP-008")], final_files=("first.txt",))
+        plan_file = self.root / "plan.json"
+        plan_file.write_text(json.dumps(plan), encoding="utf-8")
+        args = ["run", "--repo", str(self.repo), "--plan", str(plan_file)]
+        refs_before = self.git("show-ref")
+        with patch.object(cli, "load_config", return_value=self.config):
+            preview, code = cli._dispatch(cli.make_parser().parse_args([*args, "--dry-run"]))
+            self.assertEqual(code, 1)
+            with self.assertRaisesRegex(ValueError, "Commit policy conflict.*awo/restricted/first.*dev"):
+                cli._dispatch(cli.make_parser().parse_args(args))
+        policy = preview["commit_policy"]
+        self.assertEqual(policy["source"], "awo.toml")
+        self.assertEqual([item["branch"] for item in policy["conflicts"]],
+                         ["awo/restricted/first", "awo/restricted/integration"])
+        self.assertEqual(Path(policy["hooks"]["pre-commit"]), hook)
+        self.assertEqual(hook.read_text(encoding="utf-8"), script)
+        self.assertEqual(self.git("config", "core.hooksPath"), ".githooks")
+        self.assertEqual(self.git("show-ref"), refs_before)
+        self.assertFalse(Path(preview["checkout_directory"]).exists())
+        self.assertFalse((self.fixtures / "first.starts").exists())
+
+    def test_candidate_hook_uses_configured_branch_and_retries_after_rejection(self):
+        # A real pre-commit hook rejects the divergent merge until the operator allows it.
+        hooks = self.fixtures / "hooks"
+        hooks.mkdir()
+        log = self.fixtures / "hook-branches"
+        approved = self.fixtures / "allow-merge"
+        hook = hooks / "pre-commit"
+        hook.write_text(
+            '#!/bin/sh\nbranch=$(git branch --show-current)\n'
+            f'printf "%s\\n" "$branch" >> "{log}"\n'
+            'case "$branch" in\n'
+            '  team/work/*) exit 0 ;;\n'
+            f'  team/candidate/*) test -f "{approved}" && exit 0 ;;\n'
+            'esac\necho "candidate review required" >&2\nexit 1\n',
+            encoding="utf-8",
+        )
+        hook.chmod(0o700)
+        self.git("config", "core.hooksPath", str(hooks))
+        (self.repo / "awo.toml").write_text(
+            '[commit_policy]\nworker_prefix = "team/work"\ncandidate_prefix = "team/candidate"\n'
+            'worker_branches = ["team/work/*"]\ncandidate_branches = ["team/candidate/*"]\n',
+            encoding="utf-8",
+        )
+        self.config["commit_policy"] = project_commit_policy(self.repo)
+        api = self.task("api", "EMP-008")
+        ui = self.task("ui", "EMP-009")
+        qa = self.task("qa", "EMP-047", needs=("api", "ui"))
+        del qa["prompt"]
+        qa["writes"] = []
+        plan = self.plan("hooks", [api, ui, qa], final_files=("api.txt", "ui.txt"), parallel=True)
+        plan["baseline_checks"] = [self.check("baseline")]
+
+        blocked = engine.run(self.repo, plan, self.config)
+
+        self.assertEqual(blocked["status"], "blocked", blocked)
+        self.assertIn("candidate review required", blocked["reason"])
+        self.assertEqual(self.git("rev-parse", blocked["candidate_branch"]), blocked["candidate_sha"])
+        self.assertEqual(blocked["candidate_branch"], "team/candidate/hooks/integration")
+        pending = blocked["pending_integration"]
+        self.assertTrue(Path(blocked["tasks"][pending["task"]]["worktree"]).is_dir())
+        approved.touch()
+
+        result = engine.resume(self.repo, plan["run"])
+
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertNotIn("pending_integration", result)
+        self.assertEqual(result["cleanup"]["api"]["status"], "removed")
+        self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
+        self.assertEqual(self.git("show", "-s", "--format=%P", result["candidate_sha"]),
+                         f"{pending['before']} {pending['proposed']}")
+        requests = log.read_text(encoding="utf-8").splitlines()
+        self.assertCountEqual(requests, ["team/work/hooks/api", "team/work/hooks/ui",
+                                        result["candidate_branch"], result["candidate_branch"]])
+        self.assertEqual(len(self.starts("api")), 1)
+        self.assertEqual(len(self.starts("ui")), 1)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+
     def test_duplicate_check_warning_preserves_phases_and_execution(self):
         task = self.task("first", "EMP-008")
         plan = self.plan("repeated-check", [task], final_files=("first.txt",))
@@ -304,6 +473,29 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
         self.assertEqual(display, {"status": "applied", "phase": "ACCEPTED", "label": "ACCEPTED — first · الفواتير"})
         self.assertEqual(result["cleanup"]["first"]["status"], "removed")
         close.assert_called_once()
+
+    def test_missing_cli_requires_a_choice_and_only_uses_the_configured_fallback(self):
+        self.config["agents"]["codex_bin"] = str(self.fixtures / "missing")
+        self.config["execution"]["work_method"] = "verify"
+        plan = self.plan("fallback", [self.task("first", "EMP-008")], final_files=("first.txt",))
+        with self.assertRaisesRegex(ValueError, "--fallback-provider"):
+            engine.run(self.repo, plan, self.config, lead_provider="codex")
+        self.assertFalse((self.fixtures / "first.starts").exists())
+        self.config["agents"]["fallback_provider"] = "claude"
+        preview = engine.validate_plan(self.repo, plan, self.config, runnable=True, lead_provider="codex")
+        self.assertEqual(preview["providers"], {"first": "claude"})
+        self.assertEqual(preview["provider_fallbacks"], {"codex": "claude"})
+        with patch.object(engine.agents, "command", wraps=engine.agents.command) as command:
+            result = engine.run(self.repo, plan, self.config, lead_provider="codex")
+        self.assertEqual(result["status"], "accepted", result)
+        self.assertEqual(result["tasks"]["first"]["provider"], "claude")
+        self.assertEqual(result["work_method"], "verify")
+        self.assertIn("test a consequential assumption", command.call_args.args[2])
+        self.config["agents"]["codex_bin"] = str(self.fixtures / "fake-codex")
+        repair_preview = engine.validate_plan(self.repo, plan, self.config, runnable=True, lead_provider="codex",
+                                              pinned_fallbacks=result["provider_fallbacks"])
+        self.assertEqual(repair_preview["providers"], preview["providers"])
+        self.assertEqual(engine.resume(self.repo, "fallback")["provider_fallbacks"], {"codex": "claude"})
 
     def test_parallel_providers_integrate_then_verify_one_candidate_in_isolated_checkout(self):
         api = self.task("api", "EMP-008")

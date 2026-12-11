@@ -1,6 +1,8 @@
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
-from awo.provider_policy import detect_lead_provider, validate_providers
+from awo.provider_policy import detect_lead_provider, resolve_worker_clis, validate_providers
 
 
 ROSTER = {
@@ -71,6 +73,25 @@ class ProviderPolicyTests(unittest.TestCase):
                           worker("coordinate", "claude", mode="pane")]}
         self.assertEqual(validate_providers(plan, ROSTER, "claude", lead_provider="codex"),
                          {"implementation": "codex", "qa": "claude", "coordinate": "claude"})
+
+    def test_herdr_fallback_uses_canonical_clis_and_leaves_qa_to_the_runner(self):
+        plan = {"tasks": [worker("first"), worker("second"), worker("qa", seat="qa")]}
+        providers = {"first": "codex", "second": "codex", "qa": "codex"}
+        config = {"execution": {"backend": "herdr"},
+                  "agents": {"fallback_provider": "claude", "codex_bin": "/native/override"}}
+        for installed, chosen in (({"codex", "claude"}, "codex"), ({"claude"}, "claude"), (set(), None)):
+            with self.subTest(installed=installed), patch("awo.provider_policy.shutil.which",
+                    side_effect=lambda name: f"/opt/{name}" if name in installed else None) as lookup:
+                if chosen is None:
+                    with self.assertRaisesRegex(ValueError, "unavailable coding CLI"):
+                        resolve_worker_clis(plan, ROSTER, providers, config, Path("/project"))
+                    continue
+                selected, executables, fallbacks = resolve_worker_clis(plan, ROSTER, providers, config, Path("/project"))
+                self.assertEqual(selected, {"first": chosen, "second": chosen, "qa": "codex"})
+                self.assertEqual(executables, {})
+                self.assertEqual(fallbacks, {} if chosen == "codex" else {"codex": "claude"})
+                self.assertEqual([call.args[0] for call in lookup.call_args_list],
+                                 ["codex"] if chosen == "codex" else ["codex", "claude"])
 
     def test_invalid_provider_and_nonstrict_authorization_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "invalid: select Codex or Claude Code"):

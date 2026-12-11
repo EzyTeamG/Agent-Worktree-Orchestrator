@@ -5,7 +5,7 @@ from pathlib import Path
 
 from scripts import studio_plan, worktree_slots
 
-from . import engine, git, staffing
+from . import commit_policy, engine, git, staffing
 from .store import RunStore
 
 
@@ -90,7 +90,8 @@ def _check_changes(root, common, state, current, revised, planned):
         path = Path(state["checkouts"]) / task_id
         if f"{state['run']}/{task_id}" in reserved_ids or str(path.resolve()) in reserved_paths:
             raise ValueError(f"{task_id}: reconcile the existing worktree reservation before revising this assignment.")
-        if path.exists() or path.is_symlink() or git.ref_value(root, f"awo/{state['run']}/{task_id}"):
+        branch = commit_policy.worker_branch(state["config"], state["run"], task_id)
+        if path.exists() or path.is_symlink() or git.ref_value(root, branch):
             raise ValueError(f"{task_id}: reconcile the existing checkout or branch before revising this assignment.")
     _check_gate_changes(state, revised, old, new)
     return {"added": added, "changed": changed, "removed": removed, "fields": sorted(fields)}
@@ -108,7 +109,9 @@ def _prepared_revision(root, common, state, plan, expected_revision):
         config["agents"][f"{provider}_bin"] = binary
     preview = engine.validate_plan(root, plan, config, runnable=True, lead_provider=state.get("lead_provider"),
                                    allow_mixed_providers=state.get("allow_mixed_providers", False),
-                                   inherit_full_access=state.get("worker_access") == "full")
+                                   inherit_full_access=state.get("worker_access") == "full",
+                                   existing_run=state,
+                                   pinned_fallbacks=state.get("provider_fallbacks", {}))
     roster = staffing.plan_roster(root, state["base_sha"], plan["tasks"])
     planned = engine._planned_tasks(plan, preview["providers"], {}, roster)
     providers = {task["provider"] for task in state["tasks"].values() if task["mode"] == "worktree" and not task["qa"]}

@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Install this portable skill into a Git project for Codex, Claude or both.
-
-No Herdr session, Git worktree, network, or external account changes occur here.
-"""
+"""Install this portable skill into a Git project for Codex, Claude or both."""
 import argparse
 import ast
 import os
@@ -14,6 +11,18 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+
+if __package__:
+    from .skill_installation import (
+        AGENT_DIRS, DEFAULT_REPOSITORY, InstallationError, backup_installs, remove_path,
+        restore_backup, run_skills, skills_cli_base, skills_command, verify_skill,
+    )
+else:
+    from skill_installation import (
+        AGENT_DIRS, DEFAULT_REPOSITORY, InstallationError, backup_installs, remove_path,
+        restore_backup, run_skills, skills_cli_base, skills_command, verify_skill,
+    )
+
 
 NAME = "agent-worktree-orchestrator"
 LEGACY_NAME = "herdr-worktree-orchestrator"
@@ -203,8 +212,8 @@ def add_claude_import(file: Path, *, dry_run: bool) -> str:
     return f"UPDATED {file}"
 
 
-def install_directory(dest: Path, *, force: bool, dry_run: bool) -> tuple[str, bool]:
-    if dest.resolve() == SKILL_ROOT:
+def install_directory(dest: Path, *, source: Path = SKILL_ROOT, force: bool, dry_run: bool) -> tuple[str, bool]:
+    if dest.resolve() == source:
         return f"ALREADY SOURCE {dest}", True
     if dest.exists() or dest.is_symlink():
         if not force:
@@ -226,14 +235,14 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> tuple[str, b
             folder = Path(directory)
             ignored = ignore_generated(directory, names)
             ignored.update(name for name in names if (folder / name).is_symlink())
-            if folder == SKILL_ROOT:
+            if folder == source:
                 ignored.update({"docs", ".agents", ".claude", ".codex"}.intersection(names))
             if folder == dest.parent and dest.name in names:
                 ignored.add(dest.name)
             return ignored
 
         # Finish copying before moving the currently installed directory.
-        shutil.copytree(SKILL_ROOT, staged, symlinks=True, ignore=ignore_local_files)
+        shutil.copytree(source, staged, symlinks=True, ignore=ignore_local_files)
         if dest.exists() or dest.is_symlink():
             if not force:
                 return f"SKIPPED EXISTS {dest} (use --force to upgrade and retain backup)", False
@@ -266,26 +275,75 @@ def install_directory(dest: Path, *, force: bool, dry_run: bool) -> tuple[str, b
     return f"INSTALLED {dest}{backup_note}", True
 
 
-def main() -> int:
+def install_with_skills(root, targets, cli, *, force, dry_run, link_instructions):
+    pending = []
+    source_linked = False
+    for agent, path in targets:
+        if path.resolve() == SKILL_ROOT:
+            print(f"ALREADY SOURCE {path}")
+            source_linked = True
+        elif (path.exists() or path.is_symlink()) and not force:
+            print(f"SKIPPED EXISTS {path} (use --force to upgrade and retain backup)")
+        else:
+            pending.append((agent, path))
+    if not pending:
+        return source_linked, None
+    if dry_run:
+        for _, path in pending:
+            action = "BACK UP AND UPDATE" if path.exists() or path.is_symlink() else "INSTALL"
+            print(f"WOULD {action} {path} with Skills CLI")
+        return True, None
+
+    command = skills_command(cli, DEFAULT_REPOSITORY, NAME, (agent for agent, _ in pending), "project")
+    # Snapshot only the selected skill paths and the project's lockfile.
+    backup, states, lock = backup_installs(root, pending, DEFAULT_REPOSITORY, None, "project")
+    changed = []
+    try:
+        for agent, path in pending:
+            if not force and (path.exists() or path.is_symlink()):
+                raise InstallationError(f"A skill appeared at {path} before installation. Its files were preserved.")
+            if force:
+                changed.append((agent, path))
+                remove_path(path)
+        changed = pending
+        run_skills(command, root)
+        for _, path in pending:
+            verify_skill(path)
+        metadata = None
+        if link_instructions:
+            versions = {(read_instruction_template(path), _source_version(path)) for _, path in pending}
+            if len(versions) != 1:
+                raise InstallationError("The installed skill copies disagree on their instructions or version.")
+            metadata = versions.pop()
+    except (OSError, ValueError, subprocess.SubprocessError, InstallationError, KeyboardInterrupt):
+        restore_backup(root, backup, changed, states, "project", lock)
+        print(f"Previous skill files were restored from {backup}.", file=sys.stderr)
+        raise
+    for _, path in pending:
+        print(f"INSTALLED {path} with Skills CLI")
+    if any(state["kind"] != "missing" for state in states.values()) or lock["kind"] != "missing":
+        print(f"Previous skill files and lockfile backed up at {backup}.")
+    return True, metadata
+
+
+def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True, type=Path, help="Any directory inside target Git repo")
     ap.add_argument("--agents", choices=["both", "codex", "claude"], default="both")
     ap.add_argument("--link-instructions", action="store_true", help="Link or refresh the managed AGENTS.md directive and CLAUDE.md import")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="Upgrade existing skill folders, keeping timestamped backups")
-    args = ap.parse_args()
+    ap.add_argument("--use-npx", action="store_true", help="Run Skills CLI with npx for installation")
+    args = ap.parse_args(argv)
     try:
         root = git_root(args.repo.expanduser().resolve())
         if args.link_instructions:
             snippet = read_instruction_template(SKILL_ROOT)
             version = _source_version(SKILL_ROOT)
         print(f"REPOSITORY {root}")
-        targets = []
-        if args.agents in ("both", "codex"):
-            targets.append(root / ".agents" / "skills" / NAME)
-        if args.agents in ("both", "claude"):
-            targets.append(root / ".claude" / "skills" / NAME)
-        for target in targets:
+        agents = AGENT_DIRS if args.agents == "both" else (args.agents,)
+        targets = [(agent, root.joinpath(*AGENT_DIRS[agent], NAME)) for agent in agents]
+        for _, target in targets:
             legacy = target.with_name(LEGACY_NAME)
             if legacy.exists() or legacy.is_symlink():
                 raise FileExistsError(
@@ -294,7 +352,7 @@ def main() -> int:
                 )
         if args.link_instructions:
             append_block(root / "AGENTS.md", snippet, version, dry_run=True)
-            if args.agents in ("both", "claude"):
+            if "claude" in agents:
                 claude = root / "CLAUDE.md"
                 block = managed_block(claude, read_instructions(claude))
                 if block and block[0] == LEGACY_NAME:
@@ -302,21 +360,31 @@ def main() -> int:
                         "Legacy managed Claude instructions found. Preview migration with "
                         "scripts/migrate_skill.py --repo PROJECT --scope project --dry-run"
                     )
-        source_linked = False
-        for target in targets:
-            message, uses_source = install_directory(target, force=args.force, dry_run=args.dry_run)
-            print(message)
-            source_linked |= uses_source
+
+        cli = skills_cli_base(use_npx=args.use_npx)
+        if cli:
+            source_linked, metadata = install_with_skills(
+                root, targets, cli, force=args.force, dry_run=args.dry_run,
+                link_instructions=args.link_instructions,
+            )
+            if metadata is not None:
+                snippet, version = metadata
+        else:
+            source_linked = False
+            for _, target in targets:
+                message, uses_source = install_directory(target, force=args.force, dry_run=args.dry_run)
+                print(message)
+                source_linked |= uses_source
         if args.link_instructions:
             print(append_block(root / "AGENTS.md", snippet, version if source_linked else None, dry_run=args.dry_run))
-            if args.agents in ("both", "claude"):
+            if "claude" in agents:
                 print(add_claude_import(root / "CLAUDE.md", dry_run=args.dry_run))
         print("No Herdr worktrees or sessions created. New agent sessions may be needed to load skills.")
         return 0
     except KeyboardInterrupt:
         print("Installation interrupted.", file=sys.stderr)
         return 130
-    except (OSError, ValueError, subprocess.SubprocessError) as e:
+    except (OSError, ValueError, subprocess.SubprocessError, InstallationError) as e:
         print(f"ERROR {e}", file=sys.stderr)
         return 1
 

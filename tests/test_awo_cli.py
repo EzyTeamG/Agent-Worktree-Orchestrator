@@ -120,18 +120,21 @@ class CliTests(unittest.TestCase):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example"}', encoding="utf-8")
         engine = Mock()
-        engine.validate_plan.return_value = {"run": "example"}
+        engine.validate_plan.return_value = {"run": "example", "commit_policy": {"conflicts": []}}
         with (patch("awo.engine", engine, create=True),
               patch.dict("os.environ", {"HERDR_ENV": ""})):
             code, output, errors = self.invoke("run", "--plan", str(path), "--dry-run")
 
         self.assertEqual((code, errors), (0, ""))
-        self.assertEqual(json.loads(output), {"run": "example", "dry_run": True, "backend": "native"})
+        self.assertEqual(json.loads(output), {
+            "run": "example", "commit_policy": {"conflicts": []}, "dry_run": True, "backend": "native",
+        })
         call = engine.validate_plan.call_args
         self.assertEqual(call.args[:2], (self.repo, {"run": "example"}))
         self.assertEqual(call.args[2]["execution"]["backend"], "native")
         self.assertEqual(call.kwargs, {
-            "runnable": True, "lead_provider": None, "allow_mixed_providers": False, "inherit_full_access": False,
+            "runnable": True, "report_policy_conflicts": True, "lead_provider": None,
+            "allow_mixed_providers": False, "inherit_full_access": False,
         })
         engine.run.assert_not_called()
 
@@ -139,7 +142,7 @@ class CliTests(unittest.TestCase):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example", "worker_limit": 2}', encoding="utf-8")
         engine = Mock()
-        engine.validate_plan.return_value = {"run": "example"}
+        engine.validate_plan.return_value = {"run": "example", "commit_policy": {"conflicts": []}}
         placement = {"source_workspace_id": "w42", "source_checkout_path": str(self.repo),
                      "selector": "workspace", "warnings": []}
         context = {"path": "/tmp/herdr-test.sock", "device": 1, "inode": 2}
@@ -177,7 +180,7 @@ class CliTests(unittest.TestCase):
         path = self.repo / "plan.json"
         path.write_text('{"run": "example"}', encoding="utf-8")
         engine = Mock()
-        engine.validate_plan.return_value = {"run": "example"}
+        engine.validate_plan.return_value = {"run": "example", "commit_policy": {"conflicts": []}}
         reason = "No supported project source is available in Herdr."
         with (patch("awo.engine", engine, create=True), patch.dict("os.environ", {"HERDR_ENV": "1"}),
               patch.object(cli, "_herdr_capability", return_value={"available": True, "binary": "/opt/herdr"}),
@@ -263,6 +266,34 @@ class CliTests(unittest.TestCase):
             code, output, errors = self.invoke("plan", "validate", "--file", str(path), "--allow-mixed-providers")
             self.assertEqual((code, errors), (0, ""))
             self.assertEqual(json.loads(output)["providers"], {"api": "claude", "ui": "codex"})
+
+    def test_project_and_round_preferences_route_workers_independently_of_method(self):
+        plan = json.loads((Path(__file__).resolve().parents[1] / "examples" / "plan.json").read_text())
+        first, second = plan["tasks"][:2]
+        plan["tasks"][0]["provider"] = "claude"
+        path = self.repo / "plan.json"
+        path.write_text(json.dumps(plan))
+        self.local_config.write_text('[agents]\nworker_provider = "codex"\n[execution]\nwork_method = "plan"\n')
+        with patch.dict(os.environ, CLAUDECODE="1"):
+            for flags, expected, method in (
+                ((), ("codex", "codex"), "plan"),
+                (("--worker-provider", "lead"), ("claude", "claude"), "plan"),
+                (("--worker-provider", "claude", "--work-method", "direct"), ("claude", "claude"), "direct"),
+                (("--allow-mixed-providers",), ("claude", "codex"), "plan"),
+            ):
+                with self.subTest(flags=flags):
+                    code, output, errors = self.invoke("plan", "validate", "--file", str(path), *flags)
+                    self.assertEqual((code, errors), (0, ""))
+                    result = json.loads(output)
+                    self.assertEqual(result["lead_provider"], "claude")
+                    self.assertEqual(result["work_method"], method)
+                    self.assertEqual(tuple(result["providers"][t["id"]] for t in (first, second)), expected)
+
+        self.local_config.write_text('[agents]\nworker_provider = "plan"\n')
+        with patch.dict(os.environ, CODEX_THREAD_ID="thread"):
+            code, output, errors = self.invoke("plan", "validate", "--file", str(path))
+            self.assertEqual((code, errors), (0, ""))
+            self.assertEqual(json.loads(output)["providers"][first["id"]], "claude")
 
     def test_run_requires_an_explicit_lead_when_both_client_markers_are_set(self):
         path = self.repo / "plan.json"
