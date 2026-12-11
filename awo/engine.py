@@ -216,7 +216,7 @@ def _require_full_lead(lead_provider):
 
 
 def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, allow_mixed_providers=False,
-                  inherit_full_access=False, report_policy_conflicts=False):
+                  inherit_full_access=False, report_policy_conflicts=False, existing_run=None):
     if not isinstance(plan, dict):
         raise ValueError("A plan must be a JSON object.")
     root, common = git.layout(repo)
@@ -249,7 +249,14 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                    worker_access=worker_access)
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     preview.update(_capacity_limits(plan, config, worktree_limit))
-    preview["checkout_directory"] = str(git.checkout_parent(root, common) / run_id)
+    if existing_run is None:
+        layout, checkout = git.checkout_placement(root, common, run_id)
+        if layout == "project":
+            git.verify_project_worktrees(root, checkout, base_sha)
+    else:
+        layout = existing_run.get("checkout_layout", "legacy")
+        checkout = existing_run["checkouts"]
+    preview.update(checkout_directory=str(checkout), checkout_layout=layout)
     planned_branches = commit_policy.branches(config, run_id, (
         item["id"] for item in plan["tasks"] if item["mode"] == "worktree" and not studio_plan.is_qa(item, roster)
     ))
@@ -416,7 +423,8 @@ def _new_state(root, plan, config, preview, models, roster):
         "version": 1, "run": plan["run"], "status": "running", "created_at": timestamp(),
         "repository": str(root), "backend": preview["backend"], "base_sha": preview["base_sha"],
         "candidate_sha": preview["base_sha"], "candidate_branch": branch,
-        "checkouts": preview["checkout_directory"], "commit_policy": preview["commit_policy"],
+        "checkouts": preview["checkout_directory"], "checkout_layout": preview["checkout_layout"],
+        "commit_policy": preview["commit_policy"],
         "tasks": _planned_tasks(plan, preview["providers"], models, roster),
         "plan": plan, "config": config, "checks": {}, "history": [],
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
@@ -1400,7 +1408,12 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
     result = {"path": str(path), "status": "retained"}
     candidate = state["candidate_sha"]
     root, common = git.layout(repo)
-    if path != git.checkout_parent(root, common) / state["run"] / task_id:
+    if state.get("checkout_layout", "legacy") == "project":
+        expected = git.primary_checkout(root) / git.PROJECT_WORKTREES / state["run"]
+    else:
+        recorded_root = Path(state.get("repository", root))
+        expected = git.legacy_checkout_parent(recorded_root, common) / state["run"]
+    if Path(state["checkouts"]) != expected or path != expected / task_id:
         return {**result, "reason": "Path is outside the recorded run assignment."}
     identity = state.get("checkout_identities", {}).get(task_id)
     if not identity:
@@ -1547,8 +1560,13 @@ def run(repo, plan, config, *, lead_provider=None, allow_mixed_providers=False, 
         checkout = Path(preview["checkout_directory"])
         planned = preview["commit_policy"]["branches"]
         branches = [*planned["workers"].values(), planned["candidate"]]
-        if checkout.exists() or checkout.is_symlink() or any(git.ref_value(root, branch) for branch in branches):
+        if (checkout.exists() or checkout.is_symlink()
+                or any(path.is_relative_to(checkout) for path in git.worktrees(root))
+                or any(git.ref_value(root, branch) for branch in branches)):
             raise ValueError("A planned checkout or branch already exists. Choose a fresh run ID.")
+        if preview["checkout_layout"] == "project":
+            git.verify_project_worktrees(root, checkout, preview["base_sha"])
+            git.ignore_project_worktrees(root, common)
         roster = staffing.plan_roster(root, preview["base_sha"], plan["tasks"])
         state = _new_state(root, plan, config, preview, _pin_models(root, preview), roster)
         store.save(state)
@@ -1595,6 +1613,9 @@ def resume(repo, run_id):
         }
         report = commit_policy.assess(root, {"commit_policy": project_commit_policy(root)}, planned)
         commit_policy.require_allowed(report)
+        if state.get("checkout_layout") == "project":
+            git.verify_project_worktrees(root, Path(state["checkouts"]), state["base_sha"])
+            git.ignore_project_worktrees(root, common)
         state["commit_policy"] = report
         return _supervise(store, state, root)
 

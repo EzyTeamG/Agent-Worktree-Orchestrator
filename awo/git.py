@@ -1,5 +1,6 @@
 """Git operations for isolated task checkouts and a single candidate ref."""
 
+import fcntl
 from hashlib import sha256
 import os
 from pathlib import Path, PurePosixPath
@@ -48,11 +49,75 @@ def version(repo):
     return tuple(int(part or 0) for part in match.groups()) if match else (0, 0, 0)
 
 
-def checkout_parent(root, common):
+def legacy_checkout_parent(root, common):
     # Normal linked checkouts share the parent of the primary repository as well as its registry.
     primary_parent = common.parent.parent if common.name == ".git" else root.parent
     identity = sha256(os.fsencode(common)).hexdigest()[:12]
     return primary_parent / f".awo-worktrees-{identity}"
+
+
+PROJECT_WORKTREES = ".awo/worktrees"
+
+
+def checkout_placement(repo, common, run):
+    primary, entry = next(iter(worktrees(repo).items()))
+    if "bare" in entry:
+        return "legacy", legacy_checkout_parent(repo, common) / run
+    return "project", primary / PROJECT_WORKTREES / run
+
+
+def verify_project_worktrees(repo, run_path, base):
+    primary = primary_checkout(repo)
+    parent = primary / PROJECT_WORKTREES
+    if run_path.parent != parent or run_path.resolve() != run_path:
+        raise ValueError(f"Invalid or linked AWO worktree path: {run_path}")
+    for folder in (parent.parent, parent):
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            raise ValueError(f"AWO worktree storage requires a real directory: {folder}")
+
+    indexed = output(primary, "ls-files", "-z", "--", ":(literal).awo").split("\0")
+    occupied = {".awo", PROJECT_WORKTREES}
+    if any(path in occupied or path.startswith(f"{PROJECT_WORKTREES}/") for path in indexed):
+        raise ValueError(f"The project index tracks files at {PROJECT_WORKTREES} or its parent.")
+    base_awo = output(primary, "ls-tree", base, "--", ".awo")
+    if ((base_awo and not base_awo.startswith("040000 tree "))
+            or output(primary, "ls-tree", base, "--", PROJECT_WORKTREES)):
+        raise ValueError(f"The selected base tracks files at {PROJECT_WORKTREES} or uses a non-directory .awo.")
+
+
+def _worktrees_ignored(primary):
+    result = execute(primary, "check-ignore", "--quiet", "--no-index", "--", f"{PROJECT_WORKTREES}/", check=False)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"Git could not check the AWO worktree exclusion. {result.stderr.strip()}")
+    return result.returncode == 0
+
+
+def ignore_project_worktrees(repo, common):
+    """Keep generated checkouts out of the primary index using a repository-local rule."""
+    primary = primary_checkout(repo)
+    if _worktrees_ignored(primary):
+        return
+    info = common / "info"
+    info.mkdir(exist_ok=True)
+    if info.resolve() != info:
+        raise ValueError("Git's info directory is a symbolic link.")
+    exclude = info / "exclude"
+    flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(exclude, flags, 0o666), "a+b") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise ValueError("Git's local exclude path must be a regular file.")
+        fcntl.flock(file, fcntl.LOCK_EX)
+        if not _worktrees_ignored(primary):
+            rule = b"/.awo/worktrees/"
+            file.seek(0)
+            rules = file.read()
+            if rule not in rules.splitlines():
+                if rules and not rules.endswith(b"\n"):
+                    file.write(b"\n")
+                file.write(rule + b"\n")
+                file.flush()
+    if not _worktrees_ignored(primary):
+        raise ValueError(f"Git does not ignore /{PROJECT_WORKTREES}/. Check the project's ignore rules.")
 
 
 def commit_id(repo, revision):
@@ -93,7 +158,9 @@ def primary_checkout(repo):
 
 def ensure_checkout(repo, path, sha, branch=None):
     """Ensure the expected checkout exists and report a new registration."""
-    entry = worktrees(repo).get(path.resolve())
+    if path.resolve() != path:
+        raise RuntimeError(f"Refusing to create or reuse a noncanonical checkout path: {path}")
+    entry = worktrees(repo).get(path)
     if entry:
         if branch is not None and entry.get("branch") != f"refs/heads/{branch}":
             raise RuntimeError(f"Checkout is assigned to another branch: {path}")
