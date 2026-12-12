@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from . import outcome, studio_plan, worktree_slots
+from . import interfaces, outcome, studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context, worker_input
 from .config import project_commit_policy
@@ -117,6 +117,9 @@ def _capacity_limits(plan, config, worktree_limit):
         workers, source = config["capacity"]["initial_parallelism"], "legacy_config"
     else:
         workers, source = 1, "serial"
+    if plan.get("adaptive_parallelism"):
+        workers = min(workers, interfaces.wave_limit(plan), max(1, worktree_limit - qa_slots))
+        source = "adaptive"
     return {
         "requested_worker_limit": requested, "worker_limit": workers, "worker_limit_source": source,
         "requested_worktree_limit": plan["worktree_limit"], "worktree_limit": worktree_limit,
@@ -267,6 +270,9 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                    allow_mixed_providers=allow_mixed_providers,
                    worker_access=worker_access, work_method=config["execution"].get("work_method", "auto"))
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
+    interface_ids = interfaces.validate(plan, roster, name, check_commands)
+    if interface_ids:
+        preview["interface_checks"] = interface_ids
     preview.update(_capacity_limits(plan, config, worktree_limit))
     if existing_run is None:
         layout, checkout = git.checkout_placement(root, common, run_id)
@@ -347,7 +353,9 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         from .execution import native
 
         if not native.supported():
-            raise ValueError("Supervised test commands require Linux /proc, pidfd and memfd support.")
+            missing = [key for key, ok in native.supervision_checks().items() if not ok]
+            raise ValueError("Supervised test commands require Linux /proc, pidfd and memfd support. "
+                             f"Unavailable: {', '.join(missing)}. Run awo doctor with this Python interpreter.")
         if git.version(root) < (2, 38):
             raise ValueError("Candidate integration requires Git 2.38 or newer.")
         if preview["backend"] not in {"native", "herdr"}:
@@ -444,7 +452,7 @@ def _new_state(root, plan, config, preview, models, roster):
         "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
         "work_method": preview["work_method"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
-        "project_memory": True, "context_version": 2, "outcome_protocol": 2,
+        "project_memory": True, "context_version": 2, "outcome_protocol": 3,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
@@ -868,6 +876,10 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         "risk behind each added test.\n\n"
         + context + spec["prompt"]
     )
+    if contracts := interfaces.assigned(state["plan"], task_id):
+        prompt += ("\nShared interfaces. Match field names, types, units and error behavior exactly. "
+                   "Check both ends against the same example. Ask before changing the agreed format.\n"
+                   + task_context.encode(contracts) + "\n")
     if state.get("project_memory"):
         prompt += store.memory.assignment_context(store, state, task, spec, evidence, repair_sha or start_sha)
     if spec.get("repair_attempts"):
@@ -903,16 +915,21 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         prompt += json.dumps(reply, ensure_ascii=False)
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
+        correcting = state.get("outcome_protocol") == 3 and "correction_from" in attempt
         prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts")),
-                                            memory=bool(state.get("project_memory")))
+                                            memory=bool(state.get("project_memory")) and not correcting)
+        if correcting:
+            prompt += ("For completed work a minimal completed outcome is sufficient. Omit optional metadata. "
+                       "For a decision use waiting_input even if implementation is complete.\n")
         if state.get("outcome_protocol"):
             attempt["prior_outcomes"] = sorted(outcome.files(path))
             if state["backend"] == "native":
                 prompt += (
                     "When shell use is allowed and AWO_OUTCOME_FILE and the awo CLI are available, "
                     "prefer awo outcome completed or awo outcome waiting-input --question '...' "
-                    "instead of typing a filename. Supply --handoff with the handoff JSON object. "
-                    "For choices, permission requests or recovery evidence use the assigned file directly. "
+                    "instead of typing a filename. "
+                    + ("" if correcting else "Supply --handoff with the handoff JSON object. ")
+                    + "For choices, permission requests or recovery evidence use the assigned file directly. "
                     "Use only one reporting method. Never request additional access to report.\n"
                 )
     pending_request = task.pop("input_request", None)
@@ -1084,6 +1101,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
             request, identity, evidence, handoff = worker_input.read_outcome(
                 Path(task["worktree"]), filename, recovery=bool(spec.get("repair_attempts")),
                 memory=bool(state.get("project_memory")),
+                preserve_request=state.get("outcome_protocol") == 3,
             )
             path = Path(task["worktree"])
             if state.get("outcome_protocol") and not permission:
@@ -1181,7 +1199,12 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         max_retries = state["config"]["supervision"]["max_transient_retries"]
         path = Path(task["worktree"])
         retry = (
-            not stopping and state["backend"] == "native" and receipt.get("failure_kind") == "rate_limit"
+            not stopping and state["backend"] == "native" and (
+                receipt.get("failure_kind") == "rate_limit"
+                or (state.get("outcome_protocol") == 3 and receipt.get("failure_kind") == "provider_transient"
+                    and state.get("worker_access") == "scoped" and not attempt.get("repair_from")
+                    and not attempt.get("resumed_reply_from") and not outcome.files(path))
+            )
             and len(task["attempts"]) <= max_retries and not git.status(path)
             and git.head(path) == task["start_sha"]
         )
@@ -1190,6 +1213,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         delay = max(background_delay, receipt.get("retry_after_seconds", 0))
         if retry and delay <= settings["timeout_seconds"]:
             delay += uniform(0, min(10, delay * 0.2, settings["timeout_seconds"] - delay))
+            attempt["retry_reason"] = receipt["failure_kind"]
             store.write_progress(state, task, "retry_wait", retry_after=time.time() + delay)
         else:
             reason = receipt.get("failure_kind", phase)
@@ -1215,6 +1239,11 @@ def _final_checks(store, state, repo):
         final_key = f"final/{sha}"
         commands = state["plan"]["final_checks"]
         qa_ok = True
+        for contract in state["plan"].get("interfaces", []):
+            key = f"qa/interface/{contract['id']}/{sha}"
+            if not _check(store, state, key, checkout, sha, contract["checks"]):
+                interfaces.remember_failure(store, state, contract, key)
+                return "failed"
         for task_id in TopologicalSorter({key: value["needs"] for key, value in specs.items()}).static_order():
             task = state["tasks"][task_id]
             if not task["qa"]:

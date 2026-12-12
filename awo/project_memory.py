@@ -7,7 +7,7 @@ import re
 import sqlite3
 import stat
 
-from . import git, task_context
+from . import git, interfaces, task_context
 from .store import project_lock, replace_json
 
 APPLICATION_ID = 0x41574F31  # AWO1
@@ -112,6 +112,8 @@ class ProjectMemory:
                 "checks": spec.get("checks", []), "dependencies": evidence,
             }
             if state.get("context_version") == 2:
+                if bindings := interfaces.assigned(state["plan"], task["id"]):
+                    assignment["interfaces"] = bindings
                 assignment.update(task_context.packet(self, state, spec, evidence, base_sha))
             else:
                 assignment["context"] = self.recall(state["run"], spec)

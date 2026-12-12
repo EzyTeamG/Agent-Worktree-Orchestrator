@@ -47,6 +47,8 @@ Use `awo memory show --run <run> --task <task>` to read a task's assignment and 
 
 Preview selected context and skipped sources before dispatch with `awo memory preview --file plan.json --task <task>`.
 
+[Verify shared interfaces](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3) on the integrated candidate before acceptance.
+
 Native workers can use `awo outcome completed` in their assigned checkout. AWO can request one reporting correction without repeating implementation. [Worker outcomes and recovery](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## Install the agent skill

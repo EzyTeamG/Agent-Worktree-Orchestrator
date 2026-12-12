@@ -34,6 +34,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 لمراجعة السياق المختار والمصادر المستبعدة قبل إطلاق العامل، استخدم `awo memory preview --file plan.json --task <task>`.
 
+[تحقق من توافق الواجهات](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3) على النسخة المدمجة قبل قبولها.
+
 يستطيع العامل في وضع Native استخدام `awo outcome completed` داخل مجلد مهمته. يمكن لـ AWO طلب تصحيح النتيجة مرة واحدة دون إعادة التنفيذ. [تسجيل النتائج والاسترداد](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## معاينة جولة على Herdr قبل إطلاق الوكلاء

@@ -196,7 +196,7 @@ def public_report(state):
         "reported_cost_usd": sum(attempt["reported_cost_usd"] for attempt in attempts)
         if attempts and all("reported_cost_usd" in attempt for attempt in attempts) else None,
     }
-    if state.get("outcome_protocol") == 2:
+    if state.get("outcome_protocol") in (2, 3):
         corrections = [a for task in workers for a in task["attempts"] if "correction_from" in a]
         report["metrics"].update(
             outcome_corrections=len(corrections),
