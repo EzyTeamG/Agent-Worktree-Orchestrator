@@ -32,6 +32,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 在 Codex 和 Claude Code 之间交接任务时，可运行 `awo memory show --run <run> --task <task>` 查看任务说明和交接记录。 [项目记忆与示例](references/cli-and-configuration.md#share-project-memory-between-workers)
 
+在 Native 模式下，工作代理可在指定工作目录中运行 `awo outcome completed`。AWO 可要求代理更正一次结果报告，无需重新执行任务。[结果报告与恢复](references/cli-and-configuration.md#report-a-worker-outcome)
+
 ## 安装到项目
 
 两个技能目录均收录了 AWO。AgentSkill.sh 沿用原有的收录页面地址。 [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)

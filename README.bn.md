@@ -32,6 +32,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 Codex ও Claude Code সেশনের মধ্যে কাজ হস্তান্তরের সময় দায়িত্ব ও কর্মীর প্রতিবেদন পড়তে `awo memory show --run <run> --task <task>` ব্যবহার করুন। [প্রকল্পের মেমরি ও উদাহরণ](references/cli-and-configuration.md#share-project-memory-between-workers)
 
+Native মোডে কর্মী তার নির্ধারিত ডিরেক্টরিতে `awo outcome completed` চালাতে পারে। কাজটি আবার না করে AWO একবার ফলাফল সংশোধনের অনুরোধ করতে পারে। [ফলাফল ও পুনরুদ্ধার](references/cli-and-configuration.md#report-a-worker-outcome)
+
 ## কোনো প্রকল্পে ইনস্টল করুন
 
 দুটি স্কিল ডিরেক্টরিতেই AWO পাওয়া যায়। AgentSkill.sh তালিকার পুরোনো ঠিকানাটি রেখেছে। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)

@@ -45,6 +45,7 @@ max_checkout_disk_gib = 0
 poll_seconds = 1
 timeout_seconds = 900
 max_transient_retries = 0
+outcome_retries = 1
 retry_backoff_seconds = 10
 
 [herdr]
@@ -326,6 +327,41 @@ awo plan repair --repo . --run my-run --file revised.json --expect-revision 1
 ```
 
 Copy the exported `plan` object into the input file and use the exported `revision` in the command. The repair previews by default. Add `--apply` when the CEO authorizes the change and the supervisor lock is available. Change `worker_limit` to adjust concurrency or raise `worktree_limit` up to the run's configured cap. A lower worker limit takes effect as existing workers finish. The revision preserves the run base, permissions, assigned worktrees, started assignments, and required checks. Resume separately to execute the revised work. [CEO plan repair procedure](orchestration.md#repair-the-current-project-plan-and-goal)
+
+## Report a worker outcome
+
+For new runs, an authorized Native worker can report from its assigned checkout without copying a random filename. Choose **one** command per attempt. These commands require the active worker environment. AWO verifies the checkout, job, current attempt and assigned destination, and refuses to overwrite a report.
+
+```bash
+awo outcome completed --handoff '{"completed":"Added migration","checks":"Unit tests passed","remaining":"Final QA","reference":"migration.py"}'
+awo outcome waiting-input --question "Which schema version should I support?"
+awo outcome blocked --reason "The target schema is unavailable."
+awo outcome failed --reason "The migration could not be applied."
+```
+
+A minimal `awo outcome completed` also works. Completion starts normal collection and checks. A blocked report preserves the checkout for input. A failed report ends the task without integration. Handoffs are optional worker observations in [project memory](#share-project-memory-between-workers).
+
+If the shell, worker environment or CLI is unavailable, use the exact JSON filename printed in the assignment. Herdr workers use this file. Keep it untracked. Write one JSON object such as `{"status":"completed"}`. Use the file for choices, permission requests and guided repair evidence. Never request more access just to report. Never copy a result from an earlier turn.
+
+### Diagnose and correct a missing report
+
+Look at the latest attempt in `awo report --repo . --run my-run`. The provider receipt describes process completion. The separate `outcome_diagnostic` describes the report.
+
+| Diagnostic | Action |
+| --- | --- |
+| `outcome_missing`, `outcome_invalid` | Check the worker checkout and the exact JSON contract. |
+| `outcome_mismatch` | Inspect unexpected filenames. AWO never accepts another file by similarity. |
+| `outcome_stale`, `outcome_ambiguous` | Review old or conflicting reports manually. |
+| `correction_changed_worktree` | Inspect the preserved changes before replying. |
+| `worker_question`, `worker_blocked`, `permission_required` | Review the request and use the authorized reply channel. |
+| `worker_failed` | Inspect the failure and retained checkout. |
+| `completed` | Review the integration and final QA evidence separately. |
+
+By default AWO can request one additional reporting turn per task after a successful worker exit. This costs provider usage and has its own timeout. Set `[supervision]` → `outcome_retries = 0` before starting a run to disable it. This budget is separate from provider retries and task repairs. The report counts these turns in `metrics.outcome_corrections` and successful completion reports in `metrics.outcome_corrections_completed`.
+
+Correction requires a recorded scoped Native session or a verified continuation of the same Herdr worker. It covers missing or malformed JSON and a single newly created untracked report with two adjacent characters swapped. The worker must confirm its prior result under the fresh attempt name and resolve its own typo. The supervisor never promotes or removes a near match itself. AWO asks for metadata only and checks HEAD, the index, tracked changes and nonignored untracked files before collection. This check detects changes at the boundaries and does not sandbox filesystem access. Ignored files are outside its scope.
+
+Explicit requests, apparent final questions, ambiguous reports and full-access Native turns require review. A second failed report does not start a correction loop. Runs created before 0.0.14 keep their existing protocol. Do not rename old artifacts to resume them.
 
 ## Handle worker input
 
