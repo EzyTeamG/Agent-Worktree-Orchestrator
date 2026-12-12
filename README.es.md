@@ -32,6 +32,8 @@ Consulta la [guía del CLI y la configuración](references/cli-and-configuration
 
 Usa `awo memory show --run <run> --task <task>` para consultar el encargo y lo que dejó registrado el agente al pasar una tarea entre Codex y Claude Code. [Memoria del proyecto y ejemplos](references/cli-and-configuration.md#share-project-memory-between-workers)
 
+Revisa el contexto y las fuentes omitidas antes de iniciar la tarea con `awo memory preview --file plan.json --task <task>`.
+
 En modo Native, cada agente puede usar `awo outcome completed` en su directorio asignado. AWO puede solicitar una corrección del informe sin repetir la implementación. [Resultados y recuperación](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## Instalar en un proyecto

@@ -105,6 +105,12 @@ def make_parser() -> argparse.ArgumentParser:
     _add_repo(show)
     show.add_argument("--run", metavar="ID")
     show.add_argument("--task", metavar="ID")
+    preview = memory_commands.add_parser("preview", help="Preview one task's context at the plan base")
+    _add_repo(preview)
+    _add_provider_policy(preview)
+    preview.add_argument("--workers", type=int, metavar="N", help="Override the plan's concurrent worker limit")
+    preview.add_argument("--file", type=Path, required=True)
+    preview.add_argument("--task", required=True)
     decide = memory_commands.add_parser("decide", help="Record a sourced project decision from JSON")
     _add_repo(decide)
     decide.add_argument("--file", type=Path, required=True)
@@ -241,6 +247,17 @@ def _doctor(repo: Path, config: dict, lead_provider=None) -> dict:
     }
 
 
+def _validated_plan(repo, args):
+    from . import engine
+
+    policy = _provider_policy(args)
+    config = _run_config(repo, args)
+    if config["execution"]["backend"] == "auto" and policy["inherit_full_access"]:
+        config["execution"]["backend"] = "native"
+    plan = _read_plan(args.file, workers=args.workers)
+    return plan, engine.validate_plan(repo, plan, config, **policy)
+
+
 def _dispatch(args) -> tuple[dict, int]:
     repo = _repo_root(args.repo)
     command = args.command
@@ -265,6 +282,16 @@ def _dispatch(args) -> tuple[dict, int]:
 
         memory = ProjectMemory(repo)
         memory.verify()
+        if args.memory_command == "preview":
+            from . import task_context
+
+            plan, preview = _validated_plan(repo, args)
+            base = preview["base_sha"]
+            for spec in plan["tasks"]:
+                if spec["id"] == args.task:
+                    state = {"run": plan["run"], "tasks": {}}
+                    return task_context.packet(memory, state, spec, {}, base), 0
+            raise ValueError(f"Unknown task: {args.task}")
         if args.memory_command == "decide":
             with args.file.open(encoding="utf-8") as stream:
                 return memory.decide(json.load(stream)), 0
@@ -275,12 +302,7 @@ def _dispatch(args) -> tuple[dict, int]:
         return memory.show(engine.name(args.run), engine.name(args.task)), 0
     if command == "plan":
         if args.plan_command == "validate":
-            policy = _provider_policy(args)
-            config = _run_config(repo, args)
-            if config["execution"]["backend"] == "auto" and policy["inherit_full_access"]:
-                config["execution"]["backend"] = "native"
-            plan = _read_plan(args.file, workers=args.workers)
-            return engine.validate_plan(repo, plan, config, **policy), 0
+            return _validated_plan(repo, args)[1], 0
         from . import plan_repair
 
         if args.plan_command == "export":

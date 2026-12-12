@@ -308,16 +308,35 @@ The second command lists current project decisions. To approve a decision, the C
 
 Use revision zero for a new key and the current revision to supersede it. A stale conflicting edit reports the current revision. The decision command is an operator action. It is refused while any AWO supervisor is active in the project, so a running worker cannot promote its own report through the CLI. Worker outcome files can report findings but cannot promote them to decisions. This activity lock coordinates AWO commands; it is not an operating-system isolation boundary against a same-user process that directly edits local files.
 
-On a retry, the worker receives its own latest structured handoff. To carry knowledge into a different task or a new run, the CTO can select up to three earlier tasks and five current decisions in the consuming task's plan:
+### Preview and bound task context (0.0.14 RC2)
+
+To tie a decision to a file, add `"source_path": "AGENTS.md"` to the decision above. AWO records the tracked file's Git blob and mode at the invoking checkout's HEAD. Uncommitted edits are ignored. If the file changes or disappears at dispatch, the decision is skipped until the CTO reviews it and records a new revision with the relevant source path. Decisions without a path remain manual policy statements.
+
+For a new run, add any of these optional fields to a task. Replace the examples with files present at the plan base and IDs from your project.
 
 ```json
 {
+  "context_paths": ["src/parser.py", "tests/test_parser.py"],
+  "memory_keys": ["git/branch-policy"],
   "memory_from": [{"run": "parser-fix", "task": "parser"}],
-  "memory_keys": ["git/branch-policy"]
+  "memory_dependencies": true,
+  "context_budget_bytes": 4096
 }
 ```
 
-Each matching task contributes its most recent structured handoff. A missing record contributes no context. Use the normal plan dependencies and gates for execution ordering. Verify decisions against the current repository instructions before acting on them. Reads and dry runs can run before the database exists. Runs saved before project memory was introduced continue with their original outcome protocol on resume. AWO writes locally at dispatch and handoff without a background service. A retry imports the same attempt once.
+```bash
+awo memory preview --repo . --file plan.json --task reader
+awo memory show --repo . --run parser-review --task reader
+```
+
+The preview validates the plan and reads the plan base without starting workers or creating memory. Same-run dependencies are pending in this estimate. Dispatch recalculates against the actual worker revision. After dispatch, inspect the assignment's `context` and `context_audit` with the second command. The audit lists the base SHA, input pins, encoded size and skipped items as pairs of identifier and reason. Public run reports omit these observations.
+
+- Use up to 12 unique literal tracked files as reading hints and freshness inputs for future handoffs. Only paths, modes and blob IDs are shared. Choose stable inputs relevant to the report. Directories, links, patterns and AWO storage are excluded.
+- Select up to five decision keys and three explicit run/task references. Earlier tasks must be integrated or verified. Only their latest attempt qualifies. Without input pins, cross-run reports require an identical assignment base. With pins, all inputs must still match. This checks input identity only. Verify the actual changes and checks separately.
+- Enable `memory_dependencies` to include reports from direct dependencies in `needs`. Same-run reports require integrated or accepted evidence in the consumer's Git ancestry, including when selected explicitly. An early contract gate alone cannot release a report. Ordinary scheduling gates are unchanged.
+- Selection considers a prior recovery summary, file references, decisions, the worker's own previous handoff, dependencies, then explicit references. A retry may reuse its own observation even when the prior attempt asked a question. The UTF-8 JSON budget defaults to 8192 bytes and accepts 512 through 16384. Items that do not fit are skipped whole. Assignment instructions, checks, the local audit and provider overhead are outside this limit.
+
+AWO journals each assignment once and reuses it on interrupted import. Runs created under RC1 retain their original selection rules. Older runs without project memory retain their original outcome protocol. The SQLite pin table is created locally on the first pinned decision. No background service is required.
 
 ## Revise an existing plan
 

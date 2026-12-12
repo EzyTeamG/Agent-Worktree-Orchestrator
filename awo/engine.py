@@ -13,7 +13,7 @@ import time
 
 from . import outcome, studio_plan, worktree_slots
 
-from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, worker_input
+from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context, worker_input
 from .config import project_commit_policy
 from .provider_policy import resolve_worker_clis, validate_providers
 from .store import RunStore, public_report, timestamp
@@ -298,6 +298,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     for task in plan["tasks"]:
         task_id = name(task["id"])
         project_memory.validate_selectors(task, name)
+        if existing_run is None or existing_run.get("context_version") == 2:
+            task_context.validate(root, base_sha, task)
         required = gate_requirements.get(task_id, set())
         for phase in ("checks", *GATE_COMMANDS.values()):
             test_command_warnings.extend(_test_command_warnings(task.get(phase, []), phase, task=task_id))
@@ -442,7 +444,7 @@ def _new_state(root, plan, config, preview, models, roster):
         "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
         "work_method": preview["work_method"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
-        "project_memory": True, "outcome_protocol": 2,
+        "project_memory": True, "context_version": 2, "outcome_protocol": 2,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
