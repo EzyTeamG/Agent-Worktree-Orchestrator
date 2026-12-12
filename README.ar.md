@@ -30,6 +30,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 اطّلع على [دليل الأوامر والإعدادات](references/cli-and-configuration.md) لإعداد خطة لمشروعك وفحص فرع الدمج ونتائج الاختبارات. لاستخدام Herdr TUI، ابدأ من لوحة تديرها Herdr وتحقّق من البيئة الموروثة. راجع [دليل Herdr](references/herdr-cli.md).
 
+استخدم `awo memory show --run <run> --task <task>` لقراءة التكليف وتسليم الموظف عند انتقال المهمة بين Codex وClaude Code. [ذاكرة المشروع وأمثلة الاستخدام](references/cli-and-configuration.md#share-project-memory-between-workers)
+
 ## التثبيت في مشروع
 
 تجد مهارة AWO في الدليلين. يحتفظ AgentSkill.sh برابط الإدراج الأصلي. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)

@@ -43,6 +43,8 @@ Use the plan's `run` value in commands that take a run ID. The report records wo
 
 For the plan format, configuration, capacity, and recovery, see [CLI and configuration](references/cli-and-configuration.md). For team assignments, see [Product Studio operations](references/studio-operations.md).
 
+Use `awo memory show --run <run> --task <task>` to read a task's assignment and handoffs across Codex and Claude Code sessions. CTO-approved decisions and worker reports are stored locally in SQLite. [Project memory and examples](references/cli-and-configuration.md#share-project-memory-between-workers)
+
 ## Install the agent skill
 
 Find AWO in both skill directories. AgentSkill.sh keeps the original listing URL. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)

@@ -13,7 +13,7 @@ import time
 
 from . import studio_plan, worktree_slots
 
-from . import agents, commit_policy, git, lifecycle, recovery, staffing, worker_input
+from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, worker_input
 from .config import project_commit_policy
 from .provider_policy import resolve_worker_clis, validate_providers
 from .store import RunStore, public_report, timestamp
@@ -275,6 +275,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     else:
         layout = existing_run.get("checkout_layout", "legacy")
         checkout = existing_run["checkouts"]
+    if existing_run is None or existing_run.get("project_memory"):
+        project_memory.ProjectMemory(root).verify(base_sha)
     preview.update(checkout_directory=str(checkout), checkout_layout=layout)
     planned_branches = commit_policy.branches(config, run_id, (
         item["id"] for item in plan["tasks"] if item["mode"] == "worktree" and not studio_plan.is_qa(item, roster)
@@ -295,6 +297,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         test_command_warnings.extend(_test_command_warnings(plan.get(phase, []), phase))
     for task in plan["tasks"]:
         task_id = name(task["id"])
+        project_memory.validate_selectors(task, name)
         required = gate_requirements.get(task_id, set())
         for phase in ("checks", *GATE_COMMANDS.values()):
             test_command_warnings.extend(_test_command_warnings(task.get(phase, []), phase, task=task_id))
@@ -438,7 +441,7 @@ def _new_state(root, plan, config, preview, models, roster):
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
         "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
         "work_method": preview["work_method"],
-        "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
+        "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True, "project_memory": True,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
@@ -862,6 +865,8 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         "risk behind each added test.\n\n"
         + context + spec["prompt"]
     )
+    if state.get("project_memory"):
+        prompt += store.memory.assignment_context(store, state, task, spec, evidence, repair_sha or start_sha)
     if spec.get("repair_attempts"):
         prompt += (
             "\n\nIf a result recurs without new evidence, stop editing and report the observed check, "
@@ -890,7 +895,8 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         prompt += json.dumps(reply, ensure_ascii=False)
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
-        prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts")))
+        prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts")),
+                                            memory=bool(state.get("project_memory")))
     pending_request = task.pop("input_request", None)
     task.pop("reason", None)
     task.pop("fresh_reply_from", None)
@@ -1057,9 +1063,12 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         filename = attempt.get("outcome_file")
         permission = receipt.get("failure_kind") == "permission" and phase == "failed"
         if filename and (phase == "succeeded" or permission):
-            request, identity, evidence = worker_input.read_outcome(
+            request, identity, evidence, handoff = worker_input.read_outcome(
                 Path(task["worktree"]), filename, recovery=bool(spec.get("repair_attempts")),
+                memory=bool(state.get("project_memory")),
             )
+            if handoff:
+                store.memory.save_handoff(store, state["run"], task, handoff)
             attempt["outcome_identity"] = identity
             if evidence and phase == "succeeded":
                 attempt["recovery_evidence"] = evidence
@@ -1544,6 +1553,9 @@ def _supervise(store, state, root):
     state["status"] = "running"
     store.record(state, "supervising")
     try:
+        if state.get("project_memory"):
+            store.memory = project_memory.ProjectMemory(root)
+            store.memory.verify(state["base_sha"])
         try:
             state["status"] = _drive(store, state, root)
         except StopRequested:
