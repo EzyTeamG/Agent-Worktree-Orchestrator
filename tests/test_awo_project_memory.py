@@ -7,7 +7,7 @@ from threading import Barrier
 import unittest
 from unittest.mock import patch
 
-from awo import cli, engine, git, project_memory, worker_input
+from awo import cli, engine, git, project_memory, task_context, worker_input
 from awo.execution import native
 from awo.store import RunStore
 import test_awo_engine as fixtures
@@ -38,6 +38,103 @@ class ProjectMemoryTests(unittest.TestCase):
             result = cli.main(["memory", *args, "--repo", str(repo or self.repo)])
         self.assertEqual(result, 0)
         return json.loads(output.getvalue())
+
+    def test_context_preview_and_tracked_inputs(self):
+        task = self.fixture.task("reader", "EMP-008")
+        task.update(context_paths=["control.txt"], memory_keys=["missing"])
+        plan = self.fixture.plan("preview", [task], final_files=("reader.txt",))
+        path = self.fixture.root / "preview.json"
+        path.write_text(json.dumps(plan))
+        result = self.invoke("preview", "--file", str(path), "--task", "reader")
+        self.assertEqual(result["context"]["files"][0]["blob"], self.fixture.git("rev-parse", "HEAD:control.txt"))
+        self.assertNotIn("original", json.dumps(result))
+        self.assertEqual(result["context_audit"]["skipped"], [["missing", "missing_decision"]])
+        self.assertFalse(self.memory.folder.exists())
+        self.assertFalse(RunStore(self.memory.common, "preview").path.exists())
+        for change in ({"context_paths": ["../other"]}, {"context_paths": ["control*"]},
+                       {"context_paths": ["missing"]}, {"context_paths": ["control.txt"] * 2},
+                       {"context_budget_bytes": 511}, {"context_budget_bytes": True},
+                       {"context_budget_bytes": 16385}, {"memory_dependencies": "true"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                engine.validate_plan(self.repo, {**plan, "tasks": [{**task, **change}]}, self.fixture.config)
+
+    def test_pinned_decision_tracks_snapshot_and_revision(self):
+        proposal = {**self.decision, "source_path": "control.txt"}
+        saved = self.memory.decide(proposal)
+        self.assertEqual(saved, self.memory.decide(proposal))
+        self.assertEqual([saved], self.memory.show()["decisions"])
+        spec = {"id": "reader", "memory_keys": ["git/policy"]}
+        state = {"run": "preview", "tasks": {}}
+        self.fixture.git("commit", "--allow-empty", "-m", "Unrelated")
+        (self.repo / "control.txt").write_text("modified")
+        def preview():
+            return task_context.packet(self.memory, state, spec, {}, git.head(self.repo))
+        self.assertEqual(preview()["context"]["decisions"], [saved])
+        self.fixture.git("commit", "-am", "Change policy")
+        self.assertEqual(preview()["context"], {})
+        self.assertEqual(preview()["context_audit"]["skipped"], [["git/policy", "changed_source"]])
+        with self.assertRaisesRegex(ValueError, "revision"):
+            self.memory.decide(proposal)
+        revised = self.memory.decide({**proposal, "expected_revision": 1})
+        self.assertNotEqual(saved["pin"], revised["pin"])
+        self.assertEqual(preview()["context"]["decisions"], [revised])
+
+    def test_context_budget_keeps_whole_items_and_filters_failure_details(self):
+        self.memory.decide({**self.decision, "value": "ش" * 300})
+        self.memory.decide({**self.decision, "key": "small"})
+        spec = {"id": "worker", "memory_keys": ["git/policy", "small"], "context_budget_bytes": 512}
+        failure = {"stage": "task_check", "exit_code": 1, "stderr": "private output"}
+        state = {"run": "retry", "tasks": {"worker": {"attempts": [{"recovery": failure}]}}}
+        result = task_context.packet(self.memory, state, spec, {}, self.fixture.base)
+        used = len(task_context.encode(result["context"]).encode())
+        self.assertEqual(result["context_audit"]["bytes"], used)
+        self.assertLessEqual(used, 512)
+        self.assertIn(["git/policy", "budget"], result["context_audit"]["skipped"])
+        self.assertNotIn("private output", str(result))
+        self.assertEqual(result["context"]["prior_failures"], [{"stage": "task_check", "exit_code": 1}])
+        self.assertEqual([item["key"] for item in result["context"]["decisions"]], ["small"])
+
+    def test_dependency_requires_verified_checkout_and_current_attempt(self):
+        self.configure_worker_handoff()
+        first = self.fixture.task("first", "EMP-008")
+        first["context_paths"] = ["control.txt"]
+        second = self.fixture.task("second", "EMP-009", needs=["first"])
+        second["memory_dependencies"] = True
+        plan = self.fixture.plan("share", [first, second], final_files=("first.txt", "second.txt"))
+        result = engine.run(self.repo, plan, self.fixture.config)
+        self.assertEqual(result["status"], "accepted", result)
+        assignment = self.memory.show("share", "second")["records"][0]
+        self.assertEqual(assignment["context"]["worker_reports"][0]["task"], "first")
+        self.assertNotIn(self.handoff["completed"], json.dumps(result))
+        state = RunStore(self.memory.common, "share").load()
+        state["tasks"]["second"]["attempts"] = []  # Replay selection before the first dispatch.
+        sha = assignment["base_sha"]
+        for evidence, base in (({}, sha), (assignment["dependencies"], self.fixture.base),
+                               ({"first": {"gate": "contract_verified", "sha": sha}}, sha)):
+            packet = task_context.packet(self.memory, state, second, evidence, base)
+            self.assertNotIn("worker_reports", packet["context"])
+        state["tasks"]["first"]["attempts"].append({})
+        packet = task_context.packet(self.memory, state, second, assignment["dependencies"], sha)
+        self.assertNotIn("worker_reports", packet["context"])
+        (self.repo / "control.txt").write_text("modified")
+        self.fixture.git("commit", "-am", "Change input")
+        spec = {"id": "reader", "memory_from": [{"run": "share", "task": "first"}]}
+        packet = task_context.packet(self.memory, {"run": "later", "tasks": {}}, spec, {}, git.head(self.repo))
+        self.assertEqual(packet["context_audit"]["skipped"], [["share/first", "changed_inputs"]])
+
+    def test_legacy_assignment_keeps_original_recall_and_journal(self):
+        self.memory.decide(self.decision)
+        store = RunStore(self.memory.common, "old")
+        spec = self.fixture.task("reader", "EMP-008")
+        spec["memory_keys"] = ["git/policy"]
+        task = {**spec, "attempts": []}
+        state = {"run": "old", "plan": {}}
+        args = (store, state, task, spec, {}, self.fixture.base)
+        prompt = self.memory.assignment_context(*args)
+        self.assertIn(self.decision["value"], prompt)
+        self.assertNotIn("context_audit", self.memory.show("old", "reader")["records"][0])
+        self.memory.decide({**self.decision, "value": "Revised", "expected_revision": 1})
+        self.assertEqual(prompt, self.memory.assignment_context(*args))
 
     def test_cross_provider_handoff_uses_only_selected_project_context(self):
         linked = self.fixture.root / "linked"

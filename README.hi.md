@@ -32,6 +32,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 Codex और Claude Code के बीच काम सौंपते समय कार्य का विवरण और पिछले एजेंट की रिपोर्ट पढ़ने के लिए `awo memory show --run <run> --task <task>` चलाएँ। [प्रोजेक्ट मेमोरी और उदाहरण](references/cli-and-configuration.md#share-project-memory-between-workers)
 
+कार्य शुरू करने से पहले चुना गया संदर्भ और छोड़े गए स्रोत देखने के लिए `awo memory preview --file plan.json --task <task>` चलाएँ।
+
 Native मोड में एजेंट अपनी कार्य निर्देशिका में `awo outcome completed` चला सकता है। AWO काम दोहराए बिना एक बार रिपोर्ट सुधारने को कह सकता है। [परिणाम और पुनर्प्राप्ति](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## किसी प्रोजेक्ट में इंस्टॉल करें

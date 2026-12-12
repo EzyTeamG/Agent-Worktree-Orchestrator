@@ -45,6 +45,8 @@ For the plan format, configuration, capacity, and recovery, see [CLI and configu
 
 Use `awo memory show --run <run> --task <task>` to read a task's assignment and handoffs across Codex and Claude Code sessions. CTO-approved decisions and worker reports are stored locally in SQLite. [Project memory and examples](references/cli-and-configuration.md#share-project-memory-between-workers)
 
+Preview selected context and skipped sources before dispatch with `awo memory preview --file plan.json --task <task>`.
+
 Native workers can use `awo outcome completed` in their assigned checkout. AWO can request one reporting correction without repeating implementation. [Worker outcomes and recovery](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## Install the agent skill

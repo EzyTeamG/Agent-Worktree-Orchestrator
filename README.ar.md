@@ -32,6 +32,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 استخدم `awo memory show --run <run> --task <task>` لقراءة التكليف وتسليم الموظف عند انتقال المهمة بين Codex وClaude Code. [ذاكرة المشروع وأمثلة الاستخدام](references/cli-and-configuration.md#share-project-memory-between-workers)
 
+لمراجعة السياق المختار والمصادر المستبعدة قبل إطلاق العامل، استخدم `awo memory preview --file plan.json --task <task>`.
+
 يستطيع العامل في وضع Native استخدام `awo outcome completed` داخل مجلد مهمته. يمكن لـ AWO طلب تصحيح النتيجة مرة واحدة دون إعادة التنفيذ. [تسجيل النتائج والاسترداد](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## معاينة جولة على Herdr قبل إطلاق الوكلاء
