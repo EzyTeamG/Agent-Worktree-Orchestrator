@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
 import sqlite3
@@ -132,6 +132,24 @@ class ProjectMemoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "revision 1"):
             self.memory.decide({**self.decision, "source": "stale edit"})
         self.assertEqual(self.memory.show()["decisions"], [first])
+
+    def test_cli_decision_write_is_blocked_while_project_supervisor_is_active(self):
+        proposal = self.fixture.root / "decision.json"
+        proposal.write_text(json.dumps(self.decision), encoding="utf-8")
+        store = RunStore(self.memory.common, "active-worker")
+        error = io.StringIO()
+
+        # A worker invoking the public CLI shares the project's active-run lock.
+        with store.supervisor(create=True):
+            with redirect_stderr(error):
+                result = cli.main(["memory", "decide", "--file", str(proposal), "--repo", str(self.repo)])
+            self.assertEqual(result, 1)
+            self.assertIn("while an AWO run is active", error.getvalue())
+            self.assertEqual(self.memory.show(), {"decisions": []})
+            self.assertFalse(self.memory.path.exists())
+
+        self.assertEqual(self.invoke("decide", "--file", str(proposal))["revision"], 1)
+        self.assertEqual(self.memory.show()["decisions"][0]["key"], self.decision["key"])
 
     def test_preview_preserves_disk_and_foreign_database(self):
         task = self.fixture.task("preview", "EMP-008")

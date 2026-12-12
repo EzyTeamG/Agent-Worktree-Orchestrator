@@ -8,7 +8,7 @@ import sqlite3
 import stat
 
 from . import git
-from .store import replace_json
+from .store import project_lock, replace_json
 
 APPLICATION_ID = 0x41574F31  # AWO1
 
@@ -151,14 +151,15 @@ class ProjectMemory:
         if (not isinstance(key, str) or not KEY.fullmatch(key) or type(expected) is not int or expected < 0
                 or any(not isinstance(s, str) or not s.strip() or len(s) > 1000 for s in (value, source))):
             raise ValueError("Invalid decision key, text, source or revision.")
-        with self.connect(write=True) as db:
-            current = db.execute("SELECT * FROM decisions WHERE key=? ORDER BY revision DESC LIMIT 1", (key,)).fetchone()
-            revision = current["revision"] if current else 0
-            if revision == expected + 1 and (current["value"], current["source"]) == (value, source):
-                return dict(current)
-            if revision != expected:
-                raise ValueError(f"Decision {key} is at revision {revision}. Read it before revising.")
-            db.execute("INSERT INTO decisions VALUES (?, ?, ?, ?)", (key, revision + 1, value, source))
+        with project_lock(self.common, exclusive=True):
+            with self.connect(write=True) as db:
+                current = db.execute("SELECT * FROM decisions WHERE key=? ORDER BY revision DESC LIMIT 1", (key,)).fetchone()
+                revision = current["revision"] if current else 0
+                if revision == expected + 1 and (current["value"], current["source"]) == (value, source):
+                    return dict(current)
+                if revision != expected:
+                    raise ValueError(f"Decision {key} is at revision {revision}. Read it before revising.")
+                db.execute("INSERT INTO decisions VALUES (?, ?, ?, ?)", (key, revision + 1, value, source))
         return {"key": key, "revision": revision + 1, "value": value, "source": source}
 
     def show(self, run=None, task=None):

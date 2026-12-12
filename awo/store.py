@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import fcntl
 import json
 import os
+import stat
 from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
@@ -26,8 +27,32 @@ def replace_json(path, value):
             Path(temp.name).unlink(missing_ok=True)
 
 
+@contextmanager
+def project_lock(common, *, exclusive=False):
+    """Coordinate project decision writes with all active AWO supervisors."""
+    folder = common / "agent-worktree-orchestrator"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not stat.S_ISDIR(folder.lstat().st_mode):
+        raise ValueError("AWO project state must be a real directory.")
+    path = folder / "project.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Unsafe AWO project lock file.")
+        operation = fcntl.LOCK_EX | fcntl.LOCK_NB if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, operation)
+        except BlockingIOError as exc:
+            raise RuntimeError("Cannot record project decisions while an AWO run is active. Retry after it exits.") from exc
+        yield
+    finally:
+        os.close(fd)
+
+
 class RunStore:
     def __init__(self, common, run_id):
+        self.common = common
         self.path = common / "agent-worktree-orchestrator" / "runs" / run_id
         self.state_file = self.path / "state.json"
         self.stop_file = self.path / "stop-requested"
@@ -55,15 +80,16 @@ class RunStore:
             self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not self.path.is_dir():
             raise ValueError(f"Unknown run: {self.path.name}")
-        fd = os.open(self.path / "supervisor.lock", os.O_CREAT | os.O_RDWR, 0o600)
-        try:
+        with project_lock(self.common):
+            fd = os.open(self.path / "supervisor.lock", os.O_CREAT | os.O_RDWR, 0o600)
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise RuntimeError("This run already has an active supervisor.") from exc
-            yield
-        finally:
-            os.close(fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise RuntimeError("This run already has an active supervisor.") from exc
+                yield
+            finally:
+                os.close(fd)
 
     def request_stop(self):
         fd = os.open(self.stop_file, os.O_CREAT | os.O_WRONLY, 0o600)

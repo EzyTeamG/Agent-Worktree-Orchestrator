@@ -306,7 +306,7 @@ The second command lists current project decisions. To approve a decision, the C
 {"key":"git/branch-policy","value":"Worker commits require an approved branch.","source":"AGENTS.md, Git policy section at f24c1ad","expected_revision":0}
 ```
 
-Use revision zero for a new key and the current revision to supersede it. A stale conflicting edit reports the current revision. The decision command is an operator action. Worker outcome files can report findings but cannot promote them to decisions. As with the other local CLI commands, the host user's permissions govern access.
+Use revision zero for a new key and the current revision to supersede it. A stale conflicting edit reports the current revision. The decision command is an operator action. It is refused while any AWO supervisor is active in the project, so a running worker cannot promote its own report through the CLI. Worker outcome files can report findings but cannot promote them to decisions. This activity lock coordinates AWO commands; it is not an operating-system isolation boundary against a same-user process that directly edits local files.
 
 On a retry, the worker receives its own latest structured handoff. To carry knowledge into a different task or a new run, the CTO can select up to three earlier tasks and five current decisions in the consuming task's plan:
 
