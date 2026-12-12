@@ -161,7 +161,9 @@ def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str, 
     with (job / "launch.claim").open("x", encoding="utf-8"):
         pass
 
-    env = {key: value for key, value in os.environ.items() if not key.startswith("HERDR_")}
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("HERDR_", "AWO_OUTCOME_"))}
+    if outcome_file:
+        env.update(AWO_OUTCOME_FILE=outcome_file, AWO_OUTCOME_ROOT=str(cwd.resolve()), AWO_OUTCOME_JOB=str(job))
     try:
         worker = subprocess.Popen(
             _launcher_command(job),

@@ -159,6 +159,11 @@ def public_report(state):
         "planned_seats": len({task["seat"] for task in tasks}),
         "worker_attempt_seats": len({task["seat"] for task in workers if task["attempts"]}),
         "worker_attempts": len(attempts),
+        "outcome_corrections": sum("correction_from" in a for task in workers for a in task["attempts"]),
+        "outcome_corrections_completed": sum(
+            "correction_from" in a and a.get("outcome_diagnostic") == "completed"
+            for task in workers for a in task["attempts"]
+        ),
         "observed_worker_attempts": sum(bool(receipt) for receipt in attempts),
         "qa_evaluation_seats": len({task["seat"] for task in tasks if task["qa"] and task["status"] in {"verified", "failed"}}),
         "planned_dependency_edges": sum(len(task["needs"]) for task in planned_tasks) if planned_tasks is not None else None,

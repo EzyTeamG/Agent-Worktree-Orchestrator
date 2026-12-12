@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from . import studio_plan, worktree_slots
+from . import outcome, studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, worker_input
 from .config import project_commit_policy
@@ -441,7 +441,8 @@ def _new_state(root, plan, config, preview, models, roster):
         "lead_provider": preview["lead_provider"], "allow_mixed_providers": preview["allow_mixed_providers"],
         "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
         "work_method": preview["work_method"],
-        "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True, "project_memory": True,
+        "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
+        "project_memory": True, "outcome_protocol": 2,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
@@ -890,13 +891,28 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
                 attempt["resumed_reply_from"] = previous["job"]
         elif reply is None and previous_receipt.get("status") == "cancelled":
             session = previous_receipt.get("session_id")
-    if reply is not None:
+    if task.get("pending_correction"):
+        attempt["correction_from"] = len(task["attempts"])
+        attempt["correction_fingerprint"] = task.pop("pending_correction")
+        attempt.pop("resumed_reply_from", None)
+        prompt = outcome.correction_prompt(branch, previous)
+    elif reply is not None:
         prompt += "\n\nContinue the same assignment with this operator response. It does not change your access or scope.\n"
         prompt += json.dumps(reply, ensure_ascii=False)
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
         prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts")),
                                             memory=bool(state.get("project_memory")))
+        if state.get("outcome_protocol"):
+            attempt["prior_outcomes"] = sorted(outcome.files(path))
+            if state["backend"] == "native":
+                prompt += (
+                    "When shell use is allowed and AWO_OUTCOME_FILE and the awo CLI are available, "
+                    "prefer awo outcome completed or awo outcome waiting-input --question '...' "
+                    "instead of typing a filename. Supply --handoff with the handoff JSON object. "
+                    "For choices, permission requests or recovery evidence use the assigned file directly. "
+                    "Use only one reporting method. Never request additional access to report.\n"
+                )
     pending_request = task.pop("input_request", None)
     task.pop("reason", None)
     task.pop("fresh_reply_from", None)
@@ -1067,8 +1083,13 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
                 Path(task["worktree"]), filename, recovery=bool(spec.get("repair_attempts")),
                 memory=bool(state.get("project_memory")),
             )
-            if handoff:
-                store.memory.save_handoff(store, state["run"], task, handoff)
+            path = Path(task["worktree"])
+            if state.get("outcome_protocol") and not permission:
+                if request and request["kind"] == "unclassified":
+                    attempt["outcome_diagnostic"] = outcome.diagnose(path, task, attempt, identity)
+                elif not request and outcome.files(path) - {filename}:
+                    attempt["outcome_diagnostic"] = "outcome_ambiguous"
+                    request = {"kind": "unclassified", "question": "Conflicting outcome files require review."}
             attempt["outcome_identity"] = identity
             if evidence and phase == "succeeded":
                 attempt["recovery_evidence"] = evidence
@@ -1076,25 +1097,58 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
                 request = {"kind": "permission",
                            "question": "The provider denied an action. Resolve permissions in the provider, "
                                        "or give the worker an instruction that fits the current scope."}
-            if request and request["kind"] == "unclassified":
+            if request and request["kind"] == "unclassified" and not identity:
                 excerpt = receipt.get("final_response")
                 if state["backend"] == "herdr":
                     excerpt = adapter.visible_outcome(job, binary=options["binary"], receipt=receipt)
-                if excerpt:
+                if excerpt and excerpt.rstrip().endswith(("?", "؟", "？")):
+                    attempt["possible_question"] = True
+                if excerpt and (not state.get("outcome_protocol") or attempt.get("possible_question")):
                     request["question"] = excerpt
             if request and state["backend"] == "herdr":
                 request.update({field: receipt[field] for field in ("name", "workspace_id", "pane_id")
                                 if field in receipt})
+            if not request and state.get("outcome_protocol"):
+                attempt["outcome_diagnostic"] = "completed"
+            if request and request["kind"] != "unclassified":
+                attempt["outcome_diagnostic"] = {
+                    "permission": "permission_required", "blocked": "worker_blocked", "failed": "worker_failed",
+                }.get(request["kind"], "worker_question")
+            if "correction_from" in attempt:
+                if outcome.fingerprint(path, filename) != attempt["correction_fingerprint"]:
+                    attempt["outcome_diagnostic"] = "correction_changed_worktree"
+                    request = {"kind": "unclassified", "question": "Project changes during outcome correction require review."}
+            if handoff and not permission and (not request or request["kind"] != "unclassified"):
+                store.memory.save_handoff(store, state["run"], task, handoff)
             attempt["outcome_request"] = request
         store.write_progress(state, task, "settling")
     if "outcome_identity" in attempt:
         worker_input.remove_outcome(Path(task["worktree"]), attempt["outcome_file"], attempt["outcome_identity"])
         if request := attempt.get("outcome_request"):
+            if request["kind"] == "failed":
+                store.write_progress(state, task, "failed", reason=request["question"])
+                return
+            if request["kind"] == "unclassified" and outcome.can_correct(state, task, attempt):
+                task["pending_correction"] = outcome.fingerprint(
+                    Path(task["worktree"]), attempt.get("misnamed_outcome")
+                )
             _wait_for_input(store, state, task, attempt, request)
             return
+    if "correction_from" in attempt and phase in ("failed", "cancelled"):
+        _wait_for_input(store, state, task, attempt, {
+            "kind": "unclassified", "question": "Outcome correction failed. Review the preserved worker checkout."
+        })
+        return
     task.pop("input_request", None)
     if phase == "succeeded":
         _sync_herdr_label(store, state, task)
+        if "correction_from" in attempt and not task.get("result_sha") and (
+            outcome.fingerprint(Path(task["worktree"])) != attempt["correction_fingerprint"]
+        ):
+            _wait_for_input(store, state, task, attempt, {
+                "kind": "unclassified", "question": "Checkout changed after correction. Review before continuing."
+            })
+            return
         if stopping:
             # Preserve complete worker output for integration on explicit resume.
             return
@@ -1340,6 +1394,15 @@ def _drive(store, state, repo):
                     waits[task_id] = {"code": "worker_input", "message": "Waiting for an answer in the verified worker pane."}
                     continue
                 reply = worker_input.load_reply(Path(task["attempts"][-1]["job"]))
+                if task.get("pending_correction"):
+                    previous = task["attempts"][-1]
+                    current = outcome.fingerprint(Path(task["worktree"]), previous.get("misnamed_outcome"))
+                    if current == task["pending_correction"]:
+                        reply = {"correction": True}
+                    else:
+                        task.pop("pending_correction")
+                        task["reason"] = "Checkout changed before outcome correction. Review before continuing."
+                        store.save(state)
                 if reply is None:
                     waits[task_id] = {"code": "worker_input", "message": "Waiting for an answer to the worker's request."}
                     continue
@@ -1649,6 +1712,8 @@ def answer(repo, run_id, task_id, *, text=None, choice=None, request_id=None):
     store = RunStore(common, name(run_id))
     task = store.load()["tasks"].get(name(task_id))
     request = task.get("input_request") if task and task["status"] == "waiting_input" else None
+    if task and task.get("pending_correction"):
+        raise ValueError("Outcome correction pending. Resume supervision before answering.")
     if not request or (request_id is not None and request_id != request["id"]):
         raise ValueError("No matching current worker request. Check the run report.")
     body = worker_input.resolve_reply(request, text, choice)

@@ -58,6 +58,18 @@ def _identity(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
 
+def valid_handoff(value):
+    return (isinstance(value, dict) and value.keys() == {"completed", "checks", "remaining", "reference"}
+            and all(_valid_text(item, 500) for item in value.values()))
+
+
+def _unique_object(pairs):
+    obj = dict(pairs)
+    if len(pairs) != len(obj):
+        raise ValueError("Duplicate field in worker outcome.")
+    return obj
+
+
 def read_outcome(checkout, filename, *, recovery=False, memory=False):
     """Read the assigned sidecar and return its request, identity, and optional evidence."""
     path = _outcome_path(checkout, filename)
@@ -75,7 +87,7 @@ def read_outcome(checkout, filename, *, recovery=False, memory=False):
         content = stream.read(_LIMIT + 1)
     identity = _identity(info)
     try:
-        outcome = json.loads(content) if len(content) <= _LIMIT else None
+        outcome = json.loads(content, object_pairs_hook=_unique_object) if len(content) <= _LIMIT else None
     except (ValueError, RecursionError):
         outcome = None
     handoff = None
@@ -83,8 +95,7 @@ def read_outcome(checkout, filename, *, recovery=False, memory=False):
         return fallback, identity, None, None
     if memory and "handoff" in outcome:
         handoff = outcome.pop("handoff")
-        if (not isinstance(handoff, dict) or handoff.keys() != {"completed", "checks", "remaining", "reference"}
-                or not all(_valid_text(value, 500) for value in handoff.values())):
+        if not valid_handoff(handoff):
             return {**fallback, "question": "Invalid handoff. Provide the four required short text fields."}, identity, None, None
     if outcome == {"status": "completed"}:
         return None, identity, None, handoff
@@ -94,6 +105,9 @@ def read_outcome(checkout, filename, *, recovery=False, memory=False):
                 and all(_valid_text(value, 400) for value in evidence.values())):
             return None, identity, {**evidence, "source": "worker_reported"}, handoff
         return None, identity, None, handoff
+    if (outcome.keys() == {"status", "reason"} and outcome["status"] in ("blocked", "failed")
+            and _valid_text(outcome["reason"], 2000)):
+        return {"kind": outcome["status"], "question": outcome["reason"]}, identity, None, handoff
     kind = outcome.get("kind")
     question = outcome.get("question")
     if (outcome.get("status") != "waiting_input" or kind not in ("text", "choice", "permission")

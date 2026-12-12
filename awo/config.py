@@ -36,6 +36,7 @@ DEFAULTS = {
         "poll_seconds": 1,
         "timeout_seconds": 900,
         "max_transient_retries": 0,
+        "outcome_retries": 1,
         "retry_backoff_seconds": 10,
     },
     "herdr": {"binary": "herdr", "startup_timeout_seconds": 30, "request_timeout_seconds": 5},
@@ -122,6 +123,8 @@ def _validated(field, value, directory):
         raise ValueError("must be a provider model name, alias, or empty string")
     if field in ("capacity.max_worktrees", "capacity.initial_parallelism"):
         return _integer(value, 1, 50)
+    if field == "supervision.outcome_retries":
+        return _integer(value, 0, 1)
     if field == "supervision.max_transient_retries":
         return _integer(value, 0, 10)
     return _number(value, allow_zero=field in (

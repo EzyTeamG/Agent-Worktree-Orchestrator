@@ -92,6 +92,13 @@ def make_parser() -> argparse.ArgumentParser:
     repair.add_argument("--expect-revision", type=int, required=True, metavar="N", help="Revision from plan export")
     repair.add_argument("--apply", action="store_true", help="Apply at a supervisor checkpoint instead of previewing")
 
+    report = commands.add_parser("outcome", help="Record the assigned Native worker outcome once")
+    _add_repo(report)
+    report.add_argument("result", choices=("completed", "waiting-input", "blocked", "failed"))
+    report.add_argument("--question")
+    report.add_argument("--reason")
+    report.add_argument("--handoff", type=json.loads, help="Optional JSON object with four handoff fields")
+
     memory = commands.add_parser("memory", help="Read project memory or record a CTO decision")
     memory_commands = memory.add_subparsers(dest="memory_command", required=True)
     show = memory_commands.add_parser("show", help="Show current decisions or one task's assignments and handoffs")
@@ -237,6 +244,10 @@ def _doctor(repo: Path, config: dict, lead_provider=None) -> dict:
 def _dispatch(args) -> tuple[dict, int]:
     repo = _repo_root(args.repo)
     command = args.command
+    if command == "outcome":
+        from .outcome import publish
+
+        return publish(repo, args.result, question=args.question, reason=args.reason, handoff=args.handoff), 0
     if command == "doctor":
         result = _doctor(repo, _run_config(repo, args), detect_lead_provider(args.lead_provider))
         return result, int(not result["ok"])
