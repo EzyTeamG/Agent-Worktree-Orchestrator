@@ -43,6 +43,10 @@ Use the plan's `run` value in commands that take a run ID. The report records wo
 
 For the plan format, configuration, capacity, and recovery, see [CLI and configuration](references/cli-and-configuration.md). For team assignments, see [Product Studio operations](references/studio-operations.md).
 
+Use `awo memory show --run <run> --task <task>` to read a task's assignment and handoffs across Codex and Claude Code sessions. CTO-approved decisions and worker reports are stored locally in SQLite. [Project memory and examples](references/cli-and-configuration.md#share-project-memory-between-workers)
+
+Native workers can use `awo outcome completed` in their assigned checkout. AWO can request one reporting correction without repeating implementation. [Worker outcomes and recovery](references/cli-and-configuration.md#report-a-worker-outcome)
+
 ## Install the agent skill
 
 Find AWO in both skill directories. AgentSkill.sh keeps the original listing URL. [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
@@ -102,16 +106,58 @@ python3 scripts/migrate_skill.py --repo /path/to/project --scope project
 
 Use `--scope global` for user-wide copies. The migration runs locally, archives the retired skill folders outside discovery, and backs up managed instruction changes. The updater shipped in release `0.0.5` selects the old skill ID, so use the migration command for that installation.
 
-## Optional Herdr TUI backend
+## Preview a run on Herdr
 
-From an existing Herdr TUI pane, check the source workspace in a dry run. Select `--backend herdr` when the run must use Herdr, or pass `--herdr-source-workspace ID` to choose a verified primary workspace.
+### Check the installed CLI
+
+From the target Git checkout in a Herdr TUI pane, run:
 
 ```bash
-python3 -m awo doctor --repo . --backend herdr
-python3 -m awo run --repo . --plan /path/to/plan.json --backend herdr --dry-run
+command -v awo
+awo --version
+awo doctor --repo . --backend herdr
 ```
 
-The adapter uses the environment and socket inherited from Herdr TUI. Start the lead inside Herdr to use this backend. Check the [Herdr CLI guide](references/herdr-cli.md) for prerequisites and recovery or [worktree placement](references/herdr-worktrees.md#confirm-project-grouping) for sidebar grouping.
+Check that `doctor` reports `ok: true` and `backend: herdr`. If `awo` works but `python3 -m awo` reports `No module named awo`, use the installed `awo` command. For a Python console script, `head -n 1 "$(command -v awo)"` shows its interpreter, which may belong to a virtual environment or a tool manager such as uv. If the CLI is missing, [install it in a Python environment](#run-from-a-terminal). Updating the agent skill with Skills CLI is a separate step from installing the Python CLI.
+
+### Find and verify the plan
+
+Use the CTO's JSON plan for the current task. If you know the run ID, search from the target checkout. Replace `my-run` with your run ID. If you do not know the run ID, use the pattern `"worktree_limit"\s*:` to list candidate plans. The search includes ignored plan directories and skips Git metadata, generated AWO worktrees, and common build directories.
+
+```bash
+rg -l --hidden --no-ignore -g '*.json' \
+  -g '!.git/**' -g '!.awo/worktrees/**' -g '!**/build/**' -g '!**/node_modules/**' \
+  '"run"\s*:\s*"my-run"' .
+```
+
+Review the plan's task IDs, prompts, and checks. A diagnostic report can mention the run ID, so confirm that the file contains the plan's top-level `run`, `worktree_limit`, and `tasks` fields. The path below is an example.
+
+```bash
+plan=./review/my-run.json
+jq '{run, goal, worktree_limit, tasks: [.tasks[] | {id, title}]}' "$plan"
+awo plan validate --repo . --file "$plan"
+```
+
+If the run may already exist, use `awo status --repo .` or `awo status --repo . --run my-run`. `awo plan export --repo . --run my-run` displays the saved plan for a recorded run. `Unknown run` means AWO has no saved record for that ID in the current repository. A plan file can exist before a run has been started. Use the [recovery workflow](references/cli-and-configuration.md#inspect-and-recover-a-run) for an existing run.
+
+### Review the dry-run output
+
+```bash
+awo run --repo . --plan "$plan" --backend herdr --dry-run
+```
+
+Run it as your normal user inside Herdr. The dry run creates no worktrees and dispatches no workers. Use `--herdr-source-workspace ID` when you need to select a verified primary workspace explicitly.
+
+| Preview field | What to verify |
+| --- | --- |
+| `dry_run` and `backend` | Expect `true` and `herdr`. |
+| `herdr_placement.source_workspace_id` and `herdr_placement.source_checkout_path` | Confirm the CTO's source workspace and project checkout. Review any placement warnings. |
+| `checkout_directory` and `checkout_layout` | Compare the proposed worker checkout root with the project's instructions. New runs with a primary checkout normally use `.awo/worktrees/<run>/`. Use `git worktree list --porcelain` to inspect existing Git worktrees. |
+| `commit_policy` | Check the active policy source, the planned worker and candidate branches, and any conflicts. Active Git hooks are exercised by actual Git commits. |
+| `worker_access` and `providers` | Check the planned provider and permission mode. `provider-managed` describes the Herdr adapter's policy. To verify a running worker's effective permissions, inspect its actual session. |
+| `dispatch_preview` | Review the first wave, waiting tasks and their gates, warnings, and existing reservations. |
+
+Keep `--dry-run` if the proposed checkout root, branches, or permission policy conflicts with project instructions. If the task requires an existing approved Herdr-linked worktree, verify that worktree and follow the project's approved workflow. Inspect [Herdr setup and recovery](references/herdr-cli.md), [checkout placement](references/cli-and-configuration.md#locate-the-runs-worktrees), and [permission modes](references/cli-and-configuration.md#inherit-verified-lead-permissions).
 
 ## References and support
 

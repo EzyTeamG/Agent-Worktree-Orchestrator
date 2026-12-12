@@ -13,6 +13,8 @@ SCRIPT = ROOT / "scripts" / "eval_cto_planning.py"
 
 class CtoPlanningEvaluationTests(unittest.TestCase):
     def test_dry_run_records_both_arms_and_summarizes_audited_pair(self):
+        worktrees = ["git", "-C", str(ROOT), "worktree", "list", "--porcelain", "-z"]
+        before = subprocess.check_output(worktrees)
         commit = subprocess.check_output(
             ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
         ).strip()
@@ -91,9 +93,7 @@ class CtoPlanningEvaluationTests(unittest.TestCase):
             self.assertEqual(result["current"]["missed_constraints"], 0)
             self.assertEqual(result["two-stage"]["unsupported_decisions"], 0)
             self.assertIsNone(result["current"]["reported_cost_usd"])
-            self.assertEqual(len(subprocess.check_output(
-                ["git", "-C", str(ROOT), "worktree", "list", "--porcelain"], text=True
-            ).split("worktree ")) - 1, 1)
+            self.assertEqual(subprocess.check_output(worktrees), before)
 
 
 if __name__ == "__main__":

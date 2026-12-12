@@ -45,6 +45,7 @@ max_checkout_disk_gib = 0
 poll_seconds = 1
 timeout_seconds = 900
 max_transient_retries = 0
+outcome_retries = 1
 retry_backoff_seconds = 10
 
 [herdr]
@@ -272,6 +273,52 @@ Use `stop` to request cancellation and check the resulting status. Native cancel
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
 
+## Share project memory between workers
+
+A new run records each implementation assignment as `task.json` and each structured worker handoff as a separate `update.json`. The supervisor keeps the originals under `<git-common-dir>/agent-worktree-orchestrator/runs/<run>/memory/<task>/<attempt>/`. It imports them into `.awo/memory/project.sqlite3` in the primary checkout. All linked worktrees use the same database. A linked checkout of a bare repository uses `<git-common-dir>/agent-worktree-orchestrator/memory/`. The supervisor adds the project directory to Git's local excludes when creating the database. It preserves tracked files at that path by rejecting the collision.
+
+The worker gets the assignment path and selected context in its prompt. It writes its handoff inside the usual outcome JSON in its own checkout. For example:
+
+```json
+{
+  "status": "completed",
+  "handoff": {
+    "completed": "Added the empty-value case to the parser.",
+    "checks": "Ran the focused parser test successfully.",
+    "remaining": "Run the integration check on the candidate.",
+    "reference": "tests/test_parser.py"
+  }
+}
+```
+
+Each handoff field accepts up to 500 characters. A worker may include the same object when asking for input. The existing minimal completed outcome is still valid. Run status and QA receipts remain authoritative for execution and verification. Worker reports are attributed observations. Keep secrets and raw conversations out of assignments, decisions and handoffs.
+
+Read the resulting documents as JSON from any linked checkout:
+
+```bash
+awo memory show --run parser-fix --task parser
+awo memory show
+```
+
+The second command lists current project decisions. To approve a decision, the CTO checks the current project policy, then passes a JSON file to `awo memory decide --file decision.json`:
+
+```json
+{"key":"git/branch-policy","value":"Worker commits require an approved branch.","source":"AGENTS.md, Git policy section at f24c1ad","expected_revision":0}
+```
+
+Use revision zero for a new key and the current revision to supersede it. A stale conflicting edit reports the current revision. The decision command is an operator action. It is refused while any AWO supervisor is active in the project, so a running worker cannot promote its own report through the CLI. Worker outcome files can report findings but cannot promote them to decisions. This activity lock coordinates AWO commands; it is not an operating-system isolation boundary against a same-user process that directly edits local files.
+
+On a retry, the worker receives its own latest structured handoff. To carry knowledge into a different task or a new run, the CTO can select up to three earlier tasks and five current decisions in the consuming task's plan:
+
+```json
+{
+  "memory_from": [{"run": "parser-fix", "task": "parser"}],
+  "memory_keys": ["git/branch-policy"]
+}
+```
+
+Each matching task contributes its most recent structured handoff. A missing record contributes no context. Use the normal plan dependencies and gates for execution ordering. Verify decisions against the current repository instructions before acting on them. Reads and dry runs can run before the database exists. Runs saved before project memory was introduced continue with their original outcome protocol on resume. AWO writes locally at dispatch and handoff without a background service. A retry imports the same attempt once.
+
 ## Revise an existing plan
 
 ```bash
@@ -280,6 +327,41 @@ awo plan repair --repo . --run my-run --file revised.json --expect-revision 1
 ```
 
 Copy the exported `plan` object into the input file and use the exported `revision` in the command. The repair previews by default. Add `--apply` when the CEO authorizes the change and the supervisor lock is available. Change `worker_limit` to adjust concurrency or raise `worktree_limit` up to the run's configured cap. A lower worker limit takes effect as existing workers finish. The revision preserves the run base, permissions, assigned worktrees, started assignments, and required checks. Resume separately to execute the revised work. [CEO plan repair procedure](orchestration.md#repair-the-current-project-plan-and-goal)
+
+## Report a worker outcome
+
+For new runs, an authorized Native worker can report from its assigned checkout without copying a random filename. Choose **one** command per attempt. These commands require the active worker environment. AWO verifies the checkout, job, current attempt and assigned destination, and refuses to overwrite a report.
+
+```bash
+awo outcome completed --handoff '{"completed":"Added migration","checks":"Unit tests passed","remaining":"Final QA","reference":"migration.py"}'
+awo outcome waiting-input --question "Which schema version should I support?"
+awo outcome blocked --reason "The target schema is unavailable."
+awo outcome failed --reason "The migration could not be applied."
+```
+
+A minimal `awo outcome completed` also works. Completion starts normal collection and checks. A blocked report preserves the checkout for input. A failed report ends the task without integration. Handoffs are optional worker observations in [project memory](#share-project-memory-between-workers).
+
+If the shell, worker environment or CLI is unavailable, use the exact JSON filename printed in the assignment. Herdr workers use this file. Keep it untracked. Write one JSON object such as `{"status":"completed"}`. Use the file for choices, permission requests and guided repair evidence. Never request more access just to report. Never copy a result from an earlier turn.
+
+### Diagnose and correct a missing report
+
+Look at the latest attempt in `awo report --repo . --run my-run`. The provider receipt describes process completion. The separate `outcome_diagnostic` describes the report.
+
+| Diagnostic | Action |
+| --- | --- |
+| `outcome_missing`, `outcome_invalid` | Check the worker checkout and the exact JSON contract. |
+| `outcome_mismatch` | Inspect unexpected filenames. AWO never accepts another file by similarity. |
+| `outcome_stale`, `outcome_ambiguous` | Review old or conflicting reports manually. |
+| `correction_changed_worktree` | Inspect the preserved changes before replying. |
+| `worker_question`, `worker_blocked`, `permission_required` | Review the request and use the authorized reply channel. |
+| `worker_failed` | Inspect the failure and retained checkout. |
+| `completed` | Review the integration and final QA evidence separately. |
+
+By default AWO can request one additional reporting turn per task after a successful worker exit. This costs provider usage and has its own timeout. Set `[supervision]` → `outcome_retries = 0` before starting a run to disable it. This budget is separate from provider retries and task repairs. The report counts these turns in `metrics.outcome_corrections` and successful completion reports in `metrics.outcome_corrections_completed`.
+
+Correction requires a recorded scoped Native session or a verified continuation of the same Herdr worker. It covers missing or malformed JSON and a single newly created untracked report with two adjacent characters swapped. The worker must confirm its prior result under the fresh attempt name and resolve its own typo. The supervisor never promotes or removes a near match itself. AWO asks for metadata only and checks HEAD, the index, tracked changes and nonignored untracked files before collection. This check detects changes at the boundaries and does not sandbox filesystem access. Ignored files are outside its scope.
+
+Explicit requests, apparent final questions, ambiguous reports and full-access Native turns require review. A second failed report does not start a correction loop. Runs created before 0.0.14 keep their existing protocol. Do not rename old artifacts to resume them.
 
 ## Handle worker input
 

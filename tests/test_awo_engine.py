@@ -272,7 +272,7 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
         self.assertEqual(result["cleanup"]["qa-checkout"]["status"], "removed")
         self.assertEqual(self.git("status", "--porcelain", "-uall"), "?? .awo/staffing.json")
         self.assertEqual(exclude.read_text(encoding="utf-8"),
-                         "# existing local rule\n/local-cache/\n/.awo/worktrees/\n")
+                         "# existing local rule\n/local-cache/\n/.awo/worktrees/\n/.awo/memory/\n")
 
     def test_worktree_layout_refuses_symlink_and_tracked_collision(self):
         target = self.root / "external"
@@ -303,7 +303,15 @@ print(json.dumps(engine.run(repo, plan, config, **authorization)))
         plan = self.plan("old-path", [self.task(task, "EMP-008")], final_files=(f"{task}.txt",))
         root, common = git.layout(self.repo)
         legacy = git.legacy_checkout_parent(root, common) / plan["run"]
-        with patch.object(git, "checkout_placement", return_value=("legacy", legacy)):
+        new_state = engine._new_state
+
+        def legacy_state(*args):
+            state = new_state(*args)
+            state.pop("project_memory")
+            return state
+
+        with (patch.object(git, "checkout_placement", return_value=("legacy", legacy)),
+              patch.object(engine, "_new_state", side_effect=legacy_state)):
             waiting = engine.run(self.repo, plan, self.config)
         self.assertEqual(waiting["status"], "waiting_input", waiting)
         store = RunStore(common, plan["run"])

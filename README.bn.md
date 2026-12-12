@@ -30,6 +30,10 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 নিজের প্রকল্পের প্ল্যান, ইন্টিগ্রেশন ব্রাঞ্চ ও পরীক্ষার ফল যাচাই করতে [CLI ও কনফিগারেশন নির্দেশিকা](references/cli-and-configuration.md) দেখুন। Herdr TUI ব্যবহার করলে Herdr-এর একটি পেন থেকে শুরু করে সেখানকার এনভায়রনমেন্ট যাচাই করুন। [Herdr নির্দেশিকা](references/herdr-cli.md)
 
+Codex ও Claude Code সেশনের মধ্যে কাজ হস্তান্তরের সময় দায়িত্ব ও কর্মীর প্রতিবেদন পড়তে `awo memory show --run <run> --task <task>` ব্যবহার করুন। [প্রকল্পের মেমরি ও উদাহরণ](references/cli-and-configuration.md#share-project-memory-between-workers)
+
+Native মোডে কর্মী তার নির্ধারিত ডিরেক্টরিতে `awo outcome completed` চালাতে পারে। কাজটি আবার না করে AWO একবার ফলাফল সংশোধনের অনুরোধ করতে পারে। [ফলাফল ও পুনরুদ্ধার](references/cli-and-configuration.md#report-a-worker-outcome)
+
 ## কোনো প্রকল্পে ইনস্টল করুন
 
 দুটি স্কিল ডিরেক্টরিতেই AWO পাওয়া যায়। AgentSkill.sh তালিকার পুরোনো ঠিকানাটি রেখেছে। [Skills.sh](https://www.skills.sh/ezyteamg/agent-worktree-orchestrator/agent-worktree-orchestrator) · [AgentSkill.sh](https://agentskill.sh/@ezyteamg/herdr-worktree-orchestrator)
