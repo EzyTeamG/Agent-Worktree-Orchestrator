@@ -95,7 +95,7 @@ class CliTests(unittest.TestCase):
     def test_native_doctor_skips_herdr_in_a_herdr_session(self):
         self.local_config.write_text('[execution]\nbackend = "auto"\n', encoding="utf-8")
         execution = types.ModuleType("awo.execution")
-        execution.native = types.SimpleNamespace(supported=lambda: True)
+        execution.native = types.SimpleNamespace(supervision_checks=lambda: {"linux": True})
         with (patch.dict("os.environ", {"HERDR_ENV": "1"}),
               patch.dict("sys.modules", {"awo.execution": execution}),
               patch.object(cli, "_herdr_capability") as herdr,
@@ -105,6 +105,7 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual((code, errors), (0, ""))
         self.assertEqual(json.loads(output)["backend"], "native")
+        self.assertTrue(json.loads(output)["checks"]["supervision"]["capabilities"]["linux"])
         herdr.assert_not_called()
 
     def test_forced_herdr_doctor_explains_missing_environment(self):

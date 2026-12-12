@@ -34,6 +34,8 @@ Usa `awo memory show --run <run> --task <task>` para consultar el encargo y lo q
 
 Revisa el contexto y las fuentes omitidas antes de iniciar la tarea con `awo memory preview --file plan.json --task <task>`.
 
+[Verifica las interfaces compartidas](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3) antes de aceptar la versión integrada.
+
 En modo Native, cada agente puede usar `awo outcome completed` en su directorio asignado. AWO puede solicitar una corrección del informe sin repetir la implementación. [Resultados y recuperación](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## Instalar en un proyecto

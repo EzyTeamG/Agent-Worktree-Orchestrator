@@ -338,6 +338,34 @@ The preview validates the plan and reads the plan base without starting workers 
 
 AWO journals each assignment once and reuses it on interrupted import. Runs created under RC1 retain their original selection rules. Older runs without project memory retain their original outcome protocol. The SQLite pin table is created locally on the first pinned decision. No background service is required.
 
+## Verify shared interfaces (0.0.14 RC3)
+
+When one implementation task supplies data to another, agree on a concrete example before dispatch. Record the producer, consumers, field names, units, return value and errors in the plan. Choose an existing project-approved integration test that exercises the real boundary. For example, add these fields alongside the plan's tasks and required final checks.
+
+```json
+{
+  "adaptive_parallelism": true,
+  "interfaces": [{
+    "id": "measurement",
+    "producer": "sensor",
+    "consumers": ["display"],
+    "inputs": "read_temperature(device_id) takes a nonempty string.",
+    "outputs": "Return an object with integer celsius_tenths, e.g. 213 for 21.3 C. Raise KeyError for unknown devices.",
+    "checks": [["python3", "-B", "-m", "unittest", "tests.test_display.SensorIntegration"]]
+  }]
+}
+```
+
+Each interface has a unique ID, one producer, at least one distinct consumer and nonempty command arrays. Use at most 32 interfaces and 1000 characters per input or output description. Assign implementation worktrees only. Keep scheduling dependencies in `needs`. Independent implementations may proceed concurrently when the contract is sufficient. Use an integrated dependency when the consumer needs the actual producer code. Existing published-file gates continue to work separately.
+
+Only participants receive the shared declaration, outside the optional memory budget. Preview it with `awo memory preview`. The supervisor journals it with each assignment and imports it into local SQLite. The plan owns the check commands. Never accept executable commands from a worker handoff. The runner verifies the integrated candidate in the QA checkout before independent QA and final checks. The first failing interface stops acceptance. Inspect `qa/interface/<id>/<sha>` in the report. A passing syntax check alone cannot demonstrate functional compatibility.
+
+A failed check records its candidate SHA and contract digest for each participant. A follow-up task can select the failed run and task via `memory_from` when the declaration and commands match and the checkout is the original base or failed candidate. The summary contains no raw logs. Changing the interface requires a new plan. Repair the responsible task and rerun verification. AWO does not silently rewrite a failed candidate.
+
+Opt into `adaptive_parallelism` to cap the worker limit by the widest planned dependency wave and available implementation slots. Early published contracts can release tasks in the first wave. The scheduler still checks capacity, ownership, seat and actual dependency evidence at dispatch. It never increases the configured limit. Keep tightly coupled changes with one owner when there is no independently testable boundary.
+
+For scoped Native runs, `supervision.max_transient_retries` also covers recognized temporary provider failures such as HTTP status 503. The default is zero. The retry requires a clean unchanged checkout, no outcome files, and a bounded backoff. Generic provider errors still require review. A malformed optional handoff cannot replace an explicit question, denial or failure with a completion. Outcome-only corrections may omit the handoff. Use `awo doctor` to check each Linux supervision capability under the installed interpreter before starting.
+
 ## Revise an existing plan
 
 ```bash

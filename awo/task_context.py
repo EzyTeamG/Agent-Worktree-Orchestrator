@@ -2,7 +2,7 @@
 
 import json
 
-from . import git, studio_plan
+from . import git, interfaces, studio_plan
 from .store import RunStore
 
 
@@ -75,6 +75,8 @@ def packet(memory, state, spec, evidence, sha):
         add("prior_failures", task, {k: failure[k] for k in
             ("stage", "sha", "failure_kind", "fingerprint", "occurrences", "exit_code") if k in failure})
 
+    if previous and previous[-1].get("retry_reason"):
+        add("prior_failures", task, {"stage": "provider", "kind": previous[-1]["retry_reason"]})
     for path in spec.get("context_paths", []):
         pin = file_pin(repo, sha, path)
         if pin:
@@ -123,6 +125,14 @@ def packet(memory, state, spec, evidence, sha):
             records = db.execute("SELECT kind, body FROM records WHERE run=? AND task=? AND attempt=?",
                                  (source, name, attempt)) if db else []
             pair = {row["kind"]: json.loads(row["body"]) for row in records}
+            if source != run:
+                for contract in interfaces.assigned(state.get("plan", {}), task):
+                    failure = pair.get("interface-" + contract["id"])
+                    if failure and failure["contract_sha256"] == contract["sha256"]:
+                        if sha in (failure["candidate_sha"], origin.get("base_sha")):
+                            add("prior_failures", label, failure)
+                        else:
+                            skipped.append([label, "changed_failure_base"])
             if "update" not in pair or "task" not in pair:
                 skipped.append([label, "missing_report"])
                 continue

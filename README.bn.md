@@ -34,6 +34,8 @@ Codex ও Claude Code সেশনের মধ্যে কাজ হস্ত�
 
 কাজ শুরুর আগে নির্বাচিত প্রসঙ্গ ও বাদ পড়া উৎস দেখতে `awo memory preview --file plan.json --task <task>` চালান।
 
+সমন্বিত সংস্করণ গ্রহণের আগে [শেয়ার করা ইন্টারফেস যাচাই করুন](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3)।
+
 Native মোডে কর্মী তার নির্ধারিত ডিরেক্টরিতে `awo outcome completed` চালাতে পারে। কাজটি আবার না করে AWO একবার ফলাফল সংশোধনের অনুরোধ করতে পারে। [ফলাফল ও পুনরুদ্ধার](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## কোনো প্রকল্পে ইনস্টল করুন

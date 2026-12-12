@@ -218,8 +218,9 @@ def _doctor(repo: Path, config: dict, lead_provider=None) -> dict:
         "git": {"available": True, "version": ".".join(map(str, git_version)), "head": head, "ok": git_ok},
         "disk": {"free_gib": round(free, 2), "required_gib": required_free, "ok": disk_ok},
     }
-    platform_supported = native.supported()
-    checks["supervision"] = {"available": platform_supported}
+    capabilities = native.supervision_checks()
+    platform_supported = all(capabilities.values())
+    checks["supervision"] = {"available": platform_supported, "capabilities": capabilities}
     if not platform_supported:
         checks["supervision"]["reason"] = "The run supervisor requires Linux with /proc, pidfd and memfd support"
     requested = provider
@@ -289,8 +290,12 @@ def _dispatch(args) -> tuple[dict, int]:
             base = preview["base_sha"]
             for spec in plan["tasks"]:
                 if spec["id"] == args.task:
-                    state = {"run": plan["run"], "tasks": {}}
-                    return task_context.packet(memory, state, spec, {}, base), 0
+                    from . import interfaces
+                    state = {"run": plan["run"], "tasks": {}, "plan": plan}
+                    packet = task_context.packet(memory, state, spec, {}, base)
+                    if bindings := interfaces.assigned(plan, args.task):
+                        packet["interfaces"] = bindings
+                    return packet, 0
             raise ValueError(f"Unknown task: {args.task}")
         if args.memory_command == "decide":
             with args.file.open(encoding="utf-8") as stream:

@@ -22,7 +22,7 @@ _TERMINAL = ("succeeded", "failed", "cancelled")
 _COMPLETION_EVENTS = ("result.success", "turn.completed", "check.exit")
 _FAILURE_KINDS = (
     "auth", "check_environment_error", "check_failed", "launch_error", "missing_receipt", "permission",
-    "provider_error", "session_unavailable", "rate_limit", "supervisor_error", "timeout",
+    "provider_error", "provider_transient", "session_unavailable", "rate_limit", "supervisor_error", "timeout",
 )
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _MAX_LINE = 1024 * 1024
@@ -124,22 +124,21 @@ def _session(job: Path) -> dict:
     return {"session_id": value} if valid_session_id(value) else {}
 
 
+def supervision_checks():
+    checks = {"linux": sys.platform == "linux", "boot_id": _BOOT_ID.is_file(),
+              "pidfd_send_signal": hasattr(signal, "pidfd_send_signal")}
+    for name, arg in (("pidfd_open", os.getpid()), ("memfd_create", "awo-capability-check")):
+        try:
+            os.close(getattr(os, name)(arg))
+            checks[name] = True
+        except (AttributeError, OSError):
+            checks[name] = False
+    return checks
+
+
 def supported() -> bool:
     """Check the kernel features required by native execution."""
-    if (
-        sys.platform != "linux"
-        or not hasattr(os, "pidfd_open")
-        or not hasattr(signal, "pidfd_send_signal")
-        or not hasattr(os, "memfd_create")
-        or not _BOOT_ID.is_file()
-    ):
-        return False
-    try:
-        os.close(os.pidfd_open(os.getpid()))
-        os.close(os.memfd_create("awo-capability-check"))
-    except OSError:
-        return False
-    return True
+    return all(supervision_checks().values())
 
 
 def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str, *, outcome_file=None) -> None:
@@ -246,6 +245,9 @@ def _failure_kind(message: str) -> str:
         "permission denied", "permission_denied", "requires approval", "not trusted", "sandbox denied",
     )):
         return "permission"
+    if any(term in message for term in ("overloaded_error", "service unavailable", "connection reset by peer",
+                                        "status 502", "status 503", "status 504", "status 529")):
+        return "provider_transient"
     return "provider_error"
 
 

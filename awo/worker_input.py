@@ -70,7 +70,7 @@ def _unique_object(pairs):
     return obj
 
 
-def read_outcome(checkout, filename, *, recovery=False, memory=False):
+def read_outcome(checkout, filename, *, recovery=False, memory=False, preserve_request=False):
     """Read the assigned sidecar and return its request, identity, and optional evidence."""
     path = _outcome_path(checkout, filename)
     fallback = {"kind": "unclassified",
@@ -95,7 +95,11 @@ def read_outcome(checkout, filename, *, recovery=False, memory=False):
         return fallback, identity, None, None
     if memory and "handoff" in outcome:
         handoff = outcome.pop("handoff")
-        if not valid_handoff(handoff):
+        if (preserve_request and outcome.get("status") in ("waiting_input", "failed", "blocked")
+                and not valid_handoff(handoff)):
+            # A malformed optional observation cannot turn a decision into a correction.
+            handoff = None
+        elif not valid_handoff(handoff):
             return {**fallback, "question": "Invalid handoff. Provide the four required short text fields."}, identity, None, None
     if outcome == {"status": "completed"}:
         return None, identity, None, handoff

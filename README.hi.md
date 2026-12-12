@@ -34,6 +34,8 @@ Codex और Claude Code के बीच काम सौंपते समय
 
 कार्य शुरू करने से पहले चुना गया संदर्भ और छोड़े गए स्रोत देखने के लिए `awo memory preview --file plan.json --task <task>` चलाएँ।
 
+एकीकृत संस्करण स्वीकार करने से पहले [साझा इंटरफ़ेस जाँचें](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3)।
+
 Native मोड में एजेंट अपनी कार्य निर्देशिका में `awo outcome completed` चला सकता है। AWO काम दोहराए बिना एक बार रिपोर्ट सुधारने को कह सकता है। [परिणाम और पुनर्प्राप्ति](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## किसी प्रोजेक्ट में इंस्टॉल करें

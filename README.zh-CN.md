@@ -34,6 +34,8 @@ python3 -m awo run --repo . --plan examples/plan.json --dry-run
 
 启动任务前，运行 `awo memory preview --file plan.json --task <task>` 查看选中的上下文和跳过的来源。
 
+接受集成版本前，请[验证共享接口](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3)。
+
 在 Native 模式下，工作代理可在指定工作目录中运行 `awo outcome completed`。AWO 可要求代理更正一次结果报告，无需重新执行任务。[结果报告与恢复](references/cli-and-configuration.md#report-a-worker-outcome)
 
 ## 安装到项目
