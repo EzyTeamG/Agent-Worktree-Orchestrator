@@ -445,3 +445,21 @@ awo cleanup --repo . --run my-run
 ```
 
 The preview shows the current candidates for closure. The second command retries cleanup for that accepted run and validates the candidates again. In Herdr, the original supported session is needed to close an eligible AWO-created workspace. Avoid interacting with that workspace during cleanup because Herdr closes it by ID after the liveness check. AWO retains the checkout when it cannot establish that its Herdr workspace has closed safely. [Herdr cleanup](herdr-cli.md#use-the-backend)
+
+## RC4 candidate verification
+
+Set these top-level plan fields alongside the usual final checks, using a trusted project command. The example assumes the last implementation task is named tests and owns the test files.
+
+```json
+{
+  "project_checks": [["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]],
+  "candidate_repair_owner": "tests",
+  "adaptive_parallelism": true
+}
+```
+
+Run only reviewed commands in a suitably isolated environment. No test command is inferred. Project checks run after the interface gates on the merged SHA, before QA and final checks. Ensure the command rejects an empty suite if required. Preserve test coverage and review assertion changes. Exit 1 indicates a reproducible check failure. Wrappers should return 124 for timeout and 125 for infrastructure faults. They can emit a single non-sensitive `AWO_FAILED_TEST=test_case_name` line for an untrusted clue. Reports retain the first valid identifier and a diagnostic fingerprint, never raw check output.
+
+Omit the owner for verification only. A scoped Native run can reopen one retained implementation leaf at the exact candidate SHA after a clean failure. The leaf must participate in the failing interface. Earlier guided repair consumes this allowance. A changed checkout, unknown failure, timeout, permission issue, stale worker branch or parallel merge without an exact owner requires review. A repair keeps the original Git checkpoint and write scope. Final verification runs again on changed code. Review failed and resolved checks together. Unresolved project checks can be recalled with explicit memory_from, matching command digest and compatible base.
+
+Adaptive parallelism estimates independent tasks across staggered dependency waves for plans up to 256 tasks. Larger plans use wave width. All worker, checkout, ownership and dependency constraints remain in force.

@@ -78,6 +78,41 @@ class NativeRecoveryTests(unittest.TestCase):
         self.check_log = directory / "focused-recovery.starts"
         self.focused_check = [sys.executable, str(verifier), str(self.check_log)]
 
+    def project_run(self, scenario, command=None):
+        (self.fixture.fixtures / "repair-scenario").write_text(scenario)
+        task = self.fixture.task("recover", "EMP-008")
+        plan = self.fixture.plan("project", [task], final_files=("recover.txt",))
+        plan.update(project_checks=[command or self.focused_check], candidate_repair_owner="recover")
+        return engine.run(self.fixture.repo, plan, self.fixture.config)
+
+    def test_candidate_project_repair(self):
+        report = self.project_run("fix")
+        self.assertEqual(report["status"], "accepted", report)
+        self.assertEqual(len(set(self.check_log.read_text().splitlines())), 2)
+        self.assertEqual(len(self.fixture.starts("recover")), 2)
+
+    def test_interface_repair_rechecks_merged_candidate(self):
+        (self.fixture.fixtures / "repair-scenario").write_text("fix")
+        writer = self.fixture.task("writer", "EMP-009")
+        task = self.fixture.task("recover", "EMP-008", needs=["writer"])
+        plan = self.fixture.plan("interface", [writer, task], final_files=("writer.txt", "recover.txt"))
+        plan.update(interfaces=[dict(id="demo", producer="writer", consumers=["recover"],
+                    inputs="a", outputs="b", checks=[self.focused_check])], candidate_repair_owner="recover")
+        report = engine.run(self.fixture.repo, plan, self.fixture.config)
+        self.assertEqual(report["status"], "accepted", report)
+        self.assertEqual(report["recovery"]["escalations"], [])
+        self.assertEqual(len(self.fixture.starts("recover")), 2)
+
+    def test_candidate_repeat_stops(self):
+        report = self.project_run("repeat")
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(len(self.fixture.starts("recover")), 2)
+
+    def test_candidate_environment_never_dispatches_repair(self):
+        report = self.project_run("fix", [sys.executable, "-c", "raise SystemExit(125)"])
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(len(self.fixture.starts("recover")), 1)
+
     def run_recovery(self, scenario, *, final_files=("recover.txt",), parallel=False, repair_attempts=2,
                      handoff=False):
         (self.fixture.fixtures / "repair-scenario").write_text(scenario, encoding="utf-8")

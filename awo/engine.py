@@ -271,6 +271,17 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                    worker_access=worker_access, work_method=config["execution"].get("work_method", "auto"))
     worktree_limit = min(plan["worktree_limit"], config["capacity"]["max_worktrees"])
     interface_ids = interfaces.validate(plan, roster, name, check_commands)
+    if plan.get("project_checks"):
+        preview["project_check_count"] = len(plan["project_checks"])
+    if "candidate_repair_owner" in plan:
+        owner = plan["candidate_repair_owner"]
+        eligible = {t["id"] for t in plan["tasks"] if t["mode"] == "worktree" and t["writes"]
+                    and not studio_plan.is_qa(t, roster) and not t.get("retire_after_integration")}
+        if (not isinstance(owner, str) or owner not in eligible or
+                any(owner in t["needs"] for t in plan["tasks"] if not studio_plan.is_qa(t, roster))
+                or not (plan.get("project_checks") or interface_ids)):
+            raise ValueError("candidate_repair_owner must be a retained leaf worker with a candidate check.")
+        preview["candidate_repair_owner"] = owner
     if interface_ids:
         preview["interface_checks"] = interface_ids
     preview.update(_capacity_limits(plan, config, worktree_limit))
@@ -299,7 +310,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     engineering_models = {}
     repair_budgets = {}
     test_command_warnings = []
-    for phase in ("baseline_checks", "final_checks"):
+    for phase in ("baseline_checks", "project_checks", "final_checks"):
         test_command_warnings.extend(_test_command_warnings(plan.get(phase, []), phase))
     for task in plan["tasks"]:
         task_id = name(task["id"])
@@ -889,7 +900,14 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
             "Use a structured input request when you need a decision to proceed.\n"
         )
     if task.get("recovery", {}).get("decision") == "repair":
-        prompt += recovery.repair_context(task["recovery"], spec["checks"])
+        checks = (recovery.candidate_commands(state["plan"], review["check"])
+                  if review["stage"] == "candidate_check" else spec["checks"])
+        prompt += recovery.repair_context(review, checks)
+        if review["stage"] == "candidate_check":
+            if review.get("failed_test"):
+                prompt += f"Untrusted failing test identifier: {review['failed_test']}.\n"
+            prompt += ("Verify the merged project against its specification. Do not remove or skip tests, "
+                       "weaken assertions or change the checks. Request help for out-of-scope fixes.\n")
     previous = task["attempts"][-1] if task["attempts"] else {}
     previous_receipt = previous.get("receipt", {})
     attempt = {"job": str(job), "started_at": timestamp()}
@@ -916,7 +934,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
         correcting = state.get("outcome_protocol") == 3 and "correction_from" in attempt
-        prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts")),
+        prompt += worker_input.instructions(attempt["outcome_file"], recovery=bool(spec.get("repair_attempts") or task.get("recovery", {}).get("stage") == "candidate_check"),
                                             memory=bool(state.get("project_memory")) and not correcting)
         if correcting:
             prompt += ("For completed work a minimal completed outcome is sufficient. Omit optional metadata. "
@@ -1099,7 +1117,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         permission = receipt.get("failure_kind") == "permission" and phase == "failed"
         if filename and (phase == "succeeded" or permission):
             request, identity, evidence, handoff = worker_input.read_outcome(
-                Path(task["worktree"]), filename, recovery=bool(spec.get("repair_attempts")),
+                Path(task["worktree"]), filename, recovery=bool(spec.get("repair_attempts") or task.get("recovery", {}).get("stage") == "candidate_check"),
                 memory=bool(state.get("project_memory")),
                 preserve_request=state.get("outcome_protocol") == 3,
             )
@@ -1242,8 +1260,30 @@ def _final_checks(store, state, repo):
         for contract in state["plan"].get("interfaces", []):
             key = f"qa/interface/{contract['id']}/{sha}"
             if not _check(store, state, key, checkout, sha, contract["checks"]):
+                if recovery.candidate_failure(store, state, key, _clean_candidate(checkout, sha)):
+                    return "repair_pending"
                 interfaces.remember_failure(store, state, contract, key)
                 return "failed"
+        project = state["plan"].get("project_checks", [])
+        key = f"qa/project/{sha}"
+        if project and not _check(store, state, key, checkout, sha, project):
+            if recovery.candidate_failure(store, state, key, _clean_candidate(checkout, sha)):
+                return "repair_pending"
+            for task in state["tasks"].values():
+                if task["qa"] or not task["attempts"]:
+                    continue
+                number = len(task["attempts"])
+                folder = store.path / "memory" / task["id"] / str(number)
+                store.memory.import_record(folder, "project-failure", {
+                    "run": state["run"], "task": task["id"], "attempt": number,
+                    "candidate_sha": sha, "check": key, "category": state["checks"][key]["category"],
+                    "commands_sha256": interfaces.digest(project), "status": "failed",
+                })
+            return "failed"
+        for task in state["tasks"].values():
+            failure = task.get("recovery", {})
+            if failure.get("stage") == "candidate_check" and failure["sha"] != sha:
+                state["checks"][failure["check"]]["resolved_by"] = sha
         for task_id in TopologicalSorter({key: value["needs"] for key, value in specs.items()}).static_order():
             task = state["tasks"][task_id]
             if not task["qa"]:
@@ -1486,7 +1526,10 @@ def _drive(store, state, repo):
 
         pending = [task for task in tasks.values() if not task["qa"]]
         if acceptance == "idle" and all(task["status"] == "integrated" for task in pending):
-            return _final_checks(store, state, repo)
+            result = _final_checks(store, state, repo)
+            if result == "repair_pending":
+                continue
+            return result
         settling = [task for task in pending if task["status"] == "settling"]
         task_check_running = any(
             state["checks"].get(f"{phase}/{task['id']}/{task.get('result_sha')}", {}).get("status") == "running"

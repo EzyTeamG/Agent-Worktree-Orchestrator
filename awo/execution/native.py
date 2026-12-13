@@ -95,6 +95,9 @@ def _terminal(job: Path) -> dict:
             sanitized[key] = result[key]
     if type(result.get("exit_code")) is int:
         sanitized["exit_code"] = result["exit_code"]
+    test = result.get("failed_test")
+    if isinstance(test, str) and re.fullmatch(r"test_[a-zA-Z0-9_]{1,100}", test):
+        sanitized["failed_test"] = test
     digest = result.get("diagnostic_sha256")
     if isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest):
         sanitized["diagnostic_sha256"] = digest
@@ -285,6 +288,7 @@ class _Observation:
 
     def __init__(self, provider: str):
         self.provider = provider
+        self.failed_test = None
         self.check_lines = {name: deque(maxlen=12) for name in ("stdout", "stderr")} if provider == "check" else None
         self.check_environment_error = False
         self.session_id = None
@@ -301,6 +305,9 @@ class _Observation:
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
             line = _ANSI.sub(b"", line[-2048:]).strip()
+            match = re.fullmatch(rb"AWO_FAILED_TEST=(test_[a-zA-Z0-9_]{1,100})", line)
+            if match and not self.failed_test:
+                self.failed_test = match[1].decode("ascii")
             if _CHECK_ENVIRONMENT_ERROR.match(line):
                 self.check_environment_error = True
             normalized = _DURATION.sub(rb"\1<elapsed>", line).split()
@@ -386,6 +393,8 @@ class _Observation:
                 return {"status": "succeeded", "exit_code": exit_code, "completion_event": "check.exit"}
             kind = "check_environment_error" if self.check_environment_error else "check_failed"
             failure = {"status": "failed", "exit_code": exit_code, "failure_kind": kind}
+            if self.failed_test:
+                failure["failed_test"] = self.failed_test
             if any(self.check_lines.values()):
                 streams = [b"\n".join(lines) for lines in self.check_lines.values()]
                 failure["diagnostic_sha256"] = sha256(b"\0".join(streams)).hexdigest()
