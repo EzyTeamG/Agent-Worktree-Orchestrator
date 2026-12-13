@@ -161,7 +161,8 @@ def public_report(state):
         {"decision": "escalate", "stage": key.split("/", 1)[0], "reason": "required_check_failed",
          "sha": item["sha"], "check": key}
         for key, item in state.get("checks", {}).items()
-        if item["status"] == "failed" and key not in reported_checks and (key == "baseline" or key.startswith(gate_prefixes))
+        if item["status"] == "failed" and not item.get("resolved_by") and key not in reported_checks
+        and (key == "baseline" or key.startswith(gate_prefixes))
     )
     report["recovery"] = {
         "guided_attempts": sum("repair_from" in attempt for task in repairs for attempt in task["attempts"]),

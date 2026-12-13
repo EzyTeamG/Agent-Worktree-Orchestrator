@@ -26,6 +26,11 @@ class Capabilities(unittest.TestCase):
         self.assertEqual(engine._capacity_limits(plan, {}, 2)["worker_limit"], 1)
         self.assertEqual(engine._capacity_limits(dict(plan, adaptive_parallelism=False), {}, 6)["worker_limit"], 5)
 
+    def test_staggered_fanout(self):
+        tasks = [dict(id=k, mode="worktree", writes=[k], needs=deps)
+                 for k, deps in (("a", []), ("b", []), ("c", ["b"]), ("d", ["b"]))]
+        self.assertEqual(interfaces.wave_limit(dict(tasks=tasks)), 3)
+
     def test_question_survives_invalid_optional_handoff(self):
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as tmp:
@@ -56,6 +61,11 @@ class Interfaces(unittest.TestCase):
                              inputs="private example", outputs="two integer values",
                              checks=[self.fx.check("integration", "writer.txt", "reader.txt")])
         self.plan["interfaces"] = [self.contract]
+
+    def test_rejects_unsafe_owner(self):
+        for owner in ("absent", "writer", 3):
+            with self.assertRaises(ValueError):
+                engine.validate_plan(self.repo, dict(self.plan, candidate_repair_owner=owner), self.fx.config)
 
     def test_invalid_contracts(self):
         for change in ({"consumers": ["writer"]}, {"producer": "absent"}, {"checks": []},

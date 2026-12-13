@@ -49,19 +49,39 @@ def assigned(plan, task):
 
 
 def wave_limit(plan):
-    """Estimate useful concurrency. Early published contracts can start in wave one."""
+    """Maximum independent worker set via chain cover, including staggered fan-outs."""
     tasks = {t["id"]: t for t in plan["tasks"]}
-    graph = TopologicalSorter({
-        key: [dep for dep in task["needs"] if task.get("dependency_gates", {}).get(dep) != "contract_verified"]
-        for key, task in tasks.items()
-    })
-    graph.prepare()
-    width = 1
-    while graph.is_active():
-        wave = graph.get_ready()
-        width = max(width, sum(tasks[k]["mode"] == "worktree" and bool(tasks[k]["writes"]) for k in wave))
-        graph.done(*wave)
-    return width
+    deps = {key: [dep for dep in t["needs"] if t.get("dependency_gates", {}).get(dep) != "contract_verified"]
+            for key, t in tasks.items()}
+    workers = {k for k, t in tasks.items() if t["mode"] == "worktree" and t["writes"]}
+    graph = TopologicalSorter(deps)
+    # Keep planning bounded for very large plans. Runtime dependency and capacity gates still apply.
+    if len(tasks) > 256:
+        graph.prepare()
+        width = 1
+        while graph.is_active():
+            wave = graph.get_ready()
+            width = max(width, len(workers.intersection(wave)))
+            graph.done(*wave)
+        return width
+    ancestors = {}
+    for node in graph.static_order():
+        ancestors[node] = set(deps[node]).union(*(ancestors[d] for d in deps[node]))
+    matched = {}
+
+    def augment(node, seen):
+        for parent in ancestors[node] & workers:
+            if parent in seen:
+                continue
+            seen.add(parent)
+            if parent not in matched or augment(matched[parent], seen):
+                matched[parent] = node
+                return True
+        return False
+
+    for node in workers:
+        augment(node, set())
+    return max(1, len(workers) - len(matched))
 
 
 def remember_failure(store, state, contract, key):

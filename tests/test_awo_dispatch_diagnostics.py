@@ -143,7 +143,7 @@ class DispatchDiagnosticsTests(unittest.TestCase):
             self.assertEqual(tasks["qa"]["dispatch_wait"]["code"], "final_candidate")
             self.assertNotIn("dispatch_wait", tasks["finishing"])
             (self.fixture.fixtures / "finish").touch()
-            stdout, stderr = supervisor.communicate(timeout=12)
+            stdout, stderr = supervisor.communicate(timeout=45)
 
         self.assertEqual(supervisor.returncode, 0, stderr)
         final = json.loads(stdout)

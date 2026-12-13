@@ -174,3 +174,7 @@ Keep `--dry-run` if the proposed checkout root, branches, or permission policy c
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+### RC4 prerelease
+
+Use [candidate verification](references/cli-and-configuration.md#rc4-candidate-verification) to run the project's own tests on the integrated revision and opt into one scoped repair before QA. Existing plans keep their existing commands.

@@ -61,6 +61,8 @@ def packet(memory, state, spec, evidence, sha):
     repo = memory.repo
 
     def add(group, label, item):
+        if item in data.get(group, []):
+            return
         candidate = {**data, group: [*data.get(group, []), item]}
         if len(encode(candidate).encode()) > limit:
             skipped.append([label, "budget"])
@@ -126,6 +128,11 @@ def packet(memory, state, spec, evidence, sha):
                                  (source, name, attempt)) if db else []
             pair = {row["kind"]: json.loads(row["body"]) for row in records}
             if source != run:
+                failure = pair.get("project-failure")
+                commands = state.get("plan", {}).get("project_checks")
+                if (failure and commands and failure["commands_sha256"] == interfaces.digest(commands)
+                        and sha in (failure["candidate_sha"], origin.get("base_sha"))):
+                    add("prior_failures", label, failure)
                 for contract in interfaces.assigned(state.get("plan", {}), task):
                     failure = pair.get("interface-" + contract["id"])
                     if failure and failure["contract_sha256"] == contract["sha256"]:
