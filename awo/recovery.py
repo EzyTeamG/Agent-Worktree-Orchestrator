@@ -75,6 +75,14 @@ def candidate_commands(plan, key):
     return next(c["checks"] for c in plan["interfaces"] if c["id"] == key.split("/")[2])
 
 
+def review_packet(state, owner, decision):
+    """Route evidence to the lead without granting any worker new paths or permissions."""
+    spec = next(t for t in state["plan"]["tasks"] if t["id"] == owner)
+    return dict(owner=owner, upstream=spec["needs"], writes=spec["writes"],
+                check=decision["check"], sha=decision["sha"], failed_test=decision.get("failed_test"),
+                action="review_scope" if decision.get("failed_test") else "collect_diagnostic")
+
+
 def candidate_failure(store, state, key, clean):
     """One opt-in retry on the actual merged SHA. Never rebase a worker or expand ownership."""
     plan = state["plan"]
@@ -104,8 +112,14 @@ def candidate_failure(store, state, key, clean):
         record["repair_skipped"] = decision["reason"]
         return False
     decision["stage"] = "candidate_check"
+    decision["owner"] = owner
+    decision["diagnostic_available"] = bool(receipt.get("failed_test"))
     if receipt.get("failed_test"):
         decision["failed_test"] = receipt["failed_test"]
+    elif plan.get("require_repair_hint"):
+        record["repair_skipped"] = "missing_test_identifier"
+        record["cto_review"] = review_packet(state, owner, decision)
+        return False
     task["attempts"][-1]["recovery"] = decision
     store.write_progress(state, task, "repair_pending", recovery=decision, reason="candidate_check_failed")
     return True

@@ -67,6 +67,20 @@ class Interfaces(unittest.TestCase):
             with self.assertRaises(ValueError):
                 engine.validate_plan(self.repo, dict(self.plan, candidate_repair_owner=owner), self.fx.config)
 
+    def test_dependency_review_and_hint_policy(self):
+        qa = self.fx.task("qa", "EMP-047", needs=["reader"])
+        del qa["prompt"]
+        qa["writes"] = []
+        self.plan["tasks"].append(qa)
+        plan = dict(self.plan, parallel_implementation=True, candidate_repair_owner="reader",
+                    require_repair_hint=True)
+        preview = engine.validate_plan(self.repo, plan, self.fx.config, runnable=True)
+        self.assertEqual(preview["dependency_review"], [{"task": "reader", "needs": ["writer"]}])
+        self.assertTrue(preview["require_repair_hint"])
+        for invalid in (dict(self.plan, require_repair_hint=True), dict(plan, require_repair_hint=1)):
+            with self.assertRaisesRegex(ValueError, "require_repair_hint"):
+                engine.validate_plan(self.repo, invalid, self.fx.config)
+
     def test_invalid_contracts(self):
         for change in ({"consumers": ["writer"]}, {"producer": "absent"}, {"checks": []},
                        {"id": "../other"}, {"checks": ["program"]}, {"inputs": False}):

@@ -305,7 +305,8 @@ class _Observation:
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
             line = _ANSI.sub(b"", line[-2048:]).strip()
-            match = re.fullmatch(rb"AWO_FAILED_TEST=(test_[a-zA-Z0-9_]{1,100})", line)
+            # Some unittest wrappers append subTest parameters. Never forward their repr.
+            match = re.fullmatch(rb"AWO_FAILED_TEST=(test_[a-zA-Z0-9_]{1,100})(?: \([^\r\n]*\))?", line)
             if match and not self.failed_test:
                 self.failed_test = match[1].decode("ascii")
             if _CHECK_ENVIRONMENT_ERROR.match(line):
