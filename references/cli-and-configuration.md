@@ -463,3 +463,24 @@ Run only reviewed commands in a suitably isolated environment. No test command i
 Omit the owner for verification only. A scoped Native run can reopen one retained implementation leaf at the exact candidate SHA after a clean failure. The leaf must participate in the failing interface. Earlier guided repair consumes this allowance. A changed checkout, unknown failure, timeout, permission issue, stale worker branch or parallel merge without an exact owner requires review. A repair keeps the original Git checkpoint and write scope. Final verification runs again on changed code. Review failed and resolved checks together. Unresolved project checks can be recalled with explicit memory_from, matching command digest and compatible base.
 
 Adaptive parallelism estimates independent tasks across staggered dependency waves for plans up to 256 tasks. Larger plans use wave width. All worker, checkout, ownership and dependency constraints remain in force.
+
+### RC5 diagnostic review
+
+For a check wrapper that reliably emits the identifier described above, add
+`"require_repair_hint": true` alongside `candidate_repair_owner`. This optional
+boolean defaults to false so existing checks can still use a diagnostic retry.
+With the flag enabled, a missing valid identifier leaves the gate failed and
+records `repair_skipped=missing_test_identifier` and a `cto_review` packet.
+An identifier is a clue only. It cannot change the assigned owner or authorize
+access. A test failure can originate in the product, the test, or their contract.
+
+The CTO should inspect the recorded SHA, approved command, owner, writable paths
+and upstream assignments. For a text question during candidate repair, the
+attempt carries the review packet. Use the normal answer workflow when evidence
+resolves the question. Keep permission decisions with the user. If another owner
+must edit code, prepare a new scoped plan and verify the full candidate again.
+No extra model session starts automatically.
+
+A parallel dry run with spare worker capacity and only one initial task surfaces
+blocked task dependencies in `dependency_review`. Review these edges before
+dispatch. AWO leaves the dependency graph unchanged.

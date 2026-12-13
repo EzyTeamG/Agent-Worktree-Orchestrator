@@ -159,7 +159,7 @@ def public_report(state):
     gate_prefixes = ("qa/", "final/", "accepted/", "contract_verified/", "handoff_verified/")
     escalations.extend(
         {"decision": "escalate", "stage": key.split("/", 1)[0], "reason": "required_check_failed",
-         "sha": item["sha"], "check": key}
+         "sha": item["sha"], "check": key, **({"cto_review": item["cto_review"]} if "cto_review" in item else {})}
         for key, item in state.get("checks", {}).items()
         if item["status"] == "failed" and not item.get("resolved_by") and key not in reported_checks
         and (key == "baseline" or key.startswith(gate_prefixes))

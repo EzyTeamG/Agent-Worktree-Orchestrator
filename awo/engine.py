@@ -195,6 +195,12 @@ def _dispatch_preview(plan, config, roster, preview, gates, paths, common):
         warnings.append("The plan has independent writable tasks and capacity for two workers plus QA, but parallel implementation is disabled.")
     if plan["parallel_implementation"] and min(worker_limit, preview["implementation_worktree_limit"]) < 2:
         warnings.append("The configured worker and worktree limits permit at most one implementation worker at a time.")
+    # Surface potential serialization. Only the planner can verify semantic independence.
+    if plan["parallel_implementation"] and len(wave) == 1 and worker_limit > 1:
+        blocked_edges = [{"task": t["id"], "needs": t["needs"]} for t in queue
+                         if waiting.get(t["id"], {}).get("code") == "dependency"]
+        if blocked_edges:
+            preview["dependency_review"] = blocked_edges
     return {"first_wave": [task["id"] for task in wave], "waiting": waiting,
             "qa_worktree": qa, "warnings": warnings, "resources": resources.get("resources", {}),
             "existing_reservations": reserved,
@@ -273,6 +279,10 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     interface_ids = interfaces.validate(plan, roster, name, check_commands)
     if plan.get("project_checks"):
         preview["project_check_count"] = len(plan["project_checks"])
+    if "require_repair_hint" in plan:
+        if type(plan["require_repair_hint"]) is not bool or "candidate_repair_owner" not in plan:
+            raise ValueError("require_repair_hint needs a boolean and candidate_repair_owner.")
+        preview["require_repair_hint"] = plan["require_repair_hint"]
     if "candidate_repair_owner" in plan:
         owner = plan["candidate_repair_owner"]
         eligible = {t["id"] for t in plan["tasks"] if t["mode"] == "worktree" and t["writes"]
@@ -906,7 +916,13 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         if review["stage"] == "candidate_check":
             if review.get("failed_test"):
                 prompt += f"Untrusted failing test identifier: {review['failed_test']}.\n"
-            prompt += ("Verify the merged project against its specification. Do not remove or skip tests, "
+            else:
+                prompt += ("No validated test identifier. Locate the failure using approved checks "
+                           "before editing. If unavailable, request CTO review without speculative edits.\n")
+            prompt += ("Compare the test expectation and implementation independently with the contract. "
+                       "For parameterized tests, inspect the concrete input types and shared state. "
+                       "Identify the responsible path before changing code. "
+                       "Verify the merged project against its specification. Do not remove or skip tests, "
                        "weaken assertions or change the checks. Request help for out-of-scope fixes.\n")
     previous = task["attempts"][-1] if task["attempts"] else {}
     previous_receipt = previous.get("receipt", {})
@@ -1071,6 +1087,9 @@ def _wait_for_input(store, state, task, attempt, request):
     request = {**request, "id": Path(attempt["job"]).name}
     if task["status"] != "waiting_input" or task.get("input_request") != request:
         task.pop("reason", None)
+        review = task.get("recovery", {})
+        if attempt.get("repair_from") and review.get("stage") == "candidate_check" and request["kind"] == "text":
+            attempt["cto_review"] = recovery.review_packet(state, task["id"], review)
         store.write_progress(state, task, "waiting_input", input_request=request)
 
 

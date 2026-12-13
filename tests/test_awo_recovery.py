@@ -85,6 +85,50 @@ class NativeRecoveryTests(unittest.TestCase):
         plan.update(project_checks=[command or self.focused_check], candidate_repair_owner="recover")
         return engine.run(self.fixture.repo, plan, self.fixture.config)
 
+    def test_missing_hint_routes_to_cto_without_retry(self):
+        (self.fixture.fixtures / "repair-scenario").write_text("fix")
+        plan = self.fixture.plan("project", [self.fixture.task("recover", "EMP-008")],
+                                 final_files=("recover.txt",))
+        plan.update(project_checks=[self.focused_check], candidate_repair_owner="recover", require_repair_hint=True)
+        result = engine.run(self.fixture.repo, plan, self.fixture.config)
+        self.assertEqual(result["status"], "failed")
+        record = next(v for k,v in result["checks"].items() if k.startswith("qa/project/"))
+        self.assertEqual(record["repair_skipped"], "missing_test_identifier")
+        self.assertEqual(record["cto_review"]["action"], "collect_diagnostic")
+        self.assertEqual(len(self.fixture.starts("recover")), 1)
+
+    def test_subtest_hint_strips_details_and_rejects_malformed_names(self):
+        observation = native._Observation("check")
+        observation.feed(b"AWO_FAILED_TEST=test_invalid.name", "stderr")
+        observation.feed(b"AWO_FAILED_TEST=test_example (data=('private.value', 1))", "stderr")
+        result = observation.result(1)
+        self.assertEqual(result["failed_test"], "test_example")
+        self.assertNotIn("private", str(result))
+
+    def test_repair_question_has_review_context(self):
+        provider = self.fixture.fixtures / "fake-codex"
+        provider.write_text(provider.read_text().replace(
+            "    Path(outcome_match.group(1)).write_text(json.dumps(result)",
+            "        result = dict(status='waiting_input', kind='text', question='Which case?')\n"
+            "    Path(outcome_match.group(1)).write_text(json.dumps(result)"))
+        report = self.project_run("repeat")
+        self.assertEqual(report["status"], "waiting_input")
+        task = report["tasks"]["recover"]
+        self.assertEqual(task["input_request"]["question"], "Which case?")
+        review = task["attempts"][-1]["cto_review"]
+        self.assertEqual(review["action"], "collect_diagnostic")
+        self.assertEqual(review["writes"], ["recover.txt"])
+
+    def test_hint_reaches_candidate_owner(self):
+        path = Path(self.focused_check[1])
+        path.write_text(VERIFIER.replace("    sys.exit(1)", "    print('AWO_FAILED_TEST=test_case')\n    sys.exit(1)"))
+        report = self.project_run("fix")
+        self.assertEqual(report["status"], "accepted")
+        review = report["tasks"]["recover"]["attempts"][0]["recovery"]
+        self.assertEqual(review["owner"], "recover")
+        self.assertTrue(review["diagnostic_available"])
+        self.assertIn("identifier: test_case.", (self.fixture.fixtures / "repair-prompt-2").read_text())
+
     def test_candidate_project_repair(self):
         report = self.project_run("fix")
         self.assertEqual(report["status"], "accepted", report)
