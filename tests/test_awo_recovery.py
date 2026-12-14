@@ -85,7 +85,7 @@ class NativeRecoveryTests(unittest.TestCase):
         plan.update(project_checks=[command or self.focused_check], candidate_repair_owner="recover")
         return engine.run(self.fixture.repo, plan, self.fixture.config)
 
-    def reviewed_run(self, verdict="test_expectation", kind="text", repeat=False):
+    def reviewed_run(self, verdict="test_expectation", kind="text", repeat=False, direct=False, handoff=False):
         from awo.technical_review import QUESTION
         provider = self.fixture.fixtures / "fake-codex"
         code = provider.read_text().replace("assignment = next", f"""
@@ -100,6 +100,8 @@ assignment = next""")
         code = code.replace("    Path(outcome_match.group(1)).write_text(json.dumps(result)",
             f"        if turn == 2 or {repeat}: result = dict(status='waiting_input', kind={kind!r}, question={QUESTION!r})\n"
             "    Path(outcome_match.group(1)).write_text(json.dumps(result)")
+        if direct:
+            code = code.replace("and turn == 3", "and turn == 2").replace("if turn == 2 or False:", "if False:")
         provider.write_text(code)
         Path(self.focused_check[1]).write_text(VERIFIER.replace("    sys.exit(1)",
             "    print('AWO_FAILED_TEST=test_example', file=sys.stderr)\n"
@@ -107,7 +109,49 @@ assignment = next""")
         (self.fixture.fixtures / "repair-scenario").write_text("fix")
         plan = self.fixture.plan("project", [self.fixture.task("recover", "EMP-008")], final_files=("recover.txt",))
         plan.update(project_checks=[self.focused_check], candidate_repair_owner="recover", technical_review_seconds=30)
+        if direct:
+            plan.update(review_on_failure=True, candidate_rechecks=3)
+        if handoff:
+            plan["tasks"][0]["needs"] = ["writer"]
+            plan["tasks"].insert(0, self.fixture.task("writer", "EMP-009"))
+            plan["implementation_owner"] = "writer"
         return engine.run(self.fixture.repo, plan, self.fixture.config)
+
+    def test_direct_handoff_limits(self):
+        report = self.reviewed_run("implementation", direct=True, handoff=True)
+        self.assertEqual(report["status"], "failed")
+        failure = next(r for r in report["checks"].values() if r.get("repair_skipped"))
+        self.assertEqual(failure["handoff_owner"], "writer")
+        self.assertEqual(len(self.fixture.starts("writer")), 1)
+        self.assertEqual(len(self.fixture.starts("recover")), 1)
+
+    def test_direct_ambiguous(self):
+        report = self.reviewed_run("escalate", direct=True)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(len(self.fixture.starts("recover")), 1)
+
+    def test_recheck_bounds(self):
+        for value in (-1, 4, True, 1.5, "1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                engine.technical_review.validate(dict(candidate_repair_owner="a", candidate_rechecks=value), {})
+
+    def test_direct_review(self):
+        report = self.reviewed_run(direct=True)
+        self.assertEqual(report["status"], "accepted")
+        self.assertEqual(report["technical_review"]["trigger"], "candidate")
+        self.assertEqual(len(self.fixture.starts("recover")), 2)
+        self.assertIn("CTO suspects", (self.fixture.fixtures / "repair-prompt-2").read_text())
+        self.assertEqual(len(self.check_log.read_text().splitlines()), 5)
+
+    def test_intermit_requires_new_candidate(self):
+        Path(self.focused_check[1]).write_text(VERIFIER.replace("    sys.exit(1)", "    sys.exit(int(observation == 1))"))
+        (self.fixture.fixtures / "repair-scenario").write_text("empty")
+        plan = self.fixture.plan("project", [self.fixture.task("recover", "EMP-008")], final_files=("recover.txt",))
+        plan.update(project_checks=[self.focused_check], candidate_repair_owner="recover", candidate_rechecks=3)
+        report = engine.run(self.fixture.repo, plan, self.fixture.config)
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(next(r["rechecks"] for r in report["checks"].values() if "rechecks" in r),
+                         dict(count=3, passed=3, classification="intermittent"))
 
     def test_cto_decides_and_gate_runs_again(self):
         report = self.reviewed_run()
@@ -176,6 +220,54 @@ assignment = next""")
         self.assertEqual(review["owner"], "recover")
         self.assertTrue(review["diagnostic_available"])
         self.assertIn("identifier: test_case.", (self.fixture.fixtures / "repair-prompt-2").read_text())
+
+    def dirty_candidate(self, name, content, blocked=False):
+        original = engine.recovery.candidate_failure
+        def inject(store, state, *args, **kwargs):
+            path = Path(state["tasks"]["recover"]["worktree"]) / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(content)
+            self.local = path
+            return original(store, state, *args, **kwargs)
+        with patch.object(engine.recovery, "candidate_failure", side_effect=inject):
+            report = self.project_run("fix")
+        self.assertEqual(self.local.read_bytes(), content)
+        if blocked:
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(len(self.fixture.starts("recover")), 1)
+            self.assertEqual(report["tasks"]["recover"]["recovery"]["checkout"]["mode"], "blocked")
+            return
+        self.assertEqual(report["status"], "accepted", report["tasks"]["recover"].get("reason"))
+        task = report["tasks"]["recover"]
+        self.assertNotEqual(Path(task["worktree"]), self.local.parent)
+        self.assertEqual(task["attempts"][1]["repair_from"], task["attempts"][0]["recovery"]["sha"])
+        return task["attempts"][0]["recovery"]["checkout"]
+
+    def test_candidate_cache(self):
+        with (self.fixture.repo / ".git/info/exclude").open("a") as f:
+            f.write("\n__pycache__/\n")
+        action = self.dirty_candidate("__pycache__/lib.cpython-314.pyc", b"untrusted bytecode")
+        self.assertEqual(action, {"mode": "fresh", "blocker": "ignored_cache"})
+
+    def test_fresh_policy_denied(self):
+        self.fixture.config["commit_policy"] = dict(engine.commit_policy.DEFAULTS,
+                                                    worker_branches=["awo/project/recover"])
+        self.dirty_candidate("notes", b"private", blocked=True)
+
+    def test_fresh_busy(self):
+        with patch.object(engine.lifecycle, "checkout_in_use", return_value=True):
+            self.dirty_candidate("notes", b"private", blocked=True)
+
+    def test_fresh_ignored(self):
+        with (self.fixture.repo / ".git/info/exclude").open("a") as f:
+            f.write("\n.local\n")
+        self.assertEqual(self.dirty_candidate(".local", b"private")["blocker"], "ignored")
+
+    def test_candidate_local_work(self):
+        self.assertEqual(self.dirty_candidate("notes", b"private")["blocker"], "untracked")
+
+    def test_candidate_modified(self):
+        self.assertEqual(self.dirty_candidate("recover.txt", b"private")["blocker"], "modified")
 
     def test_candidate_project_repair(self):
         report = self.project_run("fix")

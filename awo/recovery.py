@@ -83,7 +83,7 @@ def review_packet(state, owner, decision):
                 action="review_scope" if decision.get("failed_test") else "collect_diagnostic")
 
 
-def candidate_failure(store, state, key, clean):
+def candidate_failure(store, state, key, clean, *, inspect_failure=None):
     """One opt-in retry on the actual merged SHA. Never rebase a worker or expand ownership."""
     plan = state["plan"]
     owner = plan.get("candidate_repair_owner")
@@ -120,6 +120,9 @@ def candidate_failure(store, state, key, clean):
             decision["assertion"] = receipt["assertion"]
     elif plan.get("require_repair_hint"):
         record["repair_skipped"] = "missing_test_identifier"
+        record["cto_review"] = review_packet(state, owner, decision)
+        return False
+    if inspect_failure and not inspect_failure(task, decision):
         record["cto_review"] = review_packet(state, owner, decision)
         return False
     task["attempts"][-1]["recovery"] = decision

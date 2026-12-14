@@ -29,9 +29,11 @@ def checkout_in_use(path):
     return False
 
 
-def safe_checkout(repo, path, identity, sha, branch=None):
+def safe_checkout(repo, path, identity, sha, branch=None, *, candidate_probe=None):
     """Return a retention reason, or None if Git can try unforced removal.
 
+    A candidate probe can collect a file category for a separate checkout.
+    A dirty checkout still returns a retention reason in every mode.
     The caller verifies integration, worker liveness, and the applicable cleanup gate and reservation.
     """
     if not identity:
@@ -66,10 +68,22 @@ def safe_checkout(repo, path, identity, sha, branch=None):
             path, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all",
             "--ignored=matching", "--ignore-submodules=none", text=False,
         ).stdout
-        if changes:
-            return "The checkout contains changed, untracked, or ignored files."
         if git.head(path) != sha:
             return "The checkout revision changed during verification."
+        if changes:
+            if candidate_probe is None:
+                return "The checkout contains changed, untracked, or ignored files."
+            # Classify only after all ownership checks. Never trust or import cached bytecode.
+            rows = changes.rstrip(b"\0").split(b"\0")
+            if not all(row.startswith((b"!! ", b"?? ")) for row in rows):
+                candidate_probe["blocker"] = "modified"
+            elif any(row.startswith(b"?? ") for row in rows):
+                candidate_probe["blocker"] = "untracked"
+            elif all(row[3:].split(b"/")[-2:] == [b"__pycache__", b""] for row in rows):
+                candidate_probe["blocker"] = "ignored_cache"
+            else:
+                candidate_probe["blocker"] = "ignored"
+            return "The checkout contains changed, untracked, or ignored files."
     except FileNotFoundError:
         return "The recorded checkout or its metadata is missing."
     except (OSError, RuntimeError, subprocess.SubprocessError):

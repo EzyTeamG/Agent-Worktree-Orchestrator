@@ -292,6 +292,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
                 any(owner in t["needs"] for t in plan["tasks"] if not studio_plan.is_qa(t, roster))
                 or not (plan.get("project_checks") or interface_ids)):
             raise ValueError("candidate_repair_owner must be a retained leaf worker with a candidate check.")
+        if plan.get("implementation_owner", owner) not in eligible:
+            raise ValueError("Implementation handoff requires a retained non-QA worker.")
         preview["candidate_repair_owner"] = owner
     if interface_ids:
         preview["interface_checks"] = interface_ids
@@ -822,14 +824,53 @@ def _prepare_worker_checkout(store, state, repo, task, path, branch, evidence):
     return start
 
 
+def _repair_name(task):
+    return "repair-" + sha256(task["id"].encode()).hexdigest()[:16]
+
+
+def _worker_location(state, task, fresh=False):
+    name = task["id"]
+    branch_id = name
+    if fresh or task.get("preserved_checkout"):
+        name = _repair_name(task)
+        branch_id = name + "/" + task["id"]
+    return Path(state["checkouts"]) / name, commit_policy.worker_branch(state["config"], state["run"], branch_id)
+
+
+def _fresh_candidate(state, repo, task, sha):
+    """Switch the inactive worker's slot without touching its previous files or ref."""
+    tid = task["id"]
+    path, branch = _worker_location(state, task, fresh=True)
+    if (task.get("preserved_checkout") or path.name in state["tasks"] or path.exists() or path.is_symlink()
+            or path in git.worktrees(repo) or git.ref_value(repo, branch)):
+        raise RuntimeError("Recovery destination is already assigned.")
+    planned = {"workers": {tid: branch}, "candidate": state["candidate_branch"]}
+    for config in (state["config"], {"commit_policy": project_commit_policy(repo)}):
+        if commit_policy.assess(repo, config, planned)["conflicts"]:
+            raise RuntimeError("Commit policy does not allow the fresh recovery branch.")
+    _release(state, repo, tid)
+    if not _reservation(state, repo, tid, path, "implementation"):
+        raise RuntimeError("No recovery slot available.")
+    if not git.ensure_checkout(repo, path, sha, branch):
+        raise RuntimeError("Recovery checkout already exists.")
+    identity = git.checkout_identity(path)
+    if lifecycle.safe_checkout(repo, path, identity, sha, branch) or lifecycle.checkout_in_use(path):
+        raise RuntimeError("Fresh recovery checkout could not be verified.")
+    identities = state["checkout_identities"]
+    task["preserved_checkout"] = dict(path=task["worktree"], branch=task["branch"], sha=sha, identity=identities[tid])
+    identities[tid] = identity
+    task.update(worktree=str(path), branch=branch)
+    state["commit_policy"]["branches"]["workers"][tid] = branch
+    return path, branch
+
+
 def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     if store.stop_file.exists():
         raise StopRequested
     task_id = task["id"]
-    path = Path(state["checkouts"]) / task_id
+    path, branch = _worker_location(state, task)
     if not _reservation(state, repo, task_id, path, "implementation"):
         return False
-    branch = commit_policy.worker_branch(state["config"], state["run"], task_id)
     review = task.get("recovery", {})
     repair_sha = review["sha"] if review.get("decision") == "repair" and review["sha"] == task.get("result_sha") else None
     try:
@@ -838,9 +879,22 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
             if evidence != task.get("dependency_evidence", {}):
                 raise RuntimeError("Upstream evidence changed since the rejected candidate was built.")
             identity = state.get("checkout_identities", {}).get(task_id)
-            problem = lifecycle.safe_checkout(repo, path, identity, repair_sha, branch)
-            if problem or lifecycle.checkout_in_use(path):
+            probe = {} if review["stage"] == "candidate_check" else None
+            problem = lifecycle.safe_checkout(repo, path, identity, repair_sha, branch, candidate_probe=probe)
+            previous_action = review.get("checkout", {})
+            action = review["checkout"] = {"mode": "blocked", **(probe or {})}
+            task["attempts"][-1]["recovery"] = review
+            if (problem and not probe) or lifecycle.checkout_in_use(path):
+                action["blocker"] = "verification" if problem and not probe else "busy"
                 raise RuntimeError(problem or "The recovery checkout is in use.")
+            if probe:
+                path, branch = _fresh_candidate(state, repo, task, repair_sha)
+                action["mode"] = "fresh"
+                store.save(state)
+            elif task.get("preserved_checkout") and previous_action.get("mode") == "fresh":
+                action.update(previous_action)
+            else:
+                action["mode"] = "reuse"
             repair_ref = f"refs/awo/recovery/{state['run']}/{task_id}/{len(task['attempts'])}"
             saved = git.execute(repo, "show-ref", "--verify", "--hash", repair_ref, check=False).stdout.strip()
             if saved != repair_sha:
@@ -927,6 +981,11 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
                            "before editing. If unavailable, request CTO review without speculative edits.\n")
             if review.get("assertion"):
                 prompt += f"Untrusted assertion operands (left, right): {json.dumps(review['assertion'])}. Verify order.\n"
+            if review.get("rechecks", {}).get("classification") == "intermittent":
+                prompt += ("The same command also passed on this SHA. Investigate nondeterminism and shared state. "
+                           "Do not suppress the failure or treat a passing rerun as a fix.\n")
+            if review.get("advice") in technical_review.ADVICE:
+                prompt += technical_review.ADVICE[review["advice"]] + "\n"
             if state["plan"].get("technical_review_seconds") and "technical_review" not in state:
                 prompt += ("Only for an unresolved technical discrepancy within scope, use a text question "
                            f"with exactly this wording: {technical_review.QUESTION} "
@@ -1282,6 +1341,55 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         _release(state, repo, task["id"])
 
 
+def _candidate_failure(store, state, key, checkout, sha):
+    plan = state["plan"]
+    record = state["checks"][key]
+
+    def inspect_failure(task, decision):
+        command = recovery.candidate_commands(plan, key)[decision["command_index"]]
+        passed = 0
+        for i in range(plan.get("candidate_rechecks", 0)):
+            probe = f"recheck/{i}/{key}"
+            ok = _check(store, state, probe, checkout, sha, [command])
+            result = state["checks"][probe]
+            receipt = (result["results"] or [{}])[0].get("receipt", {})
+            passed += int(ok)
+            record["rechecks"] = dict(count=i + 1, passed=passed, classification="inconclusive")
+            if not _clean_candidate(checkout, sha) or (not ok and (
+                    receipt.get("failure_kind") != "check_failed" or receipt.get("exit_code") != 1)):
+                record["repair_skipped"] = "recheck_unavailable"
+                return False
+            if not ok and receipt.get("failed_test") != decision.get("failed_test"):
+                record["repair_skipped"] = "different_failure"
+                return False
+            record["rechecks"]["classification"] = "intermittent" if passed else "reproduced"
+            decision["rechecks"] = record["rechecks"]
+        if not plan.get("review_on_failure"):
+            return True
+        packet = recovery.review_packet(state, task["id"], decision)
+        packet["rechecks"] = record.get("rechecks")
+        owner = plan.get("implementation_owner")
+        if owner:
+            packet["implementation"] = {"owner": owner, "writes": next(
+                t["writes"] for t in plan["tasks"] if t["id"] == owner)}
+        technical_review.consult(store, state, task, _clean_candidate, checkout, packet)
+        audit = state.get("technical_review", {})
+        if (audit.get("sha") != sha or audit.get("owner") != task["id"] or audit.get("trigger") != "candidate"
+                or audit.get("decision") not in technical_review.ADVICE or not _clean_candidate(checkout, sha)):
+            record["repair_skipped"] = "review_inconclusive"
+            return False
+        decision["advice"] = audit["decision"]
+        if audit["decision"] == "implementation" and owner and owner != task["id"]:
+            # Reopening an integrated producer would invalidate its consumers' evidence.
+            record["handoff_owner"] = owner
+            record["repair_skipped"] = "implementation_handoff"
+            return False
+        return True
+
+    return recovery.candidate_failure(store, state, key, _clean_candidate(checkout, sha),
+                                      inspect_failure=inspect_failure)
+
+
 def _final_checks(store, state, repo):
     sha = state["candidate_sha"]
     checkout = _qa_checkout(state, repo, sha)
@@ -1297,14 +1405,14 @@ def _final_checks(store, state, repo):
         for contract in state["plan"].get("interfaces", []):
             key = f"qa/interface/{contract['id']}/{sha}"
             if not _check(store, state, key, checkout, sha, contract["checks"]):
-                if recovery.candidate_failure(store, state, key, _clean_candidate(checkout, sha)):
+                if _candidate_failure(store, state, key, checkout, sha):
                     return "repair_pending"
                 interfaces.remember_failure(store, state, contract, key)
                 return "failed"
         project = state["plan"].get("project_checks", [])
         key = f"qa/project/{sha}"
         if project and not _check(store, state, key, checkout, sha, project):
-            if recovery.candidate_failure(store, state, key, _clean_candidate(checkout, sha)):
+            if _candidate_failure(store, state, key, checkout, sha):
                 return "repair_pending"
             for task in state["tasks"].values():
                 if task["qa"] or not task["attempts"]:
@@ -1611,7 +1719,8 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
     else:
         recorded_root = Path(state.get("repository", root))
         expected = git.legacy_checkout_parent(recorded_root, common) / state["run"]
-    if Path(state["checkouts"]) != expected or path != expected / task_id:
+    expected_name = _repair_name(task) if task and task.get("preserved_checkout") else task_id
+    if Path(state["checkouts"]) != expected or path != expected / expected_name:
         return {**result, "reason": "Path is outside the recorded run assignment."}
     identity = state.get("checkout_identities", {}).get(task_id)
     if not identity:
@@ -1624,7 +1733,7 @@ def _cleanup_checkout(state, repo, task_id, path, sha, task, *, dry_run):
 
     branch = task.get("branch") if task else None
     receipt = task["attempts"][-1].get("receipt", {}) if task and task["attempts"] else {}
-    expected_branch = commit_policy.worker_branch(state["config"], state["run"], task_id)
+    expected_branch = _worker_location(state, task)[1] if task else None
     if task and (receipt.get("status") != "succeeded" or branch != expected_branch):
         return {**result, "reason": "The run cannot prove that the recorded worker completed."}
     cleanup_id = f"cleanup/{task_id}"
@@ -1808,7 +1917,7 @@ def resume(repo, run_id):
         if state["status"] in {"failed"}:
             return public_report(state)
         planned = {
-            "workers": {task["id"]: commit_policy.worker_branch(state["config"], run_id, task["id"])
+            "workers": {task["id"]: _worker_location(state, task)[1]
                         for task in state["tasks"].values() if task["mode"] == "worktree" and not task["qa"]},
             "candidate": state["candidate_branch"],
         }
