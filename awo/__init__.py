@@ -1,3 +1,3 @@
 """Agent Worktree Orchestrator."""
 
-__version__ = "0.0.14rc5"
+__version__ = "0.0.14rc6"

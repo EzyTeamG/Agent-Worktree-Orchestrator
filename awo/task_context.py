@@ -75,7 +75,7 @@ def packet(memory, state, spec, evidence, sha):
     previous = state["tasks"].get(task, {}).get("attempts", [])
     if previous and (failure := previous[-1].get("recovery")):
         add("prior_failures", task, {k: failure[k] for k in
-            ("stage", "sha", "failure_kind", "fingerprint", "occurrences", "exit_code", "failed_test", "owner", "diagnostic_available") if k in failure})
+            ("stage", "sha", "failure_kind", "fingerprint", "occurrences", "exit_code", "failed_test", "assertion", "owner", "diagnostic_available") if k in failure})
 
     if previous and previous[-1].get("retry_reason"):
         add("prior_failures", task, {"stage": "provider", "kind": previous[-1]["retry_reason"]})

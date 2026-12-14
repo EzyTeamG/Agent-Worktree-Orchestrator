@@ -484,3 +484,42 @@ No extra model session starts automatically.
 A parallel dry run with spare worker capacity and only one initial task surfaces
 blocked task dependencies in `dependency_review`. Review these edges before
 dispatch. AWO leaves the dependency graph unchanged.
+
+### RC6 technical review
+
+Opt in per plan by adding `"technical_review_seconds": 60` alongside
+`candidate_repair_owner`. Use a scoped Native run and the same provider for the
+lead and the repair owner. Omission disables additional model calls. The limit
+is 1–120 seconds, capped by the supervision timeout. It budgets one read-only
+consultation per run. A subsequent worker continuation uses the normal worker
+timeout. Both calls may incur charges. This is a time limit, not a dollar cap.
+
+A trusted public check wrapper can emit these two lines in order on one stream.
+
+```text
+AWO_FAILED_TEST=test_example
+AWO_ASSERTION=missing,invalid
+```
+
+Use only non-sensitive public labels (lowercase ASCII letters and underscores,
+up to 24 characters, starting with a letter) or signed integers of up to nine
+digits. Never emit private probes, credentials, request data or tracebacks.
+The operands are left and right in assertion order. Verify which is the actual
+value. Neither operand authorizes an edit.
+
+Only a structured text request with the exact question
+"Which side conflicts with the public contract?" during candidate repair is
+eligible. AWO requires a named failing test, a clean checkout at the rejected SHA,
+and the assigned owner. The lead uses the owner's pinned model configuration in
+a new read-only session. The reviewer can classify a test expectation or an
+implementation problem. Only fixed guidance can reach the worker. AWO forwards
+no free-form model answer. Uncertain, stale, out-of-scope, mixed-provider and
+permission requests remain manual. A second question never starts another review.
+The worker must verify the diagnosis. A changed candidate still passes through
+the normal checks. Inspect `technical_review` for the decision, elapsed time and
+available usage. An interrupted claim requires operator review.
+
+A resumed Native session can reuse identical SQLite context at the same commit
+when pinned inputs and the context audit match. A fresh session gets the full
+context. Provider API duration includes request latency. Generation timing is
+recorded separately only when supplied by the provider.

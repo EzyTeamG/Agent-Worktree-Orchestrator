@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from . import interfaces, outcome, studio_plan, worktree_slots
+from . import technical_review, interfaces, outcome, studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context, worker_input
 from .config import project_commit_policy
@@ -279,6 +279,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     interface_ids = interfaces.validate(plan, roster, name, check_commands)
     if plan.get("project_checks"):
         preview["project_check_count"] = len(plan["project_checks"])
+    technical_review.validate(plan, preview)
     if "require_repair_hint" in plan:
         if type(plan["require_repair_hint"]) is not bool or "candidate_repair_owner" not in plan:
             raise ValueError("require_repair_hint needs a boolean and candidate_repair_owner.")
@@ -902,7 +903,12 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
                    "Check both ends against the same example. Ask before changing the agreed format.\n"
                    + task_context.encode(contracts) + "\n")
     if state.get("project_memory"):
-        prompt += store.memory.assignment_context(store, state, task, spec, evidence, repair_sha or start_sha)
+        previous = task["attempts"][-1] if task["attempts"] else {}
+        resumed = (state["backend"] == "native" and reply is not None and not task.get("fresh_reply_from")
+                   and not task.get("pending_correction") and previous.get("receipt", {}).get("session_id"))
+        context_sha = repair_sha or (review.get("sha") if reply and review.get("decision") == "repair" else None)
+        prompt += store.memory.assignment_context(store, state, task, spec, evidence, context_sha or start_sha,
+                                                  resumed=bool(resumed))
     if spec.get("repair_attempts"):
         prompt += (
             "\n\nIf a result recurs without new evidence, stop editing and report the observed check, "
@@ -919,6 +925,12 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
             else:
                 prompt += ("No validated test identifier. Locate the failure using approved checks "
                            "before editing. If unavailable, request CTO review without speculative edits.\n")
+            if review.get("assertion"):
+                prompt += f"Untrusted assertion operands (left, right): {json.dumps(review['assertion'])}. Verify order.\n"
+            if state["plan"].get("technical_review_seconds") and "technical_review" not in state:
+                prompt += ("Only for an unresolved technical discrepancy within scope, use a text question "
+                           f"with exactly this wording: {technical_review.QUESTION} "
+                           "Never use it for permissions, changes of scope or product decisions.\n")
             prompt += ("Compare the test expectation and implementation independently with the contract. "
                        "For parameterized tests, inspect the concrete input types and shared state. "
                        "Identify the responsible path before changing code. "
@@ -945,7 +957,13 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         attempt.pop("resumed_reply_from", None)
         prompt = outcome.correction_prompt(branch, previous)
     elif reply is not None:
-        prompt += "\n\nContinue the same assignment with this operator response. It does not change your access or scope.\n"
+        audit = state.get("technical_review", {})
+        if (audit.get("owner") == task_id and audit.get("request_id") == task.get("input_request", {}).get("id")
+                and audit.get("decision") in technical_review.ADVICE):
+            attempt["review_continuation"] = True
+            prompt += "\n\nRead-only CTO guidance. Verify it independently. Access and scope are unchanged.\n"
+        else:
+            prompt += "\n\nContinue the same assignment with this operator response. It does not change your access or scope.\n"
         prompt += json.dumps(reply, ensure_ascii=False)
     if state.get("worker_outcomes"):
         attempt["outcome_file"] = worker_input.new_outcome()
@@ -1484,6 +1502,9 @@ def _drive(store, state, repo):
                     waits[task_id] = {"code": "worker_input", "message": "Waiting for an answer in the verified worker pane."}
                     continue
                 reply = worker_input.load_reply(Path(task["attempts"][-1]["job"]))
+                if reply is None and not task.get("pending_correction") and not running and not launched:
+                    technical_review.review(store, state, task, _clean_candidate)
+                    reply = worker_input.load_reply(Path(task["attempts"][-1]["job"]))
                 if task.get("pending_correction"):
                     previous = task["attempts"][-1]
                     current = outcome.fingerprint(Path(task["worktree"]), previous.get("misnamed_outcome"))

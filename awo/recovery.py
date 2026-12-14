@@ -79,7 +79,7 @@ def review_packet(state, owner, decision):
     """Route evidence to the lead without granting any worker new paths or permissions."""
     spec = next(t for t in state["plan"]["tasks"] if t["id"] == owner)
     return dict(owner=owner, upstream=spec["needs"], writes=spec["writes"],
-                check=decision["check"], sha=decision["sha"], failed_test=decision.get("failed_test"),
+                check=decision["check"], sha=decision["sha"], assertion=decision.get("assertion"), failed_test=decision.get("failed_test"),
                 action="review_scope" if decision.get("failed_test") else "collect_diagnostic")
 
 
@@ -116,6 +116,8 @@ def candidate_failure(store, state, key, clean):
     decision["diagnostic_available"] = bool(receipt.get("failed_test"))
     if receipt.get("failed_test"):
         decision["failed_test"] = receipt["failed_test"]
+        if receipt.get("assertion"):
+            decision["assertion"] = receipt["assertion"]
     elif plan.get("require_repair_hint"):
         record["repair_skipped"] = "missing_test_identifier"
         record["cto_review"] = review_packet(state, owner, decision)

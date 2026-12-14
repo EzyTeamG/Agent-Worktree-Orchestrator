@@ -95,6 +95,16 @@ def _terminal(job: Path) -> dict:
             sanitized[key] = result[key]
     if type(result.get("exit_code")) is int:
         sanitized["exit_code"] = result["exit_code"]
+    if result.get("review_verdict") in ("test_expectation", "implementation", "escalate"):
+        sanitized["review_verdict"] = result["review_verdict"]
+    if type(result.get("api_ms")) is int and result["api_ms"] > 0:
+        sanitized["api_ms"] = result["api_ms"]
+    if type(result.get("generation_ms")) is int and result["generation_ms"] > 0:
+        sanitized["generation_ms"] = result["generation_ms"]
+    pair = result.get("assertion")
+    if isinstance(pair, list) and len(pair) == 2 and all(
+            isinstance(x, str) and re.fullmatch(r"[a-z][a-z_]{0,23}|-?[0-9]{1,9}", x) for x in pair):
+        sanitized["assertion"] = pair
     test = result.get("failed_test")
     if isinstance(test, str) and re.fullmatch(r"test_[a-zA-Z0-9_]{1,100}", test):
         sanitized["failed_test"] = test
@@ -144,7 +154,7 @@ def supported() -> bool:
     return all(supervision_checks().values())
 
 
-def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str, *, outcome_file=None) -> None:
+def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str, *, outcome_file=None, review=False) -> None:
     """Reserve a fresh attempt directory and start its independent supervisor.
 
     Existing launch claims are never recycled. An ambiguous attempt must be
@@ -156,7 +166,7 @@ def start(job: Path, cwd: Path, argv: list[str], timeout: float, provider: str, 
         raise RuntimeError("native execution requires Linux /proc, pidfds, and memfd support")
     job = job.resolve()
     request = json.dumps({"cwd": str(cwd.resolve()), "argv": argv, "timeout": timeout,
-                          "provider": provider, "outcome_file": outcome_file})
+                          "provider": provider, "outcome_file": outcome_file, "review": review})
     job.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (job / "identity.json").exists() or (job / "receipt.json").exists():
         raise FileExistsError("native attempt already has execution state")
@@ -288,7 +298,7 @@ class _Observation:
 
     def __init__(self, provider: str):
         self.provider = provider
-        self.failed_test = None
+        self.failed_test = self.assertion = self.api_ms = self.generation_ms = None
         self.check_lines = {name: deque(maxlen=12) for name in ("stdout", "stderr")} if provider == "check" else None
         self.check_environment_error = False
         self.session_id = None
@@ -309,6 +319,10 @@ class _Observation:
             match = re.fullmatch(rb"AWO_FAILED_TEST=(test_[a-zA-Z0-9_]{1,100})(?: \([^\r\n]*\))?", line)
             if match and not self.failed_test:
                 self.failed_test = match[1].decode("ascii")
+            label = rb"([a-z][a-z_]{0,23}|-?[0-9]{1,9})"
+            pair = re.fullmatch(rb"AWO_ASSERTION=" + label + b"," + label, line)
+            if self.failed_test and pair and not self.assertion:
+                self.assertion = [x.decode("ascii") for x in pair.groups()]
             if _CHECK_ENVIRONMENT_ERROR.match(line):
                 self.check_environment_error = True
             normalized = _DURATION.sub(rb"\1<elapsed>", line).split()
@@ -332,6 +346,10 @@ class _Observation:
         if not isinstance(event, dict):
             return
         event_type = event.get("type")
+        if event_type in {"turn.completed", "result"}:
+            self.generation_ms = event.get("generation_ms")
+            if valid_model_id(event.get("model")):
+                self.reported_model = event["model"]
         if event_type in {"turn.started", "item.started", "item.completed", "assistant", "user"}:
             self.turn_started = True
             if self.failure_hint == "session_unavailable":
@@ -370,6 +388,7 @@ class _Observation:
             if event_type == "result":
                 self.usage = _usage(event.get("usage"))
                 self.reported_cost = event.get("total_cost_usd")
+                self.api_ms = event.get("duration_api_ms")
                 if event.get("subtype") == "success" and event.get("is_error") is False:
                     self.completion = "result.success"
                     self.final_response = _final_excerpt(event.get("result"))
@@ -396,6 +415,8 @@ class _Observation:
             failure = {"status": "failed", "exit_code": exit_code, "failure_kind": kind}
             if self.failed_test:
                 failure["failed_test"] = self.failed_test
+                if self.assertion:
+                    failure["assertion"] = self.assertion
             if any(self.check_lines.values()):
                 streams = [b"\n".join(lines) for lines in self.check_lines.values()]
                 failure["diagnostic_sha256"] = sha256(b"\0".join(streams)).hexdigest()
@@ -540,6 +561,13 @@ def _worker() -> None:
         result["reported_model"] = observation.reported_model
     if observation is not None and observation.usage:
         result["usage"] = observation.usage
+    if observation is not None and type(observation.generation_ms) is int and observation.generation_ms > 0:
+        result["generation_ms"] = observation.generation_ms
+    if observation is not None and type(observation.api_ms) is int and observation.api_ms > 0:
+        result["api_ms"] = observation.api_ms
+    if observation is not None and request.get("review") and result.get("status") == "succeeded":
+        verdict = (observation.final_response or "").strip()
+        result["review_verdict"] = verdict if verdict in ("test_expectation", "implementation") else "escalate"
     if (observation is not None and observation.final_response and result.get("status") == "succeeded"
             and request.get("outcome_file") and not (Path(request["cwd"]) / request["outcome_file"]).exists()):
         result["final_response"] = observation.final_response

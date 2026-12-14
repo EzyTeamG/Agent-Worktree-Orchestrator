@@ -39,6 +39,35 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual(result, 0)
         return json.loads(output.getvalue())
 
+    def test_identical_pinned_context_reused_only_on_resume(self):
+        spec = self.fixture.task("reader", "EMP-008")
+        spec["context_paths"] = ["control.txt"]
+        task = dict(id="reader", seat="EMP-008", provider="codex", attempts=[])
+        state = dict(run="reuse", plan={"tasks": [spec]}, tasks={"reader": task}, context_version=2)
+        store = RunStore(self.memory.common, "reuse")
+        def render(resume):
+            return self.memory.assignment_context(store, state, task, spec, {}, self.fixture.base, resumed=resume)
+        self.assertIn("control.txt", render(False))
+        task["attempts"].append({})
+        render(True)  # The second audit can record the first missing handoff.
+        task["attempts"].append({})
+        self.assertIn("Same verified context", render(True))
+        self.assertIn("control.txt", render(False))
+
+    def test_review_limits_and_diagnostics(self):
+        from awo import technical_review
+        for budget in (0, 121, True, "5"):
+            with self.assertRaises(ValueError):
+                technical_review.validate({"technical_review_seconds": budget, "candidate_repair_owner": "owner"},
+                                          {"worker_access": "scoped", "backend": "native"})
+        obs = native._Observation("check")
+        obs.feed(b"AWO_FAILED_TEST=test_one", "stderr")
+        obs.feed(b"AWO_ASSERTION=unsafe/path,invalid", "stderr")
+        self.assertNotIn("assertion", obs.result(1))
+        obs = native._Observation("codex")
+        obs.feed(b'{"type":"turn.completed","generation_ms":100,"model":"example"}', "stdout")
+        self.assertEqual((obs.generation_ms, obs.reported_model), (100, "example"))
+
     def test_context_preview_and_tracked_inputs(self):
         task = self.fixture.task("reader", "EMP-008")
         task.update(context_paths=["control.txt"], memory_keys=["missing"])
