@@ -16,6 +16,20 @@ ADVICE = {
 
 
 def validate(plan, preview):
+    for key in ("candidate_rechecks", "review_on_failure", "implementation_owner"):
+        if key not in plan:
+            continue
+        value = plan[key]
+        if not plan.get("candidate_repair_owner"):
+            raise ValueError(f"{key} requires candidate_repair_owner.")
+        if key == "candidate_rechecks" and (type(value) is not int or not 0 <= value <= 3):
+            raise ValueError("candidate_rechecks must be an integer from 0 to 3.")
+        if key == "review_on_failure" and (type(value) is not bool or value and not plan.get("technical_review_seconds")):
+            raise ValueError("review_on_failure requires a boolean and a review budget when enabled.")
+        if key == "implementation_owner" and (not plan.get("review_on_failure") or
+                not any(t["id"] == value and t["mode"] == "worktree" and t["writes"] for t in plan["tasks"])):
+            raise ValueError("implementation_owner requires a writable assignment and review_on_failure.")
+        preview[key] = value
     if "technical_review_seconds" not in plan:
         return
     seconds = plan["technical_review_seconds"]
@@ -37,13 +51,19 @@ def review(store, state, task, clean):
             or packet["sha"] != state["candidate_sha"] or attempt.get("repair_from") != packet["sha"]
             or store.stop_file.exists()):
         return
-    path = Path(task["worktree"])
+    consult(store, state, task, clean, Path(task["worktree"]), packet, request["id"])
+
+
+def consult(store, state, task, clean, path, packet, request_id=None):
+    seconds = state["plan"].get("technical_review_seconds")
+    if not seconds or store.stop_file.exists() or "technical_review" in state:
+        return
     provider = state.get("lead_provider") or task["provider"]
     if provider != task["provider"] or not clean(path, packet["sha"]):
         return
     job = store.path / "technical-review"
     audit = state["technical_review"] = dict(owner=task["id"], sha=packet["sha"], provider=provider,
-        question=QUESTION, request_id=request["id"], decision="escalate", status="claimed")
+        question=QUESTION, request_id=request_id, trigger="question" if request_id else "candidate", decision="escalate", status="claimed")
     # Persist before dispatch. Never launch a second model call after an ambiguous interruption.
     store.save(state)
     prompt = (
@@ -73,7 +93,8 @@ def review(store, state, task, clean):
         if (result["status"] == "succeeded" and verdict in ADVICE and not store.stop_file.exists()
                 and time.monotonic() - start <= seconds and clean(path, packet["sha"])
                 and (not task.get("model") or result.get("reported_model", task["model"]) == task["model"])):
-            worker_input.save_reply(Path(attempt["job"]), {"question": QUESTION, "reply": ADVICE[verdict]})
+            if request_id:
+                worker_input.save_reply(Path(task["attempts"][-1]["job"]), {"question": QUESTION, "reply": ADVICE[verdict]})
             audit["decision"] = verdict
     except (OSError, ValueError, RuntimeError):
         audit["status"] = "unavailable"

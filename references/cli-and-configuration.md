@@ -458,11 +458,50 @@ Set these top-level plan fields alongside the usual final checks, using a truste
 }
 ```
 
-Run only reviewed commands in a suitably isolated environment. No test command is inferred. Project checks run after the interface gates on the merged SHA, before QA and final checks. Ensure the command rejects an empty suite if required. Preserve test coverage and review assertion changes. Exit 1 indicates a reproducible check failure. Wrappers should return 124 for timeout and 125 for infrastructure faults. They can emit a single non-sensitive `AWO_FAILED_TEST=test_case_name` line for an untrusted clue. Reports retain the first valid identifier and a diagnostic fingerprint, never raw check output.
+Run only reviewed commands in a suitably isolated environment. No test command is inferred. Project checks run after the interface gates on the merged SHA, before QA and final checks. Ensure the command rejects an empty suite if required. Preserve test coverage and review assertion changes. Exit 1 indicates an observed check failure. Wrappers should return 124 for timeout and 125 for infrastructure faults. They can emit a single non-sensitive `AWO_FAILED_TEST=test_case_name` line for an untrusted clue. Reports retain the first valid identifier and a diagnostic fingerprint, never raw check output.
 
-Omit the owner for verification only. A scoped Native run can reopen one retained implementation leaf at the exact candidate SHA after a clean failure. The leaf must participate in the failing interface. Earlier guided repair consumes this allowance. A changed checkout, unknown failure, timeout, permission issue, stale worker branch or parallel merge without an exact owner requires review. A repair keeps the original Git checkpoint and write scope. Final verification runs again on changed code. Review failed and resolved checks together. Unresolved project checks can be recalled with explicit memory_from, matching command digest and compatible base.
+Omit the owner for verification only. A scoped Native run can reopen one retained implementation leaf at the exact candidate SHA after a clean failure. The leaf must participate in the failing interface. Earlier guided repair consumes this allowance. A changed QA checkout, unknown failure, timeout, permission issue, stale worker branch or parallel merge without an exact owner requires review. A repair keeps the original Git checkpoint and write scope. Final verification runs again on changed code. Review failed and resolved checks together. Unresolved project checks can be recalled with explicit memory_from, matching command digest and compatible base.
 
 Adaptive parallelism estimates independent tasks across staggered dependency waves for plans up to 256 tasks. Larger plans use wave width. All worker, checkout, ownership and dependency constraints remain in force.
+
+### RC7 candidate recovery
+
+On a scoped Native candidate repair, AWO reuses a verified clean worker tree.
+If only local file changes block reuse (including ignored Python caches), AWO
+preserves the old tree and branch and reserves a fresh tree at the rejected SHA.
+It uses a worker branch ending in `/repair-<hash>/<task>` under the configured
+prefix and run. Both the saved and current commit policies must allow it.
+Hooks remain active. Inspect `preserved_checkout` and the attempt's
+`recovery.checkout` for the outcome. Budget and write scope stay unchanged.
+Review the preserved tree manually. Cleanup never deletes it. A busy tree,
+changed identity, ref mismatch, hidden index flags or occupied destination
+blocks dispatch. Focused task repairs still require the original clean tree.
+
+These optional fields extend the candidate plan above. Replace the example
+owner with a retained implementation worker in your plan.
+
+```json
+{
+  "candidate_rechecks": 3,
+  "technical_review_seconds": 60,
+  "review_on_failure": true,
+  "implementation_owner": "storage"
+}
+```
+
+Enable rechecks only for isolated, repeatable commands. AWO repeats the failed
+command zero to three times at the same SHA, default zero. Each invocation
+uses the normal check timeout. Mixed results are intermittent. A pass never
+overrides the original failure. A different failing test or an environment
+error stops automatic repair. Inspect the original check's `rechecks` and
+`repair_skipped` fields. Diagnostic runs have separate `recheck/` keys.
+
+Early review uses the single billable read-only review described below before
+worker repair. It runs on the verified QA candidate and shares the review
+budget with question handling. An inconclusive verdict stops dispatch.
+If the implementation belongs to a different declared worker, inspect
+`handoff_owner` and plan a scoped follow-up. AWO leaves integrated dependencies
+intact. No reviewer may grant new write paths or waive a failing gate.
 
 ### RC5 diagnostic review
 
@@ -507,7 +546,7 @@ digits. Never emit private probes, credentials, request data or tracebacks.
 The operands are left and right in assertion order. Verify which is the actual
 value. Neither operand authorizes an edit.
 
-Only a structured text request with the exact question
+By default, only a structured text request with the exact question
 "Which side conflicts with the public contract?" during candidate repair is
 eligible. AWO requires a named failing test, a clean checkout at the rejected SHA,
 and the assigned owner. The lead uses the owner's pinned model configuration in
