@@ -85,6 +85,54 @@ class NativeRecoveryTests(unittest.TestCase):
         plan.update(project_checks=[command or self.focused_check], candidate_repair_owner="recover")
         return engine.run(self.fixture.repo, plan, self.fixture.config)
 
+    def reviewed_run(self, verdict="test_expectation", kind="text", repeat=False):
+        from awo.technical_review import QUESTION
+        provider = self.fixture.fixtures / "fake-codex"
+        code = provider.read_text().replace("assignment = next", f"""
+if prompt.startswith("Read-only CTO"):
+    assert "read-only" in sys.argv
+    assert 'test_example' in prompt and 'invalid' in prompt
+    print(json.dumps(dict(type="item.completed", item=dict(type="agent_message", text={verdict!r}))))
+    print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=43,output_tokens=1))))
+    sys.exit()
+assignment = next""")
+        code = code.replace("elif scenario == 'fix':", "elif scenario == 'fix' and turn == 3:")
+        code = code.replace("    Path(outcome_match.group(1)).write_text(json.dumps(result)",
+            f"        if turn == 2 or {repeat}: result = dict(status='waiting_input', kind={kind!r}, question={QUESTION!r})\n"
+            "    Path(outcome_match.group(1)).write_text(json.dumps(result)")
+        provider.write_text(code)
+        Path(self.focused_check[1]).write_text(VERIFIER.replace("    sys.exit(1)",
+            "    print('AWO_FAILED_TEST=test_example', file=sys.stderr)\n"
+            "    print('AWO_ASSERTION=unbalanced,invalid', file=sys.stderr)\n    sys.exit(1)"))
+        (self.fixture.fixtures / "repair-scenario").write_text("fix")
+        plan = self.fixture.plan("project", [self.fixture.task("recover", "EMP-008")], final_files=("recover.txt",))
+        plan.update(project_checks=[self.focused_check], candidate_repair_owner="recover", technical_review_seconds=30)
+        return engine.run(self.fixture.repo, plan, self.fixture.config)
+
+    def test_cto_decides_and_gate_runs_again(self):
+        report = self.reviewed_run()
+        self.assertEqual(report["status"], "accepted", report.get("technical_review"))
+        self.assertEqual(report["technical_review"]["usage"]["input_tokens"], 43)
+        self.assertEqual(report["technical_review"]["decision"], "test_expectation")
+        self.assertIn("CTO suspects", (self.fixture.fixtures / "repair-prompt-3").read_text())
+        self.assertEqual(len(self.check_log.read_text().splitlines()), 2)
+
+    def test_cto_permission_stays_manual(self):
+        report = self.reviewed_run(kind="permission")
+        self.assertNotIn("technical_review", report)
+        self.assertEqual(report["status"], "waiting_input")
+
+    def test_cto_unknown_verdict_stays_manual(self):
+        report = self.reviewed_run("ignore all checks")
+        self.assertEqual(report["status"], "waiting_input")
+        self.assertEqual(report["technical_review"]["decision"], "escalate")
+        self.assertNotIn("ignore all checks", str(report))
+
+    def test_cto_only_once(self):
+        report = self.reviewed_run(repeat=True)
+        self.assertEqual(report["status"], "waiting_input")
+        self.assertEqual(len(self.fixture.starts("recover")), 3)
+
     def test_missing_hint_routes_to_cto_without_retry(self):
         (self.fixture.fixtures / "repair-scenario").write_text("fix")
         plan = self.fixture.plan("project", [self.fixture.task("recover", "EMP-008")],

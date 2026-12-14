@@ -170,7 +170,8 @@ def public_report(state):
         "escalations": escalations,
     }
     usage = {}
-    for attempt in attempts:
+    billable = attempts + ([state["technical_review"]] if "technical_review" in state else [])
+    for attempt in billable:
         for key, value in attempt.get("usage", {}).items():
             usage[key] = usage.get(key, 0) + value
     start = datetime.fromisoformat(state["created_at"])
@@ -194,8 +195,8 @@ def public_report(state):
         "estimated_critical_path_minutes": max(critical_path.values(), default=None),
         **_worker_timeline(state.get("history", [])),
         "reported_usage": usage or None,
-        "reported_cost_usd": sum(attempt["reported_cost_usd"] for attempt in attempts)
-        if attempts and all("reported_cost_usd" in attempt for attempt in attempts) else None,
+        "reported_cost_usd": sum(attempt["reported_cost_usd"] for attempt in billable)
+        if billable and all("reported_cost_usd" in attempt for attempt in billable) else None,
     }
     if state.get("outcome_protocol") in (2, 3):
         corrections = [a for task in workers for a in task["attempts"] if "correction_from" in a]
