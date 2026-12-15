@@ -584,3 +584,55 @@ Choose relevant risks and replace the example file with a tracked project contra
 - Omit `review_seconds` for checks and guidance alone. Setting 1–180 seconds authorizes **one additional potentially billable session** after automated candidate checks pass. It requires scoped Native execution and one matching provider. The reviewer uses a fresh read-only session with the first implementation worker's provider and model settings. The lower of the plan and supervisor timeouts applies. This session is separate from optional technical review during recovery.
 - The reviewer compares the candidate with the base and public contract. Only an exact `approve` on an unchanged checkout can pass. A defect, coverage gap, inconclusive result, interruption or invalid receipt blocks acceptance. A claimed session is never automatically rebilled. Inspect the retained candidate and prepare a scoped follow-up when needed.
 - Inspect `quality_evidence` for passed command counts and SHA, `checks` for receipts and `independent_qa` for the decision, time and available usage. Selected risks describe review scope. Passing syntax checks alone gives no assurance of behavioral coverage. Explicit `memory_from` references can recall a defect or coverage gap at the original base or candidate. The report contains no reviewer transcript.
+
+## RC9 supervised recovery
+
+For a high-risk job, add this fragment to a plan with scoped Native workers,
+a single matching provider and meaningful final checks. Run a dry run first.
+An empty `cto_recovery` object selects the limits below. Omitting that key keeps
+the RC8 review behavior and its original budget.
+
+```json
+{
+  "quality_gate": {
+    "risks": ["boundaries", "ordering"],
+    "review_seconds": 90,
+    "cto_recovery": {"repairs": 2, "staffing": 1, "calls": 14}
+  }
+}
+```
+
+- Authorize 0–2 extra repair tasks per run, 0–1 staffing requests and 2–14
+  read-only calls in total. The timeout applies to each consultation. Ordinary
+  worker timeouts and task-level retry budgets are separate. These are call
+  limits, with no automatic dollar ceiling. Keep the original plan budgeted
+  and use the stop command before exceeding a monetary allowance.
+- The independent reviewer inspects the integrated revision. A defect report
+  identifies the affected assignment, expected and observed behavior, risk,
+  reproduction, specialist and regression check. Exit-one failures from
+  supervised project, interface, QA and final checks also reach the CTO.
+  Unavailable environments and ambiguous approvals stop the run.
+- The investigator checks the cause against the code, reviews prior strategies
+  and recent successful assignments, then selects an existing seat. Two
+  disjoint owners may share the two available repair slots. Each repair starts
+  on the current candidate and inherits its owner's allowed paths and provider.
+  Worktree capacity, branch policy and Git hooks still apply. A repeated
+  strategy for the same owner escalates. A new revision goes through checks,
+  independent QA and a separate final CTO review. An unchanged rejected
+  revision cannot receive another paid decision on resume.
+- When skills are missing, EMP-051 first considers reuse. EMP-052 proposes a
+  local practice and a trial. EMP-053 prepares a role, procedure and worked
+  trial. Independent staff QA and the CTO must approve that exercise before a
+  temporary specialist can perform a real checked repair. TEMP-001 exists
+  only in this run. The exercise uses local evidence, with no external skill
+  download. Use the technical staffing workflow and a new approved base for
+  permanent seats.
+- Keep the run directory private. It contains structured case answers and
+  repair briefs. Public reports contain consultation receipts, decision codes,
+  revision IDs and strategy hashes. The supervisor journals assignment and
+  verification records into SQLite. Inspect them with
+  `awo memory show --repo . --run RUN --task cto-fix-1`.
+  Treat prior results as suggestions. Verify all new candidates independently.
+- Use a fresh follow-up plan to change the scope after investigation starts.
+  Publish staffing files in a separate approved change. The legacy candidate
+  repair owner and this controller cannot both own candidate repair.

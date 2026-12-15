@@ -47,6 +47,8 @@ Use `awo memory show --run <run> --task <task>` to read a task's assignment and 
 
 Preview selected context and skipped sources before dispatch with `awo memory preview --file plan.json --task <task>`.
 
+For supervised recovery, see the [RC9 plan and budget](references/cli-and-configuration.md#rc9-supervised-recovery). The CTO can investigate QA failures, assign scoped repairs and request a temporary specialist. Final acceptance requires fresh checks, independent QA and CTO verification.
+
 The [RC8 quality gate](references/cli-and-configuration.md#rc8-candidate-quality-gate) shares pinned project references, guides edge-case verification and records candidate evidence. A separately budgeted read-only reviewer can check the final diff before acceptance.
 
 [Verify shared interfaces](references/cli-and-configuration.md#verify-shared-interfaces-0014-rc3) on the integrated candidate before acceptance.

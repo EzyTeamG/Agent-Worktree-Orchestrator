@@ -312,6 +312,7 @@ class _Observation:
         self.reported_model = None
         self.reported_effort = None
         self.review_answer = None
+        self.case_answer = None
         self.completion = None
         self.failure = None
         self.failure_hint = None
@@ -387,6 +388,7 @@ class _Observation:
                 if isinstance(item, dict) and item.get("type") == "agent_message":
                     self.final_response = _final_excerpt(item.get("text"))
                     self.review_answer = _review_answer(item.get("text"))
+                    self.case_answer = item.get("text")
             if event_type == "thread.started" and valid_session_id(event.get("thread_id")):
                 self.session_id = event["thread_id"]
             if event_type == "turn.completed":
@@ -410,6 +412,7 @@ class _Observation:
                     self.completion = "result.success"
                     self.final_response = _final_excerpt(event.get("result"))
                     self.review_answer = _review_answer(event.get("result"))
+                    self.case_answer = event.get("result")
                 elif (not self.turn_started and event.get("startup_failure_reason") == "resume_target_not_found"
                       and event.get("num_turns") == 0 and event.get("duration_api_ms") == 0):
                     self.failure = "session_unavailable"
@@ -586,6 +589,15 @@ def _worker() -> None:
     if observation is not None and type(observation.api_ms) is int and observation.api_ms > 0:
         result["api_ms"] = observation.api_ms
     if observation is not None and request.get("review") and result.get("status") == "succeeded":
+        if request["review"] == "case":
+            raw = observation.case_answer
+            if isinstance(raw, str) and len(raw) <= 8192:
+                try:
+                    answer = json.loads(raw)
+                    if isinstance(answer, dict) and all(isinstance(v, str) for v in answer.values()):
+                        _write(job, "case.json", answer)
+                except (ValueError, RecursionError):
+                    pass
         verdict = observation.review_answer
         result["review_verdict"] = verdict if verdict in ("test_expectation", "implementation", "approve", "defect", "coverage_gap") else "escalate"
     if (observation is not None and observation.final_response and result.get("status") == "succeeded"
