@@ -360,12 +360,17 @@ class _Observation:
             for source in (event, event.get("turn")):
                 if not isinstance(source, dict):
                     continue
-                effort = source.get("reasoning_effort") or source.get("model_reasoning_effort")
+                model = source.get("model")
+                if valid_model_id(model):
+                    self.reported_model = model if self.reported_model in (None, model) else "multiple_models"
+                reasoning = source.get("reasoning")
+                effort = (source.get("reasoning_effort") or source.get("model_reasoning_effort")
+                          or (reasoning.get("effort") if isinstance(reasoning, dict) else None))
                 if effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
                     self.reported_effort = effort if self.reported_effort in (None, effort) else "mixed"
         if event_type in {"turn.completed", "result"}:
             self.generation_ms = event.get("generation_ms")
-            if valid_model_id(event.get("model")):
+            if self.provider != "codex" and valid_model_id(event.get("model")):
                 self.reported_model = event["model"]
         if event_type in {"turn.started", "item.started", "item.completed", "assistant", "user"}:
             self.turn_started = True
@@ -373,7 +378,7 @@ class _Observation:
                 self.failure_hint = None
         if ((self.provider == "codex" and event_type == "thread.started")
                 or (self.provider == "claude" and event_type == "system" and event.get("subtype") == "init")):
-            if valid_model_id(event.get("model")):
+            if self.provider != "codex" and valid_model_id(event.get("model")):
                 self.reported_model = event["model"]
         if event_type in {"turn.failed", "error", "result"}:
             details = event.get("error")

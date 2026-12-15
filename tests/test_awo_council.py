@@ -62,10 +62,13 @@ else:
         self.assertNotIn("missing branch", str(r))
 
     def test_staffing(self):
+        self.plan["quality_gate"]["cto_recovery"]["scope"] = "staff-trial"
         r = self.execute("HR")
         self.assertEqual(r["status"], "accepted", r.get("investigations"))
         self.assertEqual(r["tasks"]["cto-fix-1"]["seat"], "TEMP-001")
         self.assertEqual(len(r["consultations"]), 9)
+        self.assertEqual(r["recovery_scope"]["staffing"], 1)
+        self.assertEqual(r["recovery_scope"]["calls"], 9)
         self.assertNotIn("_specialist", r)
 
     def test_independent_veto(self):
