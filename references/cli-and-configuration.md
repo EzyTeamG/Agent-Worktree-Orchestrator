@@ -636,3 +636,24 @@ the RC8 review behavior and its original budget.
 - Use a fresh follow-up plan to change the scope after investigation starts.
   Publish staffing files in a separate approved change. The legacy candidate
   repair owner and this controller cannot both own candidate repair.
+
+## RC10 shared recovery
+
+Set `quality_gate.cto_recovery.scope` to the same ID in related plans using
+the same primary Git worktree. Use 1–64 letters, digits, underscores or hyphens.
+Choose a fresh ID for an independent trial. For example:
+
+```json
+{"risks":["ordering"],"review_seconds":90,
+ "cto_recovery":{"scope":"checkout-123","repairs":2,"staffing":1,"calls":14}}
+```
+
+The supervisor reserves each consultation, repair assignment and staffing
+request in the project's SQLite memory before dispatch. A team consumes one
+repair slot per member. Limits are fixed on first use. Interrupted reservations
+stay charged. The scope does not cap original implementation jobs or dollars.
+An absent scope retains the run-local budget. Keep a temporary specialist local
+to its approved run. Reuse of a previous repair seat requires an alternative
+and justification. Repeating a normalized strategy for the same path set stops
+dispatch, even under a renamed owner. This detects formatting variants, not all
+semantic paraphrases. Check `recovery_scope` in the run report for usage.
