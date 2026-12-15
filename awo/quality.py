@@ -3,7 +3,7 @@
 import json
 import time
 
-from . import agents, task_context
+from . import agents, task_context, council
 from .execution import native
 
 
@@ -20,8 +20,8 @@ def validate(repo, plan, preview):
     if "quality_gate" not in plan:
         return
     gate = plan["quality_gate"]
-    if not isinstance(gate, dict) or set(gate) - {"risks", "shared_paths", "review_seconds"}:
-        raise ValueError("quality_gate supports risks, shared_paths and review_seconds only.")
+    if not isinstance(gate, dict) or set(gate) - {"risks", "shared_paths", "review_seconds", "cto_recovery"}:
+        raise ValueError("quality_gate supports risks, shared_paths review_seconds and cto_recovery.")
     risks = gate.get("risks")
     if (
         not isinstance(risks, list)
@@ -59,6 +59,7 @@ def validate(repo, plan, preview):
         "review_provider": provider if seconds else None,
         "recommendation": "independent_review" if independent else "focused_checks",
     }
+    council.validate(repo, plan, preview)
 
 
 def guidance(plan, repairing=False):

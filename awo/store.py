@@ -136,7 +136,7 @@ def _worker_timeline(history):
 
 def public_report(state):
     """Return evidence and identities without serializing prompts or config into reports."""
-    report = {key: value for key, value in state.items() if key not in {"plan", "config", "dispatch_waits"}}
+    report = {key: value for key, value in state.items() if not key.startswith("_") and key not in {"plan", "config", "dispatch_waits"}}
     if state.get("backend") == "herdr" and state.get("worker_access") != "provider-managed":
         report["worker_access"] = "legacy-unverified"
         report["worker_access_warning"] = (
@@ -171,6 +171,11 @@ def public_report(state):
     }
     usage = {}
     billable = attempts + ([state["technical_review"]] if "technical_review" in state else [])
+    billable.extend(state.get("consultations", []))
+    for investigation in state.get("investigations", []):
+        if investigation["status"] == "escalated":
+            escalations.append(dict(stage="cto", sha=investigation["sha"], decision="escalate",
+                                    reason=investigation["reason"]))
     if review := state.get("independent_qa"):
         billable.append(review)
         if review["decision"] != "approve":

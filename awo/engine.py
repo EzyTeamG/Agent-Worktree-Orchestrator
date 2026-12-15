@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from . import quality, technical_review, interfaces, outcome, studio_plan, worktree_slots
+from . import council, quality, technical_review, interfaces, outcome, studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context, worker_input
 from .config import project_commit_policy
@@ -1393,6 +1393,19 @@ def _candidate_failure(store, state, key, checkout, sha):
                                       inspect_failure=inspect_failure)
 
 
+def _investigate(store, state, repo, checkout, key):
+    record = state["checks"][key]
+    if "cto_recovery" not in state["plan"].get("quality_gate", {}):
+        return "failed"
+    failed = next((r for r in record["results"] if r["status"] == "failed"), {})
+    receipt = failed.get("receipt", {})
+    if receipt.get("failure_kind") != "check_failed" or receipt.get("exit_code") != 1:
+        return "failed"
+    failure = dict(decision="check_failed", check=key, index=failed.get("index"),
+                   test=receipt.get("failed_test"), assertion=receipt.get("assertion"))
+    return council.assess(store, state, repo, checkout, _clean_candidate, failure)
+
+
 def _final_checks(store, state, repo):
     sha = state["candidate_sha"]
     checkout = _qa_checkout(state, repo, sha)
@@ -1411,7 +1424,7 @@ def _final_checks(store, state, repo):
                 if _candidate_failure(store, state, key, checkout, sha):
                     return "repair_pending"
                 interfaces.remember_failure(store, state, contract, key)
-                return "failed"
+                return _investigate(store, state, repo, checkout, key)
         project = state["plan"].get("project_checks", [])
         key = f"qa/project/{sha}"
         if project and not _check(store, state, key, checkout, sha, project):
@@ -1427,7 +1440,7 @@ def _final_checks(store, state, repo):
                     "candidate_sha": sha, "check": key, "category": state["checks"][key]["category"],
                     "commands_sha256": interfaces.digest(project), "status": "failed",
                 })
-            return "failed"
+            return _investigate(store, state, repo, checkout, key)
         for task in state["tasks"].values():
             failure = task.get("recovery", {})
             if failure.get("stage") == "candidate_check" and failure["sha"] != sha:
@@ -1468,6 +1481,18 @@ def _final_checks(store, state, repo):
             store.write_progress(state, task, "verified" if passed else "failed", check=final_key, **evidence)
         if store.stop_file.exists():
             raise StopRequested
+        if "cto_recovery" in state["plan"].get("quality_gate", {}):
+            if not passed or not qa_ok:
+                failed = next((k for k, v in state["checks"].items() if v["sha"] == sha
+                               and k.startswith(("final/", "qa/")) and v["status"] == "failed"), None)
+                return _investigate(store, state, repo, checkout, failed) if failed else "failed"
+            result = council.assess(store, state, repo, checkout, _clean_candidate)
+            if result == "accepted":
+                for case in state["investigations"][:-1]:
+                    for k, v in state["checks"].items():
+                        if k.startswith(("final/", "qa/")) and v["sha"] == case["sha"] and v["status"] == "failed":
+                            v["resolved_by"] = sha
+            return result
         if passed and qa_ok and state.get("quality_enabled"):
             if not quality.verify(store, state, checkout, _clean_candidate):
                 quality.remember(store, state)
@@ -1513,6 +1538,7 @@ def _drive(store, state, repo):
     state.update(_capacity_limits(plan, config, state["worktree_limit"]))
     tasks = state["tasks"]
     specs = {item["id"]: item for item in plan["tasks"]}
+    specs.update(state.get("_repairs", {}))
     paths = {key: list(map(studio_plan.relative_path, item["writes"])) for key, item in specs.items()}
     gates = _gate_requirements(plan)
     critical_path = state.get("scheduler", {}).get("critical_path_minutes")
@@ -1685,6 +1711,8 @@ def _drive(store, state, repo):
         if acceptance == "idle" and all(task["status"] == "integrated" for task in pending):
             result = _final_checks(store, state, repo)
             if result == "repair_pending":
+                if len(specs) != len(tasks):
+                    return _drive(store, state, repo)
                 continue
             return result
         settling = [task for task in pending if task["status"] == "settling"]

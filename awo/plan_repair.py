@@ -98,6 +98,8 @@ def _check_changes(root, common, state, current, revised, planned):
 
 
 def _prepared_revision(root, common, state, plan, expected_revision):
+    if state.get("investigations"):
+        raise ValueError("Keep the investigated plan pinned. Use a follow-up run for new scope.")
     revision = state.get("plan_revision", 1)
     if expected_revision != revision:
         raise ValueError(f"Expected revision {expected_revision}, but the current revision is {revision}. Export it again.")
