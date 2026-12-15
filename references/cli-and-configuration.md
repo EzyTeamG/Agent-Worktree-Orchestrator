@@ -562,3 +562,25 @@ A resumed Native session can reuse identical SQLite context at the same commit
 when pinned inputs and the context audit match. A fresh session gets the full
 context. Provider API duration includes request latency. Generation timing is
 recorded separately only when supplied by the provider.
+
+## RC8 candidate quality gate
+
+A CTO can add this optional top-level field to a plan with implementation work and final checks.
+Choose relevant risks and replace the example file with a tracked project contract.
+
+```json
+{
+  "quality_gate": {
+    "risks": ["boundaries", "lifecycle"],
+    "shared_paths": ["docs/contract.md"],
+    "review_seconds": 90
+  }
+}
+```
+
+- Select one or more distinct risks from `boundaries`, `ordering`, `concurrency`, `lifecycle` and `compatibility`. These guide workers and repairs. The CTO still defines the actual check commands. Add focused edge cases to approved project checks and use the existing candidate repair budget where appropriate.
+- Optional `shared_paths` accepts up to 12 tracked regular files. Workers receive deduplicated Git references at their dispatch SHA within the task context budget. Inspect skipped entries in the memory preview. Shared paths grant no write permissions.
+- Preview with `awo run --repo . --backend native --plan plan.json --dry-run`. Inspect the recommendation, potential call count and provider. A recommendation never starts an agent by itself.
+- Omit `review_seconds` for checks and guidance alone. Setting 1–180 seconds authorizes **one additional potentially billable session** after automated candidate checks pass. It requires scoped Native execution and one matching provider. The reviewer uses a fresh read-only session with the first implementation worker's provider and model settings. The lower of the plan and supervisor timeouts applies. This session is separate from optional technical review during recovery.
+- The reviewer compares the candidate with the base and public contract. Only an exact `approve` on an unchanged checkout can pass. A defect, coverage gap, inconclusive result, interruption or invalid receipt blocks acceptance. A claimed session is never automatically rebilled. Inspect the retained candidate and prepare a scoped follow-up when needed.
+- Inspect `quality_evidence` for passed command counts and SHA, `checks` for receipts and `independent_qa` for the decision, time and available usage. Selected risks describe review scope. Passing syntax checks alone gives no assurance of behavioral coverage. Explicit `memory_from` references can recall a defect or coverage gap at the original base or candidate. The report contains no reviewer transcript.
