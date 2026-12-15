@@ -79,7 +79,11 @@ def packet(memory, state, spec, evidence, sha):
 
     if previous and previous[-1].get("retry_reason"):
         add("prior_failures", task, {"stage": "provider", "kind": previous[-1]["retry_reason"]})
-    for path in spec.get("context_paths", []):
+    shared = state.get("plan", {}).get("quality_gate", {}).get("shared_paths", [])
+    paths = list(dict.fromkeys([*spec.get("context_paths", []), *shared]))
+    if state.get("plan", {}).get("quality_gate"):
+        add("verification", task, {"risks": state["plan"]["quality_gate"]["risks"]})
+    for path in paths:
         pin = file_pin(repo, sha, path)
         if pin:
             pins.append(pin)
@@ -128,6 +132,12 @@ def packet(memory, state, spec, evidence, sha):
                                  (source, name, attempt)) if db else []
             pair = {row["kind"]: json.loads(row["body"]) for row in records}
             if source != run:
+                review = pair.get("quality-failure")
+                if review:
+                    if sha in (review["candidate_sha"], origin.get("base_sha")):
+                        add("prior_failures", label, review)
+                    else:
+                        skipped.append([label, "changed_failure_base"])
                 failure = pair.get("project-failure")
                 commands = state.get("plan", {}).get("project_checks")
                 if (failure and commands and failure["commands_sha256"] == interfaces.digest(commands)
@@ -154,5 +164,5 @@ def packet(memory, state, spec, evidence, sha):
 
     return {"context": data, "context_audit": {
         "version": 2, "base_sha": sha, "budget_bytes": limit, "bytes": len(encode(data).encode()),
-        "pins": pins, "missing_inputs": len(pins) != len(spec.get("context_paths", [])), "skipped": skipped,
+        "pins": pins, "missing_inputs": len(pins) != len(paths), "skipped": skipped,
     }}

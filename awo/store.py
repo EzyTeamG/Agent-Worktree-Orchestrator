@@ -171,6 +171,11 @@ def public_report(state):
     }
     usage = {}
     billable = attempts + ([state["technical_review"]] if "technical_review" in state else [])
+    if review := state.get("independent_qa"):
+        billable.append(review)
+        if review["decision"] != "approve":
+            escalations.append(dict(stage="independent_qa", sha=review["sha"], decision="escalate",
+                                    reason=review["decision"]))
     for attempt in billable:
         for key, value in attempt.get("usage", {}).items():
             usage[key] = usage.get(key, 0) + value

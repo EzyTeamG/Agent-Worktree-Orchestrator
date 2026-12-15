@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 
-from . import technical_review, interfaces, outcome, studio_plan, worktree_slots
+from . import quality, technical_review, interfaces, outcome, studio_plan, worktree_slots
 
 from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context, worker_input
 from .config import project_commit_policy
@@ -387,6 +387,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         if not plan["tasks"] or not plan.get("final_checks"):
             raise ValueError("Supply at least one task and the final candidate checks.")
         preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
+    quality.validate(root, plan, preview)
     preview["engineering_models"] = engineering_models
     preview["test_command_warnings"] = test_command_warnings
     if repair_budgets:
@@ -481,6 +482,8 @@ def _new_state(root, plan, config, preview, models, roster):
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
     }
+    if "quality_gate" in preview:
+        state["quality_enabled"] = True
     if placement := config.get("herdr", {}).get("placement"):
         state["herdr_placement"] = placement
     if reason := config["execution"].get("herdr_unavailable_reason"):
@@ -950,7 +953,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         "repository policy or documented risk calls for your own run. Rerun only for changed inputs, required fresh "
         "evidence, or a specific diagnostic reason. Report the verification performed and the uncovered behavior or "
         "risk behind each added test.\n\n"
-        + context + spec["prompt"]
+        + context + spec["prompt"] + quality.guidance(state["plan"], bool(repair_sha))
     )
     if contracts := interfaces.assigned(state["plan"], task_id):
         prompt += ("\nShared interfaces. Match field names, types, units and error behavior exactly. "
@@ -1465,6 +1468,12 @@ def _final_checks(store, state, repo):
             store.write_progress(state, task, "verified" if passed else "failed", check=final_key, **evidence)
         if store.stop_file.exists():
             raise StopRequested
+        if passed and qa_ok and state.get("quality_enabled"):
+            if not quality.verify(store, state, checkout, _clean_candidate):
+                quality.remember(store, state)
+                if store.stop_file.exists():
+                    raise StopRequested
+                return "failed"
         return "accepted" if passed and qa_ok else "failed"
     finally:
         if not any(key.startswith(("qa/", "final/")) and item["status"] == "running" for key, item in state["checks"].items()):

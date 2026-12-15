@@ -95,7 +95,7 @@ def _terminal(job: Path) -> dict:
             sanitized[key] = result[key]
     if type(result.get("exit_code")) is int:
         sanitized["exit_code"] = result["exit_code"]
-    if result.get("review_verdict") in ("test_expectation", "implementation", "escalate"):
+    if result.get("review_verdict") in ("test_expectation", "implementation", "approve", "defect", "coverage_gap", "escalate"):
         sanitized["review_verdict"] = result["review_verdict"]
     if type(result.get("api_ms")) is int and result["api_ms"] > 0:
         sanitized["api_ms"] = result["api_ms"]
@@ -113,6 +113,8 @@ def _terminal(job: Path) -> dict:
         sanitized["diagnostic_sha256"] = digest
     if valid_session_id(result.get("session_id")):
         sanitized["session_id"] = result["session_id"]
+    if result.get("reported_effort") in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "mixed"):
+        sanitized["reported_effort"] = result["reported_effort"]
     if valid_model_id(result.get("reported_model")):
         sanitized["reported_model"] = result["reported_model"]
     if usage := _usage(result.get("usage")):
@@ -277,6 +279,11 @@ def _error_text(event: dict) -> str:
     return " ".join(value for value in values if isinstance(value, str))
 
 
+def _review_answer(value):
+    # Never turn a truncated excerpt or stripped control sequence into approval.
+    return value.strip() if isinstance(value, str) and len(value) <= 80 else None
+
+
 def _final_excerpt(value):
     if not isinstance(value, str):
         return None
@@ -303,6 +310,8 @@ class _Observation:
         self.check_environment_error = False
         self.session_id = None
         self.reported_model = None
+        self.reported_effort = None
+        self.review_answer = None
         self.completion = None
         self.failure = None
         self.failure_hint = None
@@ -346,6 +355,13 @@ class _Observation:
         if not isinstance(event, dict):
             return
         event_type = event.get("type")
+        if self.provider == "codex" and event_type in {"thread.started", "turn.started", "turn.completed"}:
+            for source in (event, event.get("turn")):
+                if not isinstance(source, dict):
+                    continue
+                effort = source.get("reasoning_effort") or source.get("model_reasoning_effort")
+                if effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+                    self.reported_effort = effort if self.reported_effort in (None, effort) else "mixed"
         if event_type in {"turn.completed", "result"}:
             self.generation_ms = event.get("generation_ms")
             if valid_model_id(event.get("model")):
@@ -370,6 +386,7 @@ class _Observation:
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
                     self.final_response = _final_excerpt(item.get("text"))
+                    self.review_answer = _review_answer(item.get("text"))
             if event_type == "thread.started" and valid_session_id(event.get("thread_id")):
                 self.session_id = event["thread_id"]
             if event_type == "turn.completed":
@@ -392,6 +409,7 @@ class _Observation:
                 if event.get("subtype") == "success" and event.get("is_error") is False:
                     self.completion = "result.success"
                     self.final_response = _final_excerpt(event.get("result"))
+                    self.review_answer = _review_answer(event.get("result"))
                 elif (not self.turn_started and event.get("startup_failure_reason") == "resume_target_not_found"
                       and event.get("num_turns") == 0 and event.get("duration_api_ms") == 0):
                     self.failure = "session_unavailable"
@@ -557,6 +575,8 @@ def _worker() -> None:
         result = {"status": "failed", "failure_kind": "supervisor_error"}
     if observation is not None and observation.session_id:
         result["session_id"] = observation.session_id
+    if observation is not None and observation.reported_effort:
+        result["reported_effort"] = observation.reported_effort
     if observation is not None and observation.reported_model:
         result["reported_model"] = observation.reported_model
     if observation is not None and observation.usage:
@@ -566,8 +586,8 @@ def _worker() -> None:
     if observation is not None and type(observation.api_ms) is int and observation.api_ms > 0:
         result["api_ms"] = observation.api_ms
     if observation is not None and request.get("review") and result.get("status") == "succeeded":
-        verdict = (observation.final_response or "").strip()
-        result["review_verdict"] = verdict if verdict in ("test_expectation", "implementation") else "escalate"
+        verdict = observation.review_answer
+        result["review_verdict"] = verdict if verdict in ("test_expectation", "implementation", "approve", "defect", "coverage_gap") else "escalate"
     if (observation is not None and observation.final_response and result.get("status") == "succeeded"
             and request.get("outcome_file") and not (Path(request["cwd"]) / request["outcome_file"]).exists()):
         result["final_response"] = observation.final_response
