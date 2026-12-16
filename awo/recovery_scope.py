@@ -6,7 +6,7 @@ import re
 import unicodedata
 
 
-DEFAULTS = {"calls": 14, "repairs": 2, "staffing": 1}
+DEFAULTS = {"rounds": 3, "calls": 14, "repairs": 2, "staffing": 1}
 
 
 def fingerprint(text):
@@ -27,6 +27,8 @@ def snapshot(store, state, *, claim=None, repairs=()):
         db.execute("CREATE TABLE IF NOT EXISTS recovery_scopes (scope TEXT PRIMARY KEY, body TEXT NOT NULL)")
         row = db.execute("SELECT body FROM recovery_scopes WHERE scope=?", (scope,)).fetchone()
         data = json.loads(row[0]) if row else dict(limits=limits, calls=0, staffing=0, repairs=[])
+        data["limits"].setdefault("rounds", 3)
+        data.setdefault("rounds", len(data["repairs"]))
         if limits != data["limits"]:
             raise ValueError("scope_limits_changed")
         if claim:
@@ -36,6 +38,9 @@ def snapshot(store, state, *, claim=None, repairs=()):
         if repairs:
             if len(data["repairs"]) + len(repairs) > limits["repairs"]:
                 raise ValueError("shared_repair_budget")
+            if data["rounds"] >= limits["rounds"]:
+                raise ValueError("shared_round_budget")
+            data["rounds"] += 1
             for repair in repairs:
                 if any(r["paths"] == repair["paths"] and r["strategy"] == repair["strategy"]
                        for r in data["repairs"]):

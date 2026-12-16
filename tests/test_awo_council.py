@@ -81,6 +81,30 @@ else:
         self.assertEqual(r["status"], "failed")
         self.assertEqual(r["investigations"][-1]["reason"], "strategy_repeated")
 
+    def test_final_review_failure_preserves_unaccepted_candidate(self):
+        from awo import git
+        from unittest.mock import patch
+        from awo import council
+        original = council.consult
+
+        def consult(*args):
+            result = original(*args)
+            return {"decision": "approve", "comment": "private"} if args[4] == "final-cto" else result
+
+        with patch.object(council, "consult", consult):
+            r = self.execute()
+        case = r["investigations"][-1]
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(case["qa_review"], "approve")
+        self.assertEqual(case["final_cto_review"], "invalid")
+        self.assertEqual(len(case["review_events"]), 3)
+        self.assertEqual(len(r["consultations"]), 5)
+        self.assertEqual(case["snapshot"], "saved")
+        self.assertEqual(git.output(self.fx.repo, "rev-parse", case["candidate_ref"]), r["candidate_sha"])
+        files = list((self.fx.repo / ".awo/recovery/repair").glob("*.json"))
+        self.assertEqual(len(files), 4)
+        self.assertNotIn("private", "".join(f.read_text() for f in files))
+
     def test_limits(self):
         self.plan["quality_gate"]["cto_recovery"]["calls"] = 2
         r = self.execute("HR")
@@ -107,7 +131,7 @@ else:
         self.assertEqual(r["investigations"][0]["review"], "check_failed")
 
     def test_invalid(self):
-        for changes in (dict(calls=15), dict(repairs=3), dict(staffing=True), dict(other=0)):
+        for changes in (dict(calls=15), dict(repairs=5), dict(rounds=4), dict(staffing=True), dict(other=0)):
             self.plan["quality_gate"]["cto_recovery"] = changes
             with self.assertRaises(ValueError):
                 engine.validate_plan(self.fx.repo, self.plan, self.fx.config, runnable=True)

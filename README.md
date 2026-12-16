@@ -47,6 +47,8 @@ Use `awo memory show --run <run> --task <task>` to read a task's assignment and 
 
 Preview selected context and skipped sources before dispatch with `awo memory preview --file plan.json --task <task>`.
 
+[RC11 review and recovery](references/cli-and-configuration.md#rc11-review-and-recovery) separates QA and CTO decisions and retains escalated candidate evidence.
+
 [RC10 shared recovery](references/cli-and-configuration.md#rc10-shared-recovery) lets related batches share a SQLite budget, specialist history and repair strategy fingerprints. Use a unique scope per independent task.
 
 For supervised recovery, see the [RC9 plan and budget](references/cli-and-configuration.md#rc9-supervised-recovery). The CTO can investigate QA failures, assign scoped repairs and request a temporary specialist. Final acceptance requires fresh checks, independent QA and CTO verification.
