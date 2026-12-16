@@ -602,7 +602,7 @@ the RC8 review behavior and its original budget.
 }
 ```
 
-- Authorize 0–2 extra repair tasks per run, 0–1 staffing requests and 2–14
+- Authorize 0–4 extra repair tasks per run (default 2), 0–1 staffing requests and 2–14
   read-only calls in total. The timeout applies to each consultation. Ordinary
   worker timeouts and task-level retry budgets are separate. These are call
   limits, with no automatic dollar ceiling. Keep the original plan budgeted
@@ -614,7 +614,7 @@ the RC8 review behavior and its original budget.
   Unavailable environments and ambiguous approvals stop the run.
 - The investigator checks the cause against the code, reviews prior strategies
   and recent successful assignments, then selects an existing seat. Two
-  disjoint owners may share the two available repair slots. Each repair starts
+  disjoint owners may use two slots in one round. Each repair starts
   on the current candidate and inherits its owner's allowed paths and provider.
   Worktree capacity, branch policy and Git hooks still apply. A repeated
   strategy for the same owner escalates. A new revision goes through checks,
@@ -657,3 +657,27 @@ to its approved run. Reuse of a previous repair seat requires an alternative
 and justification. Repeating a normalized strategy for the same path set stops
 dispatch, even under a renamed owner. This detects formatting variants, not all
 semantic paraphrases. Check `recovery_scope` in the run report for usage.
+
+### RC11 review and recovery
+
+Set `cto_recovery` to `{"scope":"checkout-123","repairs":4,"rounds":3,"staffing":1,"calls":14}`
+for up to three rounds. Each team consumes one round and one slot per owner.
+The round limit accepts 0–3 and defaults to 3. Existing scopes conservatively
+count each old assignment as one round.
+
+The supervisor validates QA and final CTO responses separately. A malformed
+verdict allows one same-role formatting correction within the call limit.
+An explicit empty object escalates immediately. An unknown or negative
+verdict cannot turn into approval through correction. Inspect `review_events`,
+`qa_review` and `final_cto_review` on each investigation. On escalation the
+supervisor attempts to pin the unaccepted SHA under `refs/awo/escalated/`
+and save four local JSON summaries under `.awo/recovery/<run>/`. Check
+`candidate_ref` and `snapshot` before relying on them. These retain Git
+objects until manually removed. Disposable repositories need external retention.
+
+Scoped Native workers can request one exact assignment fact per task using
+the questions listed in their prompt. The supervisor echoes already assigned
+paths, acceptance or start SHA. Interfaces and pinned decisions also require
+matching task JSON and SQLite evidence. The report records the field and
+source. A reply may start a billable worker continuation. Questions needing
+interpretation, authorization, new scope or a customer decision stay manual.

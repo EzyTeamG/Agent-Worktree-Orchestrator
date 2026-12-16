@@ -598,7 +598,11 @@ def _worker() -> None:
             raw = observation.case_answer
             if isinstance(raw, str) and len(raw) <= 8192:
                 try:
-                    answer = json.loads(raw)
+                    def unique(items):
+                        if len(dict(items)) != len(items):
+                            raise ValueError("Duplicate decision field")
+                        return dict(items)
+                    answer = json.loads(raw, object_pairs_hook=unique)
                     if isinstance(answer, dict) and all(isinstance(v, str) for v in answer.values()):
                         _write(job, "case.json", answer)
                 except (ValueError, RecursionError):

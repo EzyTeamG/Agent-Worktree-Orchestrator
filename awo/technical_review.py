@@ -101,3 +101,60 @@ def consult(store, state, task, clean, path, packet, request_id=None):
     finally:
         audit["elapsed_seconds"] = round(time.monotonic() - start, 3)
         store.save(state)
+
+
+FACTS = {"What are my write paths?": "writes", "What are my acceptance criteria?": "acceptance",
+         "What is my start SHA?": "base_sha", "What are my assigned interfaces?": "interfaces",
+         "What are my pinned project decisions?": "decisions"}
+
+
+def contract_reply(store, state, task, spec):
+    """Only echo already authorized facts. Never interpret an arbitrary question as consent."""
+    request = task["input_request"]
+    attempt = task["attempts"][-1]
+    if ("cto_recovery" not in state["plan"].get("quality_gate", {})
+            or state["backend"] != "native" or state.get("worker_access") != "scoped"
+            or request.get("kind") != "text" or request.get("manual") or task.get("qa")
+            or attempt.get("receipt", {}).get("status") != "succeeded"
+            or "contract_reply" in task or store.stop_file.exists()):
+        return
+    field = FACTS.get(request.get("question"))
+    if not field:
+        return
+    source = "assignment"
+    value = task.get("start_sha") if field == "base_sha" else spec.get(field)
+    if field in ("interfaces", "decisions"):
+        if not state.get("project_memory") or state.get("context_version") != 2:
+            return
+        number = len(task["attempts"])
+        path = store.path / "memory" / task["id"] / str(number) / "task.json"
+        try:
+            with store.memory.connect() as db:
+                row = db.execute("SELECT body FROM records WHERE run=? AND task=? AND attempt=? AND kind='task'",
+                                 (state["run"], task["id"], number)).fetchone() if db else None
+            if not row or (packet := json.loads(row[0])) != json.loads(path.read_text()):
+                return
+            if packet["base_sha"] != task.get("start_sha"):
+                return
+            if field == "decisions":
+                from . import task_context
+                value = packet["context"].get(field)
+                if not value or not all("pin" in d for d in value):
+                    return
+                if task_context.packet(store.memory, state, spec, packet["dependencies"],
+                                       packet["base_sha"])["context"].get(field) != value:
+                    return
+            else:
+                value = packet.get(field)
+            source = "sqlite_and_task_json"
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return
+    if not value or len(json.dumps(value)) > 2000:
+        return
+    reply = "CTO assignment evidence only. No authorization or scope change. " + json.dumps({field: value})
+    try:
+        worker_input.save_reply(Path(attempt["job"]), dict(question=request["question"], reply=reply))
+    except ValueError:
+        return
+    task["contract_reply"] = dict(source=source, field=field, request_id=request["id"])
+    store.save(state)

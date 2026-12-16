@@ -5,7 +5,7 @@ import re
 import time
 from hashlib import sha256
 
-from . import recovery_scope, agents, commit_policy, git, staffing, studio_plan
+from . import review_contract, recovery_scope, agents, commit_policy, git, staffing, studio_plan
 from .config import project_commit_policy
 from .execution import native
 
@@ -16,10 +16,10 @@ def validate(repo, plan, preview):
         return
     policy = gate["cto_recovery"]
     if not gate.get("review_seconds") or not isinstance(policy, dict) or set(policy) - {
-        "repairs", "staffing", "calls", "scope"
+        "repairs", "staffing", "calls", "scope", "rounds"
     }:
         raise ValueError("cto_recovery requires a scoped review and a bounded policy")
-    for key, default, low, high in (("repairs", 2, 0, 2), ("staffing", 1, 0, 1), ("calls", 14, 2, 14)):
+    for key, default, low, high in (("rounds", 3, 0, 3), ("repairs", 2, 0, 4), ("staffing", 1, 0, 1), ("calls", 14, 2, 14)):
         value = policy.get(key, default)
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f"Invalid cto_recovery.{key}")
@@ -35,7 +35,7 @@ def validate(repo, plan, preview):
     if any(t["id"] in names for t in plan["tasks"]):
         raise ValueError("Reserved CTO repair task name")
     preview["quality_gate"].update(review_calls=policy.get("calls", 14),
-                                   repair_slots=names, staffing_requests=policy.get("staffing", 1))
+                                   repair_rounds=policy.get("rounds", 3), repair_slots=names, staffing_requests=policy.get("staffing", 1))
     staffing.roster(repo, preview["base_sha"])
     # Both current repo policy and the original plan must allow recovery.
     branches = preview["commit_policy"]["branches"]
@@ -96,6 +96,8 @@ def consult(store, state, checkout, clean, role, instruction, data):
                 or store.stop_file.exists() or not clean(checkout, sha)
                 or (model and result.get("reported_model", model) != model)):
             raise ValueError("unverified_session")
+        if role in ("reviewer", "final-cto") and not (job / "case.json").is_file():
+            return {"_malformed": "true"}
         return native._read(job, "case.json")
     except KeyboardInterrupt:
         native.stop(job)
@@ -215,18 +217,20 @@ def assess(store, state, repo, checkout, clean, failure=None):
         history = shared.get("repairs", [])
         if not failure and used_calls(state) + 2 > policy.get("calls", 14):
             raise ValueError("verification_budget")
-        summary = dict(prior_assignments=history, goal=(plan.get("goal") or "")[:1500], risks=gate["risks"], shared=gate.get("shared_paths", []),
+        summary = dict(previous_reviews=cases[:-1], previous_findings=list(state.get("_reports", {}).values())[-3:],
+                       invariants="Preserve passing checks and original acceptance. Trace boundary cases and unresolved risks.",
+                       prior_assignments=history, goal=(plan.get("goal") or "")[:1500], risks=gate["risks"], shared=gate.get("shared_paths", []),
                        owners={k: [v["writes"], v.get("acceptance", [])] for k, v in specs.items()},
                        checks={k: v["status"] for k, v in state["checks"].items() if v["sha"] == sha})
         if failure:
             report = failure
         else:
-            report = ask("reviewer", 'Independent QA. Return {"decision":"approve"} or return decision '
+            report = review_contract.review(ask, incident, "reviewer", 'Independent QA. Return {"decision":"approve"} or return decision '
                          '(defect or coverage_gap), owner (task ID), expected, actual, reproduction, '
                          'severity, specialist and regression. Trace a concrete boundary input and its expected state transitions against the public contract. Check observable behavior, not just syntax.', summary)
             if report == {"decision": "approve"}:
                 incident["review"] = "approve"
-                final = ask("final-cto", 'CTO final verification. Inspect diff and check evidence against '
+                final = review_contract.review(ask, incident, "final-cto", 'CTO final verification. Inspect diff and check evidence against '
                             'acceptance. Independently test a counterexample by inspection. Identify coverage gaps when critical behavior is unsupported by evidence. Return {"decision":"approve"} or the defect object with decision, '
                             'owner, expected, actual, reproduction, severity, specialist and regression.', summary)
                 if final == {"decision": "approve"}:
@@ -240,14 +244,12 @@ def assess(store, state, repo, checkout, clean, failure=None):
                     store.save(state)
                     return "accepted"
                 report = final
-            fields(report, "decision", "owner", "expected", "actual", "reproduction", "severity",
-                   "specialist", "regression")
-            if report["decision"] not in ("defect", "coverage_gap") or report["owner"] not in specs:
-                raise ValueError("invalid_review")
         incident["review"] = report["decision"]
         state.setdefault("_reports", {})[sha] = report
         if len(state.get("_repairs", {})) >= policy.get("repairs", 2):
             raise ValueError("repair_budget")
+        if max(len(cases)-1, shared.get("rounds", 0)) >= policy.get("rounds", 3):
+            raise ValueError("round_budget")
         roster = staffing.roster(repo, state["base_sha"])
         seats = {key: entry["title"] for key, entry in roster.items()
                  if entry["department"] != "quality-assurance"
@@ -340,6 +342,10 @@ def assess(store, state, repo, checkout, clean, failure=None):
                 state["tasks"][tid]["status"] = "cancelled"
         incident.update(status="escalated", reason=str(error) if type(error) is ValueError
                         and str(error).isidentifier() else "inconclusive")
+        try:
+            review_contract.preserve(store, state, repo, incident)
+        except (RuntimeError, ValueError, OSError):
+            incident["snapshot"] = "unavailable"
         store.save(state)
         return "failed"
 
