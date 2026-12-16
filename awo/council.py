@@ -10,15 +10,35 @@ from .config import project_commit_policy
 from .execution import native
 
 
+def mode(policy):
+    # Honor numeric contracts and durable shared counters from older plans.
+    return policy.get("mode", "bounded" if set(policy) & {"repairs", "rounds", "staffing", "calls", "scope"} else "adaptive")
+
+
+def limited(policy):
+    return mode(policy) == "bounded"
+
+
+def fingerprint(report):
+    # Ignore changing SHA-qualified check paths and incidental wording of remedies.
+    return recovery_scope.fingerprint(json.dumps(
+        [report.get(k) for k in ("decision", "owner", "expected", "actual", "test", "assertion", "index")],
+        sort_keys=True, ensure_ascii=False))
+
+
 def validate(repo, plan, preview):
     gate = plan["quality_gate"]
     if "cto_recovery" not in gate:
         return
     policy = gate["cto_recovery"]
     if not gate.get("review_seconds") or not isinstance(policy, dict) or set(policy) - {
-        "repairs", "staffing", "calls", "scope", "rounds"
+        "repairs", "staffing", "calls", "scope", "rounds", "mode"
     }:
-        raise ValueError("cto_recovery requires a scoped review and a bounded policy")
+        raise ValueError("cto_recovery requires scoped review and a recovery policy")
+    if mode(policy) not in ("bounded", "adaptive", "unlimited"):
+        raise ValueError("Invalid cto_recovery.mode")
+    if not limited(policy) and set(policy) - {"mode"}:
+        raise ValueError("Numeric limits and shared scope require bounded mode")
     for key, default, low, high in (("rounds", 3, 0, 3), ("repairs", 2, 0, 4), ("staffing", 1, 0, 1), ("calls", 14, 2, 14)):
         value = policy.get(key, default)
         if type(value) is not int or not low <= value <= high:
@@ -36,6 +56,12 @@ def validate(repo, plan, preview):
         raise ValueError("Reserved CTO repair task name")
     preview["quality_gate"].update(review_calls=policy.get("calls", 14),
                                    repair_rounds=policy.get("rounds", 3), repair_slots=names, staffing_requests=policy.get("staffing", 1))
+    preview["quality_gate"]["recovery_mode"] = mode(policy)
+    if not limited(policy):
+        preview["quality_gate"].update(review_calls=None, repair_rounds=None, repair_slots=None,
+                                       staffing_requests=None)
+        if any(t["id"].startswith("cto-fix-") for t in plan["tasks"]):
+            raise ValueError("Reserved CTO repair namespace")
     staffing.roster(repo, preview["base_sha"])
     # Both current repo policy and the original plan must allow recovery.
     branches = preview["commit_policy"]["branches"]
@@ -60,7 +86,7 @@ def consult(store, state, checkout, clean, role, instruction, data):
     sha = state["candidate_sha"]
     gate = state["plan"]["quality_gate"]
     calls = state.setdefault("consultations", [])
-    if len(calls) >= gate["cto_recovery"].get("calls", 14):
+    if limited(gate["cto_recovery"]) and len(calls) >= gate["cto_recovery"].get("calls", 14):
         raise ValueError("consultation_budget")
     if store.stop_file.exists() or not clean(checkout, sha):
         raise ValueError("checkout_or_stop")
@@ -113,12 +139,13 @@ def used_calls(state):
 
 def recruit(ask, store, state, incident, request, seats, policy, prior):
     """A run-only specialist profile has no tools or authority of its own."""
-    if not policy.get("staffing", 1) or state.get("staff_request"):
+    if limited(policy) and (not policy.get("staffing", 1) or state.get("staff_request")):
         raise ValueError("staffing_budget")
-    if used_calls(state) + 3 > policy.get("calls", 14):
+    if limited(policy) and used_calls(state) + 3 > policy.get("calls", 14):
         raise ValueError("staffing_budget")
     recovery_scope.snapshot(store, state, claim="staffing")
     ticket = state["staff_request"] = dict(sha=incident["sha"], status="requested", owner=request["owner"])
+    state.setdefault("staff_requests", []).append(ticket)
     hr = ask("EMP-051", "HR lead. Check supplied seats first. Return seat (existing ID or new) "
                     "and requirements describing missing expertise and acceptance test. For a previously attempted seat also return alternative (another seat ID or new) and justification for reuse.",
                     dict(request=request, roster=seats, previous=prior))
@@ -134,7 +161,7 @@ def recruit(ask, store, state, incident, request, seats, policy, prior):
         return hr["seat"], None
     if hr["seat"] != "new":
         raise ValueError("unknown_seat")
-    if used_calls(state) + 6 > policy.get("calls", 14):
+    if limited(policy) and used_calls(state) + 6 > policy.get("calls", 14):
         raise ValueError("staffing_budget")
     research = fields(ask("EMP-052", "Research the local contract and tools. Return practice and "
                           "trial (a realistic test case).", dict(hr=hr, request=request)), "practice", "trial")
@@ -143,11 +170,18 @@ def recruit(ask, store, state, incident, request, seats, policy, prior):
                          dict(requirements=hr, research=research)), "title", "procedure", "trial_result")
     evidence = dict(request=request, research=research, profile=profile)
     for role in ("staff-qa", "staff-cto"):
-        if ask(role, "Assess the trial result, scope and procedure independently. Return "
-               '{"decision":"approve"} only if sufficient.', evidence) != {"decision": "approve"}:
-            ticket["status"] = "rejected"
+        verdict = ask(role, "Assess the trial result, scope and procedure independently. Return "
+                      '{"decision":"approve"} only if sufficient. Otherwise return decision reject and '
+                      'reason from scope, evidence, expertise, trial or safety.', evidence)
+        if verdict != {"decision": "approve"}:
+            reason = verdict.get("reason")
+            ticket.update(status="rejected", rejected_by=role,
+                          reason=reason if reason in ("scope", "evidence", "expertise", "trial", "safety") else "unspecified")
             raise ValueError("staffing_rejected")
-    ticket.update(status="approved", seat="TEMP-001", profile_sha256=sha256(
+    profiles = state.setdefault("_profiles", {})
+    temp = f"TEMP-{len(profiles)+1:03}"
+    profiles[temp] = profile
+    ticket.update(status="approved", seat=temp, profile_sha256=sha256(
         json.dumps(profile, sort_keys=True).encode()).hexdigest())
     state["_specialist"] = profile
     return ticket["seat"], profile
@@ -203,7 +237,7 @@ def assess(store, state, repo, checkout, clean, failure=None):
         return "accepted" if cases[-1]["status"] == "verified" and clean(checkout, sha) else "failed"
     if cases and cases[-1]["status"] != "assigned":
         return "failed"
-    incident = dict(sha=sha, status="investigating")
+    incident = dict(sha=sha, status="investigating", mode=mode(policy))
     cases.append(incident)
     store.save(state)
 
@@ -215,9 +249,9 @@ def assess(store, state, repo, checkout, clean, failure=None):
                  and t["mode"] == "worktree"}
         shared = recovery_scope.snapshot(store, state)
         history = shared.get("repairs", [])
-        if not failure and used_calls(state) + 2 > policy.get("calls", 14):
+        if limited(policy) and not failure and used_calls(state) + 2 > policy.get("calls", 14):
             raise ValueError("verification_budget")
-        summary = dict(previous_reviews=cases[:-1], previous_findings=list(state.get("_reports", {}).values())[-3:],
+        summary = dict(previous_reviews=cases[:-1][-8:], previous_findings=list(state.get("_reports", {}).values())[-3:],
                        invariants="Preserve passing checks and original acceptance. Trace boundary cases and unresolved risks.",
                        prior_assignments=history, goal=(plan.get("goal") or "")[:1500], risks=gate["risks"], shared=gate.get("shared_paths", []),
                        owners={k: [v["writes"], v.get("acceptance", [])] for k, v in specs.items()},
@@ -246,38 +280,55 @@ def assess(store, state, repo, checkout, clean, failure=None):
                 report = final
         incident["review"] = report["decision"]
         state.setdefault("_reports", {})[sha] = report
-        if len(state.get("_repairs", {})) >= policy.get("repairs", 2):
+        signature = fingerprint(report)
+        prior = [c for c in cases[:-1] if c.get("signature") == signature]
+        incident["evidence"] = {k: sha256(str(report[k]).encode()).hexdigest()
+                                for k in ("expected", "actual", "reproduction", "test", "assertion")
+                                if report.get(k)}
+        if report.get("severity") in ("critical", "high", "medium", "low"):
+            incident["severity"] = report["severity"]
+        incident.update(signature=signature, occurrences=len(prior)+1,
+                        progress="recurring" if prior else "changed" if len(cases)>1 else "initial")
+        if limited(policy) and len(state.get("_repairs", {})) >= policy.get("repairs", 2):
             raise ValueError("repair_budget")
-        if max(len(cases)-1, shared.get("rounds", 0)) >= policy.get("rounds", 3):
+        if limited(policy) and max(len(cases)-1, shared.get("rounds", 0)) >= policy.get("rounds", 3):
             raise ValueError("round_budget")
         roster = staffing.roster(repo, state["base_sha"])
         seats = {key: entry["title"] for key, entry in roster.items()
                  if entry["department"] != "quality-assurance"
                  and key not in {"EMP-001", "EMP-002", "EMP-051", "EMP-052", "EMP-053"}}
         profile = state.get("_specialist")
-        if profile:
-            seats["TEMP-001"] = profile["title"]
+        profiles = state.get("_profiles", {"TEMP-001": profile} if profile else {})
+        seats.update({k: v["title"] for k, v in profiles.items()})
         successes = experience(store)
         seats = recovery_scope.rank(seats, history, successes)
-        summary.update(report=report, seats=seats, previous=cases[:-1], experience=successes)
+        summary.update(report=report, seats=seats, previous=cases[:-1][-8:], experience=successes, progress=incident["progress"], occurrences=incident["occurrences"])
         remaining = policy.get("repairs", 2) - len(state.get("_repairs", {}))
         remaining = min(remaining, policy.get("repairs", 2) - len(history))
+        if not limited(policy):
+            remaining = 2  # single or paired assignments per investigation
         if not remaining:
             raise ValueError("shared_repair_budget")
         summary["slots"] = remaining
-        summary["hr_available"] = policy.get("staffing", 1) > shared.get("staffing", 0) and not state.get("staff_request")
+        summary["hr_available"] = not limited(policy) or (policy.get("staffing", 1) > shared.get("staffing", 0) and not state.get("staff_request"))
         summary["original_seats"] = {k: v["seat"] for k, v in specs.items()}
-        if used_calls(state) + 3 > policy.get("calls", 14):
+        if limited(policy) and used_calls(state) + 3 > policy.get("calls", 14):
             raise ValueError("verification_budget")
-        summary["prior_strategies"] = state.get("_strategies", [])
+        summary["prior_strategies"] = state.get("_strategies", [])[-8:]
         previous = set(x["seat"] for x in history)
         previous.update(c["seat"] for c in cases[:-1] if c.get("seat"))
+        previous.update(c["partner"]["seat"] for c in cases[:-1] if c.get("partner", {}).get("seat"))
         summary["avoid_reuse"] = sorted(previous)
         answer = ask("investigator", "CTO. Verify the report against code. Identify root cause and "
                              "choose one original task owner whose scope can fix it. Prefer proven specialists. "
                              "Choose a seat by expertise and previous outcomes. For a repeated failure change strategy and prefer a different qualified specialist. If reusing an avoid_reuse seat also supply alternative (different seat ID) and justification. Return owner, seat (ID or HR if missing), "
                              "cause, requirement, strategy and regression. For two independent scopes and two slots, optionally "
-                             "include partner_owner and partner_seat (existing specialist). Escalate if unsafe.", summary)
+                             "include partner_owner and partner_seat (existing specialist). Stop if further work is unsafe or lacks a new testable hypothesis. "
+                             "To stop return only decision stop and reason from unsafe, unclear, no_progress or needs_input.", summary)
+        if answer.get("decision") == "stop":
+            reason = answer.get("reason")
+            incident["stop_reason"] = reason if reason in ("unsafe", "unclear", "no_progress", "needs_input") else "unspecified"
+            raise ValueError("cto_stopped")
         partner = {}
         if "partner_owner" in answer or "partner_seat" in answer:
             partner = {k: answer.pop(k, None) for k in ("partner_owner", "partner_seat")}
@@ -296,6 +347,11 @@ def assess(store, state, repo, checkout, clean, failure=None):
         owner, seat = request["owner"], request["seat"]
         if owner not in specs:
             raise ValueError("unknown_owner")
+        regression = recovery_scope.fingerprint(request["regression"])
+        if mode(policy) == "adaptive" and any(c.get("regression") == regression and c.get("seat") == seat
+                                                for c in prior):
+            raise ValueError("no_new_evidence")
+        incident["regression"] = regression
         if partner:
             other, helper = partner["partner_owner"], partner["partner_seat"]
             def paths(name):
@@ -307,7 +363,7 @@ def assess(store, state, repo, checkout, clean, failure=None):
             if not summary["hr_available"]:
                 raise ValueError("staffing_budget")
             request.update(scope=", ".join(specs[owner]["writes"]), base_sha=state["base_sha"],
-                           remaining_calls=str(policy.get("calls", 14) - used_calls(state)),
+                           remaining_calls=str(policy.get("calls", 14) - used_calls(state)) if limited(policy) else "open",
                            tools="Original worker permissions only")
             seat, profile = recruit(ask, store, state, incident, request, seats, policy, sorted(previous))
         elif seat not in seats:
@@ -321,7 +377,8 @@ def assess(store, state, repo, checkout, clean, failure=None):
         incident["strategy"] = digest
         state.setdefault("_strategies", []).append(request["strategy"])
         brief = dict(report=report, investigation=request)
-        if seat == "TEMP-001":
+        if seat.startswith("TEMP-"):
+            profile = state.get("_profiles", profiles)[seat]
             brief["profile"] = profile
         schedule(store, state, repo, incident, specs[owner], seat, roster.get(seat) or profile, brief)
         if partner:
@@ -355,7 +412,7 @@ def journal(store, state, case, phase):
     store.memory.import_record(folder, "cto-" + phase, dict(
         run=state["run"], task=case["task"], attempt=1, seat=case["seat"], owner=case["owner"],
         category=case["review"], strategy=case["strategy"], candidate_sha=case["sha"],
-        cause_sha256=case["cause_sha256"], staffing=case["seat"] == "TEMP-001",
+        cause_sha256=case["cause_sha256"], staffing=case["seat"].startswith("TEMP-"),
         repair_sha=state["tasks"][case["task"]].get("integrated_sha"),
         verified_sha=state["candidate_sha"] if phase == "verified" else None))
 
@@ -366,4 +423,4 @@ def experience(store):
             return []
         rows = db.execute("SELECT body FROM records WHERE kind='cto-verified' ORDER BY rowid DESC LIMIT 20")
         return [{k: row[k] for k in ("seat", "category", "owner")} for row in map(json.loads, (r[0] for r in rows))
-                if row.get("seat") != "TEMP-001"]
+                if not str(row.get("seat")).startswith("TEMP-")]
