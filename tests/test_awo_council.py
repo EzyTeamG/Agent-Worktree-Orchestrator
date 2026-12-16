@@ -19,7 +19,7 @@ class Recovery(unittest.TestCase):
             risks=["ordering"], review_seconds=15, cto_recovery={}
         )
 
-    def execute(self, seat="EMP-008", reject=False, repeat=False, team=False):
+    def execute(self, seat="EMP-008", reject=False, repeat=False, team=False, successive=False, stop=False):
         binary = self.fx.fixtures / "fake-codex"
         binary.write_text(binary.read_text().replace("assignment = next", f"""
 if prompt.startswith('Read-only '):
@@ -34,6 +34,13 @@ if prompt.startswith('Read-only '):
                       strategy='correct branch',regression='example')
         if {team}:
             result.update(partner_owner='second',partner_seat='EMP-009')
+    if {successive} and role == 'investigator':
+        count = len(json.loads(prompt.split('Evidence: ', 1)[1])['previous'])
+        result.update(strategy='new approach '+str(count), seat='EMP-%03d' % (8+count))
+    if {successive} and role == 'reviewer' and Path('feature.txt').read_text() == 'cto-fix-7':
+        result = dict(decision="approve")
+    if {stop} and role == 'investigator':
+        result = dict(decision='stop', reason='needs_input')
     if role == 'EMP-051':
         result = dict(seat='new',requirements='transaction tests')
     if role == 'EMP-052':
@@ -51,7 +58,33 @@ assignment = next""").replace("Path(f'{task}.txt').write_text", """if task.start
     Path('second.txt' if task.endswith('-2') else 'feature.txt').write_text('repaired')
 else:
     Path(f'{task}.txt').write_text"""))
+        if successive:
+            binary.write_text(binary.read_text().replace(
+                "Path('second.txt' if task.endswith('-2') else 'feature.txt').write_text('repaired')",
+                "Path('feature.txt').write_text(task)"))
         return engine.run(self.fx.repo, self.plan, self.fx.config)
+
+    def test_unlimited(self):
+        self.plan["quality_gate"]["cto_recovery"] = dict(mode="unlimited")
+        r = self.execute(repeat=True, successive=True)
+        self.assertEqual(r["status"], "accepted", r.get("investigations"))
+        self.assertEqual(r["investigations"][-2]["task"], "cto-fix-7")
+        self.assertGreater(len(r["consultations"]), 14)
+
+    def test_cto_stop(self):
+        r = self.execute(stop=True)
+        self.assertEqual(r["investigations"][0]["stop_reason"], "needs_input")
+        self.assertEqual(r["status"], "failed")
+
+    def test_modes(self):
+        from awo.council import mode
+        self.assertEqual(mode({}), "adaptive")
+        self.assertEqual(mode(dict(scope="original")), "bounded")
+        for policy in (dict(mode="unknown"), dict(mode="unlimited",scope="paid"),
+                       dict(mode="adaptive",calls=4)):
+            self.plan["quality_gate"]["cto_recovery"] = policy
+            with self.assertRaises(ValueError):
+                engine.validate_plan(self.fx.repo, self.plan, self.fx.config, runnable=True)
 
     def test_existing(self):
         r = self.execute()
@@ -75,6 +108,7 @@ else:
         r = self.execute("HR", reject=True)
         self.assertEqual(r["status"], "failed")
         self.assertNotIn("cto-fix-1", r["tasks"])
+        self.assertEqual(r["staff_request"]["rejected_by"], "staff-qa")
 
     def test_repeated_strategy(self):
         r = self.execute(repeat=True)

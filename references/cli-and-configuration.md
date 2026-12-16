@@ -589,8 +589,29 @@ Choose relevant risks and replace the example file with a tracked project contra
 
 For a high-risk job, add this fragment to a plan with scoped Native workers,
 a single matching provider and meaningful final checks. Run a dry run first.
-An empty `cto_recovery` object selects the limits below. Omitting that key keeps
-the RC8 review behavior and its original budget.
+Omitting `cto_recovery` keeps the original review path. In RC12 an empty
+object selects adaptive recovery. To preserve the old default ceilings specify
+`{"mode":"bounded"}`. A numeric limit or shared scope also selects bounded
+mode if mode is omitted.
+
+| Mode | Recovery policy |
+| --- | --- |
+| bounded | Use the numeric limits below. Related runs may share a scope. |
+| adaptive | Stop when the same finding, seat and regression recur without new evidence. |
+| unlimited | No numeric quota on rounds, assignments, consultations or staffing requests. |
+
+Use `"cto_recovery":{"mode":"unlimited"}` for an open-ended run. Adaptive and
+unlimited runs can incur substantial provider costs. Do not combine them with
+numeric recovery limits or a shared scope. Worker timeouts, per-review timeouts,
+permissions, clean checkout checks, stop requests and independent approval still
+apply. Each new branch is checked against both commit policies before dispatch.
+The CTO can stop with a reason or assign a different testable strategy. An exact
+strategy repeat for the same owner escalates even in unlimited mode.
+The public investigation history records recurrence, evidence hashes and stop
+categories. Staffing decisions record the rejecting role and a category when
+supplied. Individual temporary profiles expire with the run.
+
+Bounded example
 
 ```json
 {
@@ -602,7 +623,7 @@ the RC8 review behavior and its original budget.
 }
 ```
 
-- Authorize 0–4 extra repair tasks per run (default 2), 0–1 staffing requests and 2–14
+- In bounded mode authorize 0–4 extra repair tasks per run (default 2), 0–1 staffing requests and 2–14
   read-only calls in total. The timeout applies to each consultation. Ordinary
   worker timeouts and task-level retry budgets are separate. These are call
   limits, with no automatic dollar ceiling. Keep the original plan budgeted
