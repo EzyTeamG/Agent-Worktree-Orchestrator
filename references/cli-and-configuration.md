@@ -721,7 +721,7 @@ awo cto start --case retry --file - <<'JSON'
 JSON
 awo cto show --case retry
 awo cto reassess --case retry --expect-revision 1 --file - <<'JSON'
-{"route":"specialist","reason":"Concurrent delivery needs a separate investigation","observation":"Duplicate charge on replay","strategy":"Check the unique transaction boundary","next_check":"Replay from two connections","failure":{"hypothesis":"A request cache prevents duplicates","check":"Concurrent replay","expertise":"transaction isolation"}}
+{"route":"specialist","reason":"Concurrent delivery needs a separate investigation","observation":"Duplicate charge on replay","strategy":"Check the unique transaction boundary","next_check":"Replay from two connections","failure":{"hypothesis":"A request cache prevents duplicates","check":"Concurrent replay","expertise":"transaction isolation"},"diagnosis":{"method":"independent_check","evidence":"The database audit found two rows for the same payment ID"}}
 JSON
 awo cto finish --case retry --expect-revision 2 --file - <<'JSON'
 {"candidate":"build-42","evidence":{"single charge":{"check":"Two connections replayed the same ID","result":"One charge persisted","passed":true}}}
@@ -731,7 +731,7 @@ JSON
 Select `solo`, `solo_review`, `research`, `parallel` or `specialist`. The lead chooses. Keyword matches across seats and prior verified repair counts are hints, never automatic appointments. Review `consider_review` and `consider_hr`. The journal stores short single-line facts in local SQLite project memory. It makes no provider calls. Use the current revision for writes after start. Identical reassessments are rejected. Finish requires a passing entry per original requirement and closes the case. These entries are lead attestations. They cannot replace real candidate checks or approve a run.
 
 For blocked work use `awo cto stop --case retry --expect-revision 2 --file -` **instead of** finish with e.g.
-`{"reason":"external_blocker","observation":"Target unavailable","alternatives":"Local fixture lacks persistence","unblock":"Restore target access"}`.
+`{"reason":"external_blocker","observation":"Target unavailable","alternatives":"Local fixture lacks persistence","unblock":"Restore target access","review":{"environment":"runtime","check":"Staging health probe","result":"Connection refused"}}`.
 Other reasons are `unsafe`, `needs_input`, and `no_safe_progress` (requires reassessment). Resume a stopped case via reassess.
 
 ### Staffing before implementation
@@ -753,7 +753,7 @@ Include an `assessment` in new start records. RC14 records without it remain rea
 | `split` | `coupled`, `independent` |
 | `verification` | `direct`, `independent`, `unavailable` |
 
-For a failed attempt include `failure.hypothesis` and `failure.check` on reassessment. Include the lowercase 64-character `failure.artifact_sha256` if available and `failure.expertise` to look for a specific specialist. Compute the digest on the actual failed artifact. The journal treats it as a lead observation. It compares normalized hypotheses and digests within this case only. The supervised council also compares failed Git trees within the run. It records tree, cause and regression fingerprints for assigned repairs. A matching tree detects identical tracked content across different commits. It says nothing about external outputs.
+For a failed attempt include `failure.hypothesis` and `failure.check` on reassessment. Include the lowercase 64-character `failure.artifact_sha256` if available and `failure.expertise` to look for a specific specialist. Compute the digest on the actual failed artifact. The journal treats it as a lead observation. The `repeated_hypothesis` and `repeated_artifact` flags compare evidence within the current case. The supervised council also compares failed Git trees within the run. It records tree, cause and regression fingerprints for assigned repairs. A matching tree detects identical tracked content across different commits. It says nothing about external outputs.
 
 Review `options`, `repeated_artifact`, `repeated_hypothesis`, prior route and roster matches. After solo failure seek an independent diagnosis when authorized. Specify the failed check, evidence, allowed scope and next discriminating test. If no qualified owner exists, use [staffing before implementation](#staffing-before-implementation). The advice does not launch providers. The CTO can choose a new approach or stop when no safe progress remains. A lack of evidence alone does not demonstrate a permission denial.
 
@@ -780,3 +780,23 @@ The CLI checks a nonempty JSON object of positive assertions. It returns 0 only 
 Evidence is classified as `verified`, `contradicted`, `unverified`, `blocked` or `not_attempted`. A confirmed permission block satisfies the blocker claim only. A worker's completed outcome is a request for verification. A passing gate establishes that the specified checks ran and passed. The lead still owns test adequacy, the requirement-to-check mapping and any external artifact assertions. Natural-language handoffs are not proof. This command never launches a provider.
 
 Review worker receipts, independent QA, checks on the current candidate and unresolved contradictions. Treat missing proof as unverified and correct contradictory statements. For a run-backed `awo cto finish`, include `run`, use the exact accepted candidate SHA in `candidate`, and use the recorded passing check key for each requirement in `evidence`. A case closed with lead attestation alone stays unverified. Keep the operator informed of outstanding checks and the next action.
+
+## RC16 checkpoint review
+
+New starts store `checkpoint_version: 16`. Cases created by RC14 or RC15 keep their original validation rules. The [checkpoint example](#rc14-cto-checkpoints) above uses the new fields. Read `next_actions` after each write or with `awo cto show`. These are suggestions. The CTO decides how to proceed and remains responsible for each claim.
+
+If the checkout and runtime differ, [check tool availability in both environments](cto-environments.md) before diagnosing a blocker. Verify libraries and deliverables where the application actually runs.
+
+### Decide who can check the work
+
+Use `assessment` on start. For strict precision choose an independent reference, invariant or alternate calculation that can expose an error shared by the implementation and its original check. Keep a single writer if necessary. Review `seat_matches` first. The `expertise` array on a seat contains requested phrases whose words all matched that seat's title, department or skills. Prior verified repairs help rank candidates. Check actual competence, availability and authorized scope before assignment. Review `unmatched_expertise` for possible gaps even if some words matched. Ask HR only for a confirmed gap.
+
+When reassessing a reported `failure` in a new assessed case, include `diagnosis` if precision is strict or the preceding route was `solo`. Record the observed evidence for `independent_check`, `reviewer` or `specialist`. Use `unavailable` with a concrete reason when none is accessible. These are lead observations. Use receipts for claims of actual delegation. Reassessments that only record a change in circumstances may omit both `failure` and `diagnosis`.
+
+By default the journal relates cases in the same SQLite project memory with the exact same goal and requirement set. To group cases with different wording, supply the same explicit `memory_scope` on each start. Use a stable label of 1–80 ASCII letters, digits, underscores, dots or hyphens beginning with a letter or digit. Explicit scopes match only each other. `related_failures` records prior case and attempt counts plus flags for matching normalized hypotheses, checks and artifact digests. It exposes no prior text, identifiers or digests. A match suggests revisiting assumptions. It cannot prevent a new attempt.
+
+### Review a stop
+
+For `external_blocker` and `no_safe_progress`, add `review` with `environment` (`checkout`, `runtime` or `external`), `check` and `result`. State which alternatives you evaluated and the specific unblock condition. A failing technical check merits diagnosis and a changed approach. For `no_safe_progress`, record a reassessment first. Stop promptly for safety or missing authority using `unsafe` or `needs_input` without a review. Resume via a reassessment after conditions change.
+
+Close with current facts and any remaining work. The journal rejects common first-person promises to continue in the closing observations or results. This narrow wording check cannot audit arbitrary prose. The receipt requirements for [run-backed delivery](#rc15-routing-and-evidence) still apply.
