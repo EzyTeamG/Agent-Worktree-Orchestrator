@@ -702,3 +702,11 @@ paths, acceptance or start SHA. Interfaces and pinned decisions also require
 matching task JSON and SQLite evidence. The report records the field and
 source. A reply may start a billable worker continuation. Questions needing
 interpretation, authorization, new scope or a customer decision stay manual.
+
+### RC13 staffing review
+
+Open recovery modes return an expertise, trial or evidence veto to the CTO for
+an optional new strategy with an eligible existing seat. A rejected profile is
+never installed. Scope, safety and malformed decisions escalate. Paired and
+bounded assignments retain their existing escalation behavior. Inspect
+staff_requests for reason, gap, next_action and optional replacement.
