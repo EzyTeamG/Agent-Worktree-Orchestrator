@@ -18,6 +18,61 @@ def _text(value, key):
         raise ValueError(f"{key} needs a nonempty single line up to 1000 characters")
 
 
+ASSESSMENT = {
+    "complexity": ("low", "medium", "high"),
+    "precision": ("ordinary", "strict"),
+    "split": ("coupled", "independent"),
+    "verification": ("direct", "independent", "unavailable"),
+}
+
+
+def _failure(data):
+    value = data["failure"]
+    if (not isinstance(value, dict) or not {"hypothesis", "check"} <= value.keys()
+            or value.keys() - {"hypothesis", "check", "artifact_sha256", "expertise"}):
+        raise ValueError("Supply a failed hypothesis and check, optionally artifact_sha256 and expertise")
+    for key in value:
+        _text(value[key], key)
+    if "artifact_sha256" in value and not re.fullmatch("[0-9a-f]{64}", value["artifact_sha256"]):
+        raise ValueError("Expected a lowercase artifact SHA-256")
+    return fingerprint(value["hypothesis"]), fingerprint(value["check"]), value.get("artifact_sha256")
+
+
+def _advice(entry, history, gap):
+    """Return decision support. No route change, permission grant or provider call."""
+    first = history[0] if history else entry
+    assessment = first.get("assessment", {})
+    risk = (first["risks"] or assessment.get("complexity") == "high"
+            or assessment.get("precision") == "strict"
+            or assessment.get("verification") in ("independent", "unavailable"))
+    previous = next((r["route"] for r in reversed(history) if "route" in r), None)
+    review = bool(entry["route"] == "solo" and (risk or history))
+    advice = dict(consider_review=review, consider_hr=gap, prior_route=previous,
+                  repeated_artifact=False, repeated_hypothesis=False)
+    if "failure" in entry:
+        hypothesis, check, artifact = _failure(entry)
+        prior = [_failure(r) for r in history if "failure" in r]
+        advice.update(hypothesis_sha256=hypothesis, check_sha256=check,
+                      repeated_artifact=bool(artifact and any(a == artifact for _, _, a in prior)),
+                      repeated_hypothesis=any(h == hypothesis for h, _, _ in prior),
+                      consider_review=bool(previous == "solo" or review))
+    steps = []
+    if advice["repeated_artifact"] or advice["repeated_hypothesis"]:
+        steps.append("change_hypothesis_or_owner")
+    if advice["consider_review"]:
+        steps.append("independent_check")
+    if gap:
+        steps.append("brief_hr_on_skill_gap")
+    elif "failure" in entry:
+        steps.append("consult_qualified_specialist")
+    if assessment.get("split") == "independent":
+        steps.append("evaluate_parallel_scopes")
+    if assessment.get("verification") == "unavailable":
+        steps.append("identify_validation_blocker")
+    advice["options"] = steps
+    return advice
+
+
 def _check(event, data, history):
     if event == "start":
         text = {"goal", "route", "reason"}
@@ -34,6 +89,18 @@ def _check(event, data, history):
     required = text | lists
     if event == "finish":
         required.add("evidence")
+        if isinstance(data, dict) and "run" in data:
+            _text(data["run"], "run")
+            required.add("run")
+    if event == "start" and isinstance(data, dict) and "assessment" in data:
+        factors = data["assessment"]
+        if (not isinstance(factors, dict) or factors.keys() != ASSESSMENT.keys()
+                or any(factors[key] not in choices for key, choices in ASSESSMENT.items())):
+            raise ValueError("Invalid assessment of complexity, precision, split or verification")
+        required.add("assessment")
+    if event == "reassess" and isinstance(data, dict) and "failure" in data:
+        _failure(data)
+        required.add("failure")
     if not isinstance(data, dict) or set(data) != required:
         raise ValueError("Expected fields: " + ", ".join(sorted(required)))
     for key in text:
@@ -50,13 +117,14 @@ def _check(event, data, history):
         raise ValueError("Choose a route: " + ", ".join(ROUTES))
     if event == "reassess":
         def signature(row):
-            return tuple(fingerprint(row[k]) for k in ("observation", "strategy", "next_check")) + (row["route"],)
+            evidence = _failure(row) if "failure" in row else fingerprint(row["observation"])
+            return evidence, fingerprint(row["strategy"]), fingerprint(row["next_check"]), row["route"]
         if any(signature(data) == signature(r) for r in history if r["event"] == "reassess"):
             raise ValueError("Repeated attempt without a changed observation, strategy, route or check")
     if event == "stop":
         if data["reason"] not in STOPS:
             raise ValueError("Choose a stop reason: " + ", ".join(STOPS))
-        if data["reason"] == "no_safe_progress" and len(history) < 2:
+        if data["reason"] == "no_safe_progress" and not any(r["event"] == "reassess" for r in history):
             raise ValueError("Reassess routing and alternatives before declaring no safe progress")
     if event == "finish":
         evidence = data["evidence"]
@@ -118,12 +186,15 @@ def checkpoint(repo, case, event, revision=None, data=None):
         entry = dict(data, event=event, head=head, time=timestamp())
         if event in ("start", "reassess"):
             first = history[0] if history else entry
-            matches = _candidates(db, staffing.roster(repo, head), first["expertise"])
+            specialty = entry.get("failure", {}).get("expertise")
+            expertise = [specialty] if specialty else first["expertise"]
+            matches = _candidates(db, staffing.roster(repo, head), expertise)
             result["seat_matches"] = matches
-            result["consider_hr"] = bool(first["expertise"] and not matches)
-            result["consider_review"] = data["route"] == "solo" and bool(first["risks"] or event == "reassess")
+            entry["advice"] = _advice(entry, history, bool(expertise and not matches))
+            result.update(entry["advice"])
         if event == "finish":
-            entry["source"] = "lead_attestation"
+            from .claims import finish
+            entry.update(finish(memory.common, data))
         result["revision"] += 1
         db.execute("INSERT INTO cto_cases VALUES (?,?,?)", (case, result["revision"], json.dumps(entry)))
         history.append(entry)

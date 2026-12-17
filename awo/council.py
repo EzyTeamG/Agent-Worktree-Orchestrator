@@ -283,6 +283,10 @@ def assess(store, state, repo, checkout, clean, failure=None):
                     return "accepted"
                 report = final
         incident["review"] = report["decision"]
+        # Commits with different metadata can still contain the same failed solution.
+        tree = git.output(repo, "rev-parse", "--verify", f"{sha}^{{tree}}")
+        incident.update(candidate_tree=tree, repeated_tree=any(
+            c.get("candidate_tree") == tree for c in cases[:-1]))
         state.setdefault("_reports", {})[sha] = report
         signature = fingerprint(report)
         prior = [c for c in cases[:-1] if c.get("signature") == signature]
@@ -320,12 +324,15 @@ def assess(store, state, repo, checkout, clean, failure=None):
             raise ValueError("verification_budget")
         summary["prior_staffing"] = state.get("staff_requests", [])[-8:]
         summary["prior_strategies"] = state.get("_strategies", [])[-8:]
+        summary["repeated_tree"] = incident["repeated_tree"]
         previous = set(x["seat"] for x in history)
         previous.update(c["seat"] for c in cases[:-1] if c.get("seat"))
         previous.update(c["partner"]["seat"] for c in cases[:-1] if c.get("partner", {}).get("seat"))
         summary["avoid_reuse"] = sorted(previous)
         answer = ask("investigator", "CTO. Verify the report against code. Identify root cause and "
                              "choose one original task owner whose scope can fix it. Prefer proven specialists. "
+                             "For a repeated_tree, compare failed hypotheses and independently challenge the "
+                             "implementation assumptions with a new discriminating check. Request HR for missing expertise. "
                              "Choose a seat by expertise and previous outcomes. For a repeated failure change strategy and prefer a different qualified specialist. If reusing an avoid_reuse seat also supply alternative (different seat ID) and justification. Return owner, seat (ID or HR if missing), "
                              "cause, requirement, strategy and regression. For two independent scopes and two slots, optionally "
                              "include partner_owner and partner_seat (existing specialist). Stop if further work is unsafe or lacks a new testable hypothesis. "
@@ -408,6 +415,7 @@ def assess(store, state, repo, checkout, clean, failure=None):
         if any(r["strategy"] == digest and sorted(specs[owner]["writes"]) == r["paths"] for r in history):
             raise ValueError("strategy_repeated")
         incident["cause_sha256"] = sha256(request["cause"].encode()).hexdigest()
+        incident["repeated_cause"] = any(c.get("cause_sha256") == incident["cause_sha256"] for c in cases[:-1])
         incident["strategy"] = digest
         state.setdefault("_strategies", []).append(request["strategy"])
         brief = dict(report=report, investigation=request)
@@ -416,8 +424,9 @@ def assess(store, state, repo, checkout, clean, failure=None):
             brief["profile"] = profile
         schedule(store, state, repo, incident, specs[owner], seat, roster.get(seat) or profile, brief)
         if partner:
-            second = incident["partner"] = dict(sha=sha, review=incident["review"], strategy=digest,
-                                                 cause_sha256=incident["cause_sha256"])
+            second = incident["partner"] = {k: incident[k] for k in (
+                "sha", "review", "strategy", "candidate_tree", "repeated_tree", "cause_sha256",
+                "regression", "repeated_cause")}
             schedule(store, state, repo, second, specs[other], helper, roster[helper],
                      dict(report=report, investigation=request, assigned_owner=other))
         recovery_scope.reserve(store, state, incident, specs)
@@ -447,6 +456,8 @@ def journal(store, state, case, phase):
         run=state["run"], task=case["task"], attempt=1, seat=case["seat"], owner=case["owner"],
         category=case["review"], strategy=case["strategy"], candidate_sha=case["sha"],
         cause_sha256=case["cause_sha256"], staffing=case["seat"].startswith("TEMP-"),
+        candidate_tree=case.get("candidate_tree"), repeated_tree=case.get("repeated_tree"),
+        regression=case.get("regression"), repeated_cause=case.get("repeated_cause"),
         repair_sha=state["tasks"][case["task"]].get("integrated_sha"),
         verified_sha=state["candidate_sha"] if phase == "verified" else None))
 

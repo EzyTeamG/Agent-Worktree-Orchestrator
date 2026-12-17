@@ -43,6 +43,8 @@ Use the plan's `run` value in commands that take a run ID. The report records wo
 
 For the plan format, configuration, capacity, and recovery, see [CLI and configuration](references/cli-and-configuration.md). For team assignments, see [Product Studio operations](references/studio-operations.md).
 
+[RC15 evidence checks](references/cli-and-configuration.md#rc15-routing-and-evidence) distinguish CTO attestations, worker returns, independent review and passing checks on a specific candidate. Run `awo claims --run RUN --claims '{"completed":true}'` to audit delivery before announcing it. An unsupported assertion exits nonzero.
+
 [RC14 CTO checkpoints](references/cli-and-configuration.md#rc14-cto-checkpoints) record routing, reassessments and delivery evidence for solo or delegated work. A CTO can request specialist staffing before dispatch and use the report inbox to resolve worker questions.
 
 Use `awo memory show --run <run> --task <task>` to read a task's assignment and handoffs across Codex and Claude Code sessions. CTO-approved decisions and worker reports are stored locally in SQLite. [Project memory and examples](references/cli-and-configuration.md#share-project-memory-between-workers)

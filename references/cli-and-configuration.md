@@ -717,11 +717,11 @@ The CTO can record an assignment even when no worker runs. Use a writable Git pr
 
 ```sh
 awo cto start --case retry --file - <<'JSON'
-{"goal":"Support retries","requirements":["single charge"],"risks":["duplicate delivery"],"expertise":["backend"],"route":"solo_review","reason":"One writer and independent replay check"}
+{"goal":"Support retries","requirements":["single charge"],"risks":["duplicate delivery"],"expertise":["backend"],"route":"solo","reason":"One writer owns the transaction","assessment":{"complexity":"high","precision":"strict","split":"coupled","verification":"independent"}}
 JSON
 awo cto show --case retry
 awo cto reassess --case retry --expect-revision 1 --file - <<'JSON'
-{"route":"specialist","reason":"Concurrent delivery needs a separate investigation","observation":"Duplicate charge on replay","strategy":"Check the unique transaction boundary","next_check":"Replay from two connections"}
+{"route":"specialist","reason":"Concurrent delivery needs a separate investigation","observation":"Duplicate charge on replay","strategy":"Check the unique transaction boundary","next_check":"Replay from two connections","failure":{"hypothesis":"A request cache prevents duplicates","check":"Concurrent replay","expertise":"transaction isolation"}}
 JSON
 awo cto finish --case retry --expect-revision 2 --file - <<'JSON'
 {"candidate":"build-42","evidence":{"single charge":{"check":"Two connections replayed the same ID","result":"One charge persisted","passed":true}}}
@@ -741,3 +741,42 @@ First compare available seats and choose the closest authorized owner. For a kno
 HR can retain the nominated seat or propose a temporary profile after research and a trial reviewed by staffing QA and CTO. To use another existing seat, explicitly revise the plan. A rejected request prevents dispatch. An approved profile never expands file scope or permissions and expires with the run. Inspect `staff_requests`, task seat and worker attempts separately.
 
 Check `awo report --run RUN` for `cto_inbox` and read each task's input request. Resolve from the contract and verified evidence, or escalate missing authority. Use the matching request ID with `awo answer` and then `awo resume` as described under [worker input](#handle-worker-input). No question is answered automatically.
+
+## RC15 routing and evidence
+
+Include an `assessment` in new start records. RC14 records without it remain readable. Choose one value in every row when providing the object.
+
+| Field | Choices |
+| --- | --- |
+| `complexity` | `low`, `medium`, `high` |
+| `precision` | `ordinary`, `strict` |
+| `split` | `coupled`, `independent` |
+| `verification` | `direct`, `independent`, `unavailable` |
+
+For a failed attempt include `failure.hypothesis` and `failure.check` on reassessment. Include the lowercase 64-character `failure.artifact_sha256` if available and `failure.expertise` to look for a specific specialist. Compute the digest on the actual failed artifact. The journal treats it as a lead observation. It compares normalized hypotheses and digests within this case only. The supervised council also compares failed Git trees within the run. It records tree, cause and regression fingerprints for assigned repairs. A matching tree detects identical tracked content across different commits. It says nothing about external outputs.
+
+Review `options`, `repeated_artifact`, `repeated_hypothesis`, prior route and roster matches. After solo failure seek an independent diagnosis when authorized. Specify the failed check, evidence, allowed scope and next discriminating test. If no qualified owner exists, use [staffing before implementation](#staffing-before-implementation). The advice does not launch providers. The CTO can choose a new approach or stop when no safe progress remains. A lack of evidence alone does not demonstrate a permission denial.
+
+Before reporting delivery, inspect the current run and audit each factual claim. Replace RUN and include only the claims you actually make.
+
+```sh
+awo report --run RUN
+awo claims --run RUN --claims '{"completed":true}'
+```
+
+The CLI checks a nonempty JSON object of positive assertions. It returns 0 only when all requested claims have support. Read `needs_correction` and revise unsupported statements before delivery. The report includes `claim_audit.workers` by task and attempt, check keys, and remaining evidence. New runs record these snapshots and explicit audits in the project's SQLite `claim_audits` table. The database is local operational history. Someone with write access to the repository metadata can change it.
+
+| Claim | Required evidence |
+| --- | --- |
+| `awo_used`, `delegated` | A run record, and for delegation a worker provider receipt |
+| `worker_completed` | Successful latest worker receipts and integrated work on every implementation assignment |
+| `tests_passed` | Passing command receipts for the planned candidate checks, matching command digest, SHA and exit codes |
+| `qa_passed` | Candidate checks and a recorded QA gate on this SHA. A QA task may run checks without a separate reviewer model |
+| `fixed` | An earlier failure resolved on the accepted revision by rerunning the matching check |
+| `completed` | An accepted run supported by candidate, worker and required review evidence |
+| `permission_blocked` | A provider permission failure on a current attempt |
+| `hr_approved` | Approved staffing ticket with profile and specialist review receipts |
+
+Evidence is classified as `verified`, `contradicted`, `unverified`, `blocked` or `not_attempted`. A confirmed permission block satisfies the blocker claim only. A worker's completed outcome is a request for verification. A passing gate establishes that the specified checks ran and passed. The lead still owns test adequacy, the requirement-to-check mapping and any external artifact assertions. Natural-language handoffs are not proof. This command never launches a provider.
+
+Review worker receipts, independent QA, checks on the current candidate and unresolved contradictions. Treat missing proof as unverified and correct contradictory statements. For a run-backed `awo cto finish`, include `run`, use the exact accepted candidate SHA in `candidate`, and use the recorded passing check key for each requirement in `evidence`. A case closed with lead attestation alone stays unverified. Keep the operator informed of outstanding checks and the next action.

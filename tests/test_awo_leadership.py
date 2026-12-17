@@ -41,6 +41,44 @@ class Lead(unittest.TestCase):
             self.event("reassess", dict(self.review, strategy="Replay early!"), 2)
         self.event("reassess", dict(self.review, strategy="fixture"), 2)
 
+    def test_risk_advice_does_not_dispatch(self):
+        assessment = dict(complexity="high", precision="strict", split="independent", verification="direct")
+        for bad in ([], {}, dict(assessment, split="auto"), dict(assessment, dispatch=True)):
+            with self.assertRaisesRegex(ValueError, "assessment"):
+                self.event("start", dict(self.start, assessment=bad))
+        result = self.event("start", dict(self.start, assessment=assessment, risks=[]))
+        self.assertTrue(result["consider_review"])
+        self.assertIn("evaluate_parallel_scopes", result["options"])
+        self.assertEqual(result["history"][0]["route"], "solo")
+        self.assertEqual(result["history"][0]["assessment"], assessment)
+
+    def test_failed_artifact_history_and_skill_gap(self):
+        self.event("start", self.start)
+        failed = dict(hypothesis="Wrong ordering", check="replay", artifact_sha256="a" * 64,
+                      expertise="unmatchedskill")
+        for bad in ({}, dict(failed, check=""), dict(failed, artifact_sha256="not-a-digest")):
+            with self.assertRaises(ValueError):
+                self.event("reassess", dict(self.review, failure=bad), 1)
+        review = dict(self.review, failure=failed)
+        advice = self.event("reassess", review, 1)
+        self.assertTrue(advice["consider_hr"])
+        self.assertTrue(advice["consider_review"])
+        self.assertEqual(advice["prior_route"], "solo")
+        self.assertFalse(advice["repeated_artifact"])
+        with self.assertRaisesRegex(ValueError, "Repeated"):
+            self.event("reassess", dict(review, observation="same problem again"), 2)
+        retry = self.event("reassess", dict(review, route="specialist",
+                           failure=dict(failed, hypothesis="Wrong ORDERING!", expertise="backend")), 2)
+        self.assertTrue(retry["repeated_artifact"])
+        self.assertTrue(retry["repeated_hypothesis"])
+        self.assertIn("change_hypothesis_or_owner", retry["options"])
+        self.assertIn("consult_qualified_specialist", retry["options"])
+        self.assertEqual(self.event("show")["history"][-1]["advice"]["options"], retry["options"])
+        leadership.checkpoint(self.repo, "separate", "start", data=self.start)
+        new = leadership.checkpoint(self.repo, "separate", "reassess", 1, review)
+        self.assertFalse(new["repeated_artifact"])
+        self.assertFalse(new["repeated_hypothesis"])
+
     def test_delivery(self):
         self.event("start", self.start)
         passed = dict(passed=True, check="replay", result="restored")
@@ -49,6 +87,7 @@ class Lead(unittest.TestCase):
                 self.event("finish", dict(candidate="abc", evidence=evidence), 1)
         done = self.event("finish", dict(candidate="abc", evidence={"rollback": passed}), 1)
         self.assertEqual(done["history"][-1]["source"], "lead_attestation")
+        self.assertEqual(done["history"][-1]["verification"], "unverified")
         with self.assertRaises(ValueError):
             self.event("reassess", self.review, 2)
 
