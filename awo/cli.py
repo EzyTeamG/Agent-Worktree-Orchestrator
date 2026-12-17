@@ -65,6 +65,11 @@ def make_parser() -> argparse.ArgumentParser:
 
     cto = commands.add_parser("cto", help="Record a lead decision or evidence checkpoint without provider calls")
     operations = cto.add_subparsers(dest="event", required=True)
+    environments = operations.add_parser("environments", help="Locate the Git checkout and compare runtime tools")
+    _add_repo(environments)
+    environments.add_argument("--tool", action="append", default=[], help="Additional command name to locate")
+    environments.add_argument("--runtime-tools", type=json.loads, metavar="JSON",
+                              help="Reported tool availability from a separate runtime, as a JSON object")
     for event in ("start", "show", "reassess", "finish", "stop"):
         action = operations.add_parser(event)
         _add_repo(action)
@@ -276,6 +281,10 @@ def _validated_plan(repo, args):
 
 
 def _dispatch(args) -> tuple[dict, int]:
+    if args.command == "cto" and args.event == "environments":
+        from .environments import inspect
+
+        return inspect(args.repo, args.tool, args.runtime_tools), 0
     repo = _repo_root(args.repo)
     command = args.command
     if command == "outcome":

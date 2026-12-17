@@ -43,6 +43,8 @@ Use the plan's `run` value in commands that take a run ID. The report records wo
 
 For the plan format, configuration, capacity, and recovery, see [CLI and configuration](references/cli-and-configuration.md). For team assignments, see [Product Studio operations](references/studio-operations.md).
 
+[RC16 environment checks](references/cto-environments.md) help a CTO coordinate in a Git checkout while testing in a separate runtime. Run `awo cto environments --repo .` to locate control tools. [Checkpoint review](references/cli-and-configuration.md#rc16-checkpoint-review) surfaces related failures and available specialists before a retry. The CTO retains the staffing decision.
+
 [RC15 evidence checks](references/cli-and-configuration.md#rc15-routing-and-evidence) distinguish CTO attestations, worker returns, independent review and passing checks on a specific candidate. Run `awo claims --run RUN --claims '{"completed":true}'` to audit delivery before announcing it. An unsupported assertion exits nonzero.
 
 [RC14 CTO checkpoints](references/cli-and-configuration.md#rc14-cto-checkpoints) record routing, reassessments and delivery evidence for solo or delegated work. A CTO can request specialist staffing before dispatch and use the report inbox to resolve worker questions.
