@@ -63,6 +63,17 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
 
+    cto = commands.add_parser("cto", help="Record a lead decision or evidence checkpoint without provider calls")
+    operations = cto.add_subparsers(dest="event", required=True)
+    for event in ("start", "show", "reassess", "finish", "stop"):
+        action = operations.add_parser(event)
+        _add_repo(action)
+        action.add_argument("--case", required=True)
+        if event != "show":
+            action.add_argument("--file", required=True, help="Checkpoint JSON, or - to read stdin")
+        if event not in ("show", "start"):
+            action.add_argument("--expect-revision", type=int, required=True)
+
     doctor = commands.add_parser("doctor", help="Check local runtime requirements")
     _add_repo(doctor)
     _add_backend(doctor)
@@ -278,6 +289,14 @@ def _dispatch(args) -> tuple[dict, int]:
 
     from . import engine
 
+    if command == "cto":
+        from . import leadership
+
+        data = None
+        if args.event != "show":
+            data = json.load(sys.stdin) if args.file == "-" else _read_plan(Path(args.file))
+        return leadership.checkpoint(repo, engine.name(args.case), args.event,
+                                     getattr(args, "expect_revision", None), data), 0
     if command == "memory":
         from .project_memory import ProjectMemory
 

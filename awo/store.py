@@ -148,6 +148,17 @@ def public_report(state):
         report["tasks"] = {key: dict(task, dispatch_wait=waits[key]) if key in waits else task
                            for key, task in state["tasks"].items()}
     tasks = list(state["tasks"].values())
+    actions = {"permission": "check_authority_or_escalate", "interactive": "inspect_verified_pane",
+               "choice": "resolve_scoped_choice"}
+    pending = []
+    for tid, task in state["tasks"].items():
+        req = task.get("input_request")
+        if task["status"] == "waiting_input" and req:
+            kind = req.get("kind", "unclassified")
+            pending.append({"task": tid, "request_id": req.get("id"), "kind": kind,
+                            "owner": "EMP-001", "action": actions.get(kind, "investigate_or_escalate")})
+    if pending:
+        report["cto_inbox"] = pending
     workers = [task for task in tasks if task["mode"] == "worktree" and not task["qa"]]
     attempts = [attempt.get("receipt", {}) for task in tasks for attempt in task["attempts"]]
     repairs = [task for task in workers if any("repair_from" in attempt for attempt in task["attempts"])]

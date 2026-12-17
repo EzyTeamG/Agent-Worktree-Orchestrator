@@ -710,3 +710,34 @@ an optional new strategy with an eligible existing seat. A rejected profile is
 never installed. Scope, safety and malformed decisions escalate. Paired and
 bounded assignments retain their existing escalation behavior. Inspect
 staff_requests for reason, gap, next_action and optional replacement.
+
+## RC14 CTO checkpoints
+
+The CTO can record an assignment even when no worker runs. Use a writable Git project with a commit. The following example assumes the indicated checks were actually run. Replace the sample facts with your observations.
+
+```sh
+awo cto start --case retry --file - <<'JSON'
+{"goal":"Support retries","requirements":["single charge"],"risks":["duplicate delivery"],"expertise":["backend"],"route":"solo_review","reason":"One writer and independent replay check"}
+JSON
+awo cto show --case retry
+awo cto reassess --case retry --expect-revision 1 --file - <<'JSON'
+{"route":"specialist","reason":"Concurrent delivery needs a separate investigation","observation":"Duplicate charge on replay","strategy":"Check the unique transaction boundary","next_check":"Replay from two connections"}
+JSON
+awo cto finish --case retry --expect-revision 2 --file - <<'JSON'
+{"candidate":"build-42","evidence":{"single charge":{"check":"Two connections replayed the same ID","result":"One charge persisted","passed":true}}}
+JSON
+```
+
+Select `solo`, `solo_review`, `research`, `parallel` or `specialist`. The lead chooses. Keyword matches across seats and prior verified repair counts are hints, never automatic appointments. Review `consider_review` and `consider_hr`. The journal stores short single-line facts in local SQLite project memory. It makes no provider calls. Use the current revision for writes after start. Identical reassessments are rejected. Finish requires a passing entry per original requirement and closes the case. These entries are lead attestations. They cannot replace real candidate checks or approve a run.
+
+For blocked work use `awo cto stop --case retry --expect-revision 2 --file -` **instead of** finish with e.g.
+`{"reason":"external_blocker","observation":"Target unavailable","alternatives":"Local fixture lacks persistence","unblock":"Restore target access"}`.
+Other reasons are `unsafe`, `needs_input`, and `no_safe_progress` (requires reassessment). Resume a stopped case via reassess.
+
+### Staffing before implementation
+
+First compare available seats and choose the closest authorized owner. For a known gap, set `"staffing_gap":"Need expertise in concurrent retries under snapshot isolation"` on a bundled implementation task with explicit writes and acceptance criteria. Use Native scoped review with real candidate checks and `quality_gate.cto_recovery` as described above. Preview `early_staffing` on dry-run. This opt-in can incur paid calls and shares the run's recovery policy. Existing plans do not request early staffing.
+
+HR can retain the nominated seat or propose a temporary profile after research and a trial reviewed by staffing QA and CTO. To use another existing seat, explicitly revise the plan. A rejected request prevents dispatch. An approved profile never expands file scope or permissions and expires with the run. Inspect `staff_requests`, task seat and worker attempts separately.
+
+Check `awo report --run RUN` for `cto_inbox` and read each task's input request. Resolve from the contract and verified evidence, or escalate missing authority. Use the matching request ID with `awo answer` and then `awo resume` as described under [worker input](#handle-worker-input). No question is answered automatically.
