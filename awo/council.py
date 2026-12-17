@@ -458,3 +458,60 @@ def experience(store):
         rows = db.execute("SELECT body FROM records WHERE kind='cto-verified' ORDER BY rowid DESC LIMIT 20")
         return [{k: row[k] for k in ("seat", "category", "owner")} for row in map(json.loads, (r[0] for r in rows))
                 if not str(row.get("seat")).startswith("TEMP-")]
+
+
+def validate_early(plan, preview, roster):
+    """Only pre-authorized Native assignments can request a pre-dispatch HR review."""
+    gaps = {}
+    for spec in plan["tasks"]:
+        if "staffing_gap" not in spec:
+            continue
+        gap = spec["staffing_gap"]
+        seat = spec["seat"]
+        if (not isinstance(gap, str) or not gap.strip() or len(gap) > 700 or not gap.isprintable()
+                or not spec.get("acceptance") or not spec.get("writes") or spec["mode"] != "worktree"
+                or studio_plan.is_qa(spec, roster) or seat.startswith("PROJ-")
+                or seat in {"EMP-001", "EMP-002", "EMP-051", "EMP-052", "EMP-053"}
+                or "cto_recovery" not in plan.get("quality_gate", {})):
+            raise ValueError("staffing_gap requires a specific gap, bundled implementation owner, "
+                             "acceptance, writes and scoped CTO recovery")
+        gaps[spec["id"]] = seat
+    if gaps:
+        policy = plan["quality_gate"]["cto_recovery"]
+        if limited(policy) and len(gaps) > policy.get("staffing", 1):
+            raise ValueError("Early requests exceed the shared staffing budget")
+        preview["early_staffing"] = gaps
+
+
+def before_dispatch(store, state, task, spec, checkout, clean):
+    """Preserve assigned scope. Reuse the designated seat or approve a temporary specialist."""
+    if "staffing_gap" not in spec or task["attempts"]:
+        return
+    if "staffing_status" in task:
+        if task["staffing_status"] not in ("reuse", "approved"):
+            raise RuntimeError("Review the interrupted staffing request before replanning")
+        return
+    if task["start_sha"] != state["candidate_sha"] or not clean(checkout, task["start_sha"]):
+        raise RuntimeError("Staffing requires a clean current candidate. Replan at that revision.")
+    policy = state["plan"]["quality_gate"]["cto_recovery"]
+    request = dict(owner=task["id"], requirement=spec["staffing_gap"], scope=spec["writes"],
+                   acceptance=spec["acceptance"], tools="Original worker permissions only",
+                   verified_history=experience(store), phase="before_dispatch")
+    task["staffing_status"] = "claimed"
+    store.save(state)
+
+    def ask(role, prompt, data):
+        return consult(store, state, checkout, clean, role, prompt, data)
+
+    try:
+        seat, profile = recruit(ask, store, state, dict(sha=task["start_sha"]), request,
+                                {task["seat"]: task["role"]}, policy, [])
+    except ValueError as exc:
+        task["staffing_status"] = "escalated"
+        store.save(state)
+        raise RuntimeError("Pre-dispatch staffing not approved. Inspect staff_requests and consultations.") from exc
+    state["staff_request"]["phase"] = "before_dispatch"
+    task["staffing_status"] = state["staff_request"]["status"]
+    if profile:
+        task.update(original_seat=task["seat"], seat=seat, role=profile["title"], skill=None)
+    store.save(state)

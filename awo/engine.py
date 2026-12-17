@@ -388,6 +388,7 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
             raise ValueError("Supply at least one task and the final candidate checks.")
         preview["dispatch_preview"] = _dispatch_preview(plan, config, roster, preview, gate_requirements, paths_by_task, common)
     quality.validate(root, plan, preview)
+    council.validate_early(plan, preview, roster)
     preview["engineering_models"] = engineering_models
     preview["test_command_warnings"] = test_command_warnings
     if repair_budgets:
@@ -908,6 +909,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
                 raise RuntimeError("The checkout changed before dispatch. Existing files were preserved.")
         if task.get("skills"):
             staffing.verify_checkout(path, task["skills"])
+        council.before_dispatch(store, state, task, spec, path, _clean_candidate)
     except git.CommitRejected:
         raise
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -930,6 +932,10 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         context += (f"Role: {task['role']}, an approved project specialist for staffing request {task['request']}. "
                     f"Before starting, read and follow each approved skill in this checkout: {bundles}. "
                     "AWO verified these trees for this attempt. Leave them unchanged.\n")
+    if task.get("staffing_status") == "approved":
+        profile = state["_profiles"][task["seat"]]
+        context += ("Temporary specialist guidance only. Preserve original scope and permissions. "
+                    "Verify the procedure with real authorized checks. " + json.dumps(profile) + "\n")
     if method := state.get("work_method"):
         context += f"Work method: {WORK_METHOD_INSTRUCTIONS[method]}\n"
     if evidence:
