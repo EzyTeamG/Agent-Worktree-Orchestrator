@@ -49,3 +49,15 @@ Git worktree isolation separates checked-out files and still shares the host and
 - [Project installation](references/project-bootstrap.md), [local Herdr plugin](references/local-plugins.md), and [standalone helpers](references/project-helpers.md)
 
 Load the references that apply to the active task. Check installed command help and linked official documentation when using version-sensitive behavior.
+
+## Reassess execution during recovery
+
+The CTO owns routing throughout the task. Keep a short record of the requirement,
+failed observation, attempted fix and regression evidence. When the same failure
+persists or progress stalls, compare a different hypothesis, request a scoped
+specialist or seek an independent read-only review even for coupled solo work.
+Use authorized tools and public inputs only. On staffing veto, inspect the
+reason and gap. Revise the brief or select a qualified existing owner within
+scope. Escalate unsafe or unclear scope to the operator. Before delivery, map
+each requirement to evidence on the latest candidate and list unsupported
+claims separately. Recheck after edits. Local success cannot certify hidden tests.

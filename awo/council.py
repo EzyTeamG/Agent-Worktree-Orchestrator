@@ -172,11 +172,15 @@ def recruit(ask, store, state, incident, request, seats, policy, prior):
     for role in ("staff-qa", "staff-cto"):
         verdict = ask(role, "Assess the trial result, scope and procedure independently. Return "
                       '{"decision":"approve"} only if sufficient. Otherwise return decision reject and '
-                      'reason from scope, evidence, expertise, trial or safety.', evidence)
+                      'reason from scope, evidence, expertise, trial or safety. Include gap from '
+                      'missing_test, weak_result, unclear_scope, missing_skill, unsafe_access or other.', evidence)
         if verdict != {"decision": "approve"}:
             reason = verdict.get("reason")
             ticket.update(status="rejected", rejected_by=role,
-                          reason=reason if reason in ("scope", "evidence", "expertise", "trial", "safety") else "unspecified")
+                          reason=reason if reason in ("scope", "evidence", "expertise", "trial", "safety") else "invalid_verdict",
+                          gap=verdict.get("gap") if verdict.get("gap") in (
+                              "missing_test", "weak_result", "unclear_scope", "missing_skill", "unsafe_access"
+                          ) else "other", next_action="revise_or_reassign")
             raise ValueError("staffing_rejected")
     profiles = state.setdefault("_profiles", {})
     temp = f"TEMP-{len(profiles)+1:03}"
@@ -261,11 +265,11 @@ def assess(store, state, repo, checkout, clean, failure=None):
         else:
             report = review_contract.review(ask, incident, "reviewer", 'Independent QA. Return {"decision":"approve"} or return decision '
                          '(defect or coverage_gap), owner (task ID), expected, actual, reproduction, '
-                         'severity, specialist and regression. Trace a concrete boundary input and its expected state transitions against the public contract. Check observable behavior, not just syntax.', summary)
+                         'severity, specialist and regression. Derive invariants from each acceptance criterion. Try a counterexample involving ordering, partial state or repeated operations where applicable. Trace a concrete boundary input and its expected state transitions against the public contract. Check observable behavior, not just syntax.', summary)
             if report == {"decision": "approve"}:
                 incident["review"] = "approve"
                 final = review_contract.review(ask, incident, "final-cto", 'CTO final verification. Inspect diff and check evidence against '
-                            'acceptance. Independently test a counterexample by inspection. Identify coverage gaps when critical behavior is unsupported by evidence. Return {"decision":"approve"} or the defect object with decision, '
+                            'acceptance. Separate verified requirements from unsupported ones. Independently test a counterexample by inspection. Identify coverage gaps when critical behavior is unsupported by evidence. Return {"decision":"approve"} or the defect object with decision, '
                             'owner, expected, actual, reproduction, severity, specialist and regression.', summary)
                 if final == {"decision": "approve"}:
                     incident["status"] = "verified"
@@ -314,6 +318,7 @@ def assess(store, state, repo, checkout, clean, failure=None):
         summary["original_seats"] = {k: v["seat"] for k, v in specs.items()}
         if limited(policy) and used_calls(state) + 3 > policy.get("calls", 14):
             raise ValueError("verification_budget")
+        summary["prior_staffing"] = state.get("staff_requests", [])[-8:]
         summary["prior_strategies"] = state.get("_strategies", [])[-8:]
         previous = set(x["seat"] for x in history)
         previous.update(c["seat"] for c in cases[:-1] if c.get("seat"))
@@ -365,7 +370,36 @@ def assess(store, state, repo, checkout, clean, failure=None):
             request.update(scope=", ".join(specs[owner]["writes"]), base_sha=state["base_sha"],
                            remaining_calls=str(policy.get("calls", 14) - used_calls(state)) if limited(policy) else "open",
                            tools="Original worker permissions only")
-            seat, profile = recruit(ask, store, state, incident, request, seats, policy, sorted(previous))
+            try:
+                seat, profile = recruit(ask, store, state, incident, request, seats, policy, sorted(previous))
+            except ValueError as exc:
+                if str(exc) != "staffing_rejected" or limited(policy) or partner:
+                    raise
+                ticket = state["staff_request"]
+                incident["staffing_rejection"] = dict(ticket)
+                if ticket["reason"] in ("safety", "scope", "invalid_verdict") or ticket["gap"] in ("unsafe_access", "unclear_scope"):
+                    raise
+                eligible = {k: v for k, v in seats.items() if k not in previous}
+                if not eligible:
+                    raise
+                fallback = ask("investigator", "CTO. The proposed specialist was vetoed. Return {} to escalate or "
+                               "return seat (eligible existing ID), strategy and regression with a different testable "
+                               "approach within the original scope. Never use the rejected profile.",
+                               dict(rejection=ticket, eligible=eligible, request=request, previous=cases[:-1][-8:]))
+                if not fallback:
+                    raise
+                fields(fallback, "seat", "strategy", "regression")
+                seat = fallback["seat"]
+                if seat not in eligible:
+                    raise ValueError("invalid_alternative")
+                digest = recovery_scope.fingerprint(fallback["strategy"])
+                if digest == recovery_scope.fingerprint(request["strategy"]) or any(
+                        c.get("strategy") == digest for c in cases[:-1]):
+                    raise ValueError("strategy_repeated")
+                request.update(fallback)
+                incident.update(regression=recovery_scope.fingerprint(request["regression"]), reassigned=True)
+                ticket.update(next_action="reassigned", replacement=seat)
+                profile = None
         elif seat not in seats:
             raise ValueError("unknown_seat")
         if partner and helper == seat:

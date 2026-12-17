@@ -47,8 +47,12 @@ if prompt.startswith('Read-only '):
         result = dict(practice='snapshots',trial='interleaving')
     if role == 'EMP-053':
         result = dict(title='Storage',procedure='check order',trial_result='consistent')
-    if role == 'staff-qa' and {reject}:
+    if role == 'staff-qa' and {reject!r}:
         result = dict(decision='reject')
+        if {reject!r} == 'trial':
+            result.update(reason='trial', gap='weak_result')
+    if role == 'investigator' and 'proposed specialist was vetoed' in prompt:
+        result = dict(seat='EMP-009',strategy='trace alternative',regression='second test')
     print(json.dumps(dict(type="thread.started",thread_id=codex_session)))
     print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=json.dumps(result)))))
     print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=7))))
@@ -109,6 +113,14 @@ else:
         self.assertEqual(r["status"], "failed")
         self.assertNotIn("cto-fix-1", r["tasks"])
         self.assertEqual(r["staff_request"]["rejected_by"], "staff-qa")
+
+        self.assertEqual(r["staff_request"]["reason"], "invalid_verdict")
+
+    def test_reassign_after_trial_veto(self):
+        r = self.execute("HR", reject="trial")
+        self.assertEqual(r["staff_request"]["gap"], "weak_result")
+        self.assertEqual(r["tasks"]["cto-fix-1"]["seat"], "EMP-009")
+        self.assertEqual(r["status"], "accepted")
 
     def test_repeated_strategy(self):
         r = self.execute(repeat=True)
