@@ -74,6 +74,8 @@ else:
         self.assertEqual(r["status"], "accepted", r.get("investigations"))
         self.assertEqual(r["investigations"][-2]["task"], "cto-fix-7")
         self.assertGreater(len(r["consultations"]), 14)
+        self.assertTrue(r["investigations"][1]["repeated_cause"])
+        self.assertFalse(r["investigations"][1]["repeated_tree"])
 
     def test_cto_stop(self):
         r = self.execute(stop=True)
@@ -97,6 +99,15 @@ else:
         self.assertNotEqual(r["candidate_sha"], r["investigations"][0]["sha"])
         self.assertEqual(r["candidate_sha"], r["quality_evidence"]["sha"])
         self.assertNotIn("missing branch", str(r))
+        from awo import git
+        from awo.project_memory import ProjectMemory
+        import json
+        case = r["investigations"][0]
+        tree = git.output(self.fx.repo, "rev-parse", case["sha"] + "^{tree}")
+        self.assertEqual(case["candidate_tree"], tree)
+        with ProjectMemory(self.fx.repo).connect() as db:
+            row = db.execute("SELECT body FROM records WHERE kind='cto-assigned'").fetchone()
+            self.assertEqual(json.loads(row[0])["candidate_tree"], tree)
 
     def test_staffing(self):
         self.plan["quality_gate"]["cto_recovery"]["scope"] = "staff-trial"

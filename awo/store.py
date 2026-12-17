@@ -137,6 +137,9 @@ def _worker_timeline(history):
 def public_report(state):
     """Return evidence and identities without serializing prompts or config into reports."""
     report = {key: value for key, value in state.items() if not key.startswith("_") and key not in {"plan", "config", "dispatch_waits"}}
+    if state.get("claim_protocol"):
+        from .claims import evidence
+        report["claim_audit"] = evidence(state)
     if state.get("backend") == "herdr" and state.get("worker_access") != "provider-managed":
         report["worker_access"] = "legacy-unverified"
         report["worker_access_warning"] = (

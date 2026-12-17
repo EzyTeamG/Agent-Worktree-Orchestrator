@@ -478,7 +478,7 @@ def _new_state(root, plan, config, preview, models, roster):
         "worker_provider": preview["worker_provider"], "provider_fallbacks": preview["provider_fallbacks"],
         "work_method": preview["work_method"],
         "worker_access": preview["worker_access"], "checkout_identities": {}, "worker_outcomes": True,
-        "project_memory": True, "context_version": 2, "outcome_protocol": 3,
+        "project_memory": True, "context_version": 2, "outcome_protocol": 3, "claim_protocol": 1,
         "scheduler": {"critical_path_minutes": studio_plan.critical_path_minutes({item["id"]: item for item in plan["tasks"]})},
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
@@ -1895,6 +1895,8 @@ def _supervise(store, state, root):
             state["status"] = _drive(store, state, root)
         except StopRequested:
             state["status"] = _drive(store, state, root)
+        from .claims import settle
+        settle(store, state)
     except KeyboardInterrupt:
         store.request_stop()
         state["status"] = "blocked"

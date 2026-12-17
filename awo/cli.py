@@ -110,6 +110,11 @@ def make_parser() -> argparse.ArgumentParser:
     report.add_argument("--reason")
     report.add_argument("--handoff", type=json.loads, help="Optional JSON object with four handoff fields")
 
+    audit = commands.add_parser("claims", help="Check positive assertions against recorded run evidence")
+    _add_repo(audit)
+    audit.add_argument("--run", required=True)
+    audit.add_argument("--claims", type=json.loads, required=True)
+
     memory = commands.add_parser("memory", help="Read project memory or record a CTO decision")
     memory_commands = memory.add_subparsers(dest="memory_command", required=True)
     show = memory_commands.add_parser("show", help="Show current decisions or one task's assignments and handoffs")
@@ -289,6 +294,11 @@ def _dispatch(args) -> tuple[dict, int]:
 
     from . import engine
 
+    if command == "claims":
+        from .claims import audit
+
+        result = audit(repo, args.run, args.claims)
+        return result, int(not result["ok"])
     if command == "cto":
         from . import leadership
 
