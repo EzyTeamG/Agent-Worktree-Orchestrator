@@ -27,6 +27,8 @@ ASSESSMENT = {
 
 DIAGNOSIS = ("independent_check", "reviewer", "specialist", "unavailable")
 ENVIRONMENTS = ("checkout", "runtime", "external")
+STAFFING_DECISIONS = ("verify", "consult_existing", "request_hr", "defer")
+VERIFICATION_STATES = ("available", "unavailable", "unknown")
 # Catch explicit first-person promises in closing facts. This is a narrow
 # wording check, separate from receipt-backed verification in claims.finish.
 CONTINUATION = re.compile(
@@ -140,6 +142,18 @@ def _advice(entry, history, matches, gaps, related):
     if (assessment.get("verification") == "unavailable"
             or entry.get("diagnosis", {}).get("method") == "unavailable"):
         steps.append("identify_validation_blocker")
+    if gap := entry.get("skill_gap"):
+        recommendation = "assess_verification"
+        if gap["verification"] == "available":
+            recommendation = "verify_requirement"
+        elif gap["verification"] == "unavailable":
+            recommendation = "brief_hr_on_skill_gap" if gaps else "verify_specialist_availability"
+        advice["staffing_assessment"] = {
+            **gap, "recommendation": recommendation, "decision_owner": "cto",
+        }
+        steps = [step for step in steps if step != "brief_hr_on_skill_gap"]
+        if recommendation not in steps:
+            steps.append(recommendation)
     advice["options"] = steps
     return advice
 
@@ -187,6 +201,17 @@ def _check(event, data, history):
         if current and ("diagnosis" in data or needs_diagnosis):
             _observation(data.get("diagnosis"), "diagnosis", "method", DIAGNOSIS, ("evidence",))
             required.add("diagnosis")
+    if event == "reassess" and "skill_gap" in data:
+        gap = data["skill_gap"]
+        _observation(gap, "skill_gap", "verification", VERIFICATION_STATES,
+                     ("requirement", "evidence", "next_check"))
+        if gap["requirement"] not in history[0]["requirements"]:
+            raise ValueError("Link the skill gap to an original requirement")
+        required.add("skill_gap")
+    if event == "reassess" and "staffing_decision" in data:
+        _observation(data["staffing_decision"], "staffing_decision", "action",
+                     STAFFING_DECISIONS, ("reason", "next_check"))
+        required.add("staffing_decision")
     if current and event == "stop" and "review" in data:
         _observation(data["review"], "review", "environment", ENVIRONMENTS, ("check", "result"))
         required.add("review")
@@ -207,7 +232,8 @@ def _check(event, data, history):
     if event == "reassess":
         def signature(row):
             evidence = _failure(row) if "failure" in row else fingerprint(row["observation"])
-            return evidence, fingerprint(row["strategy"]), fingerprint(row["next_check"]), row["route"]
+            return (evidence, fingerprint(row["strategy"]), fingerprint(row["next_check"]),
+                    row["route"], row.get("skill_gap"), row.get("staffing_decision"))
         if any(signature(data) == signature(r) for r in history if r["event"] == "reassess"):
             raise ValueError("Repeated attempt without a changed observation, strategy, route or check")
     if event == "stop":
