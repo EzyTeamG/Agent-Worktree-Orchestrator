@@ -29,6 +29,25 @@ class CheckpointReview(unittest.TestCase):
     def event(self, event, data=None, revision=None, case="current"):
         return leadership.checkpoint(self.repo, case, event, revision, data)
 
+    def test_staffing_assessment_and_cto_decision_preserve_route(self):
+        self.event("start", self.start)
+        data = dict(self.reassess,
+                    failure=dict(self.failure, expertise="FreeCAD tangent arc geometry"),
+                    skill_gap=dict(requirement="fees", verification="unavailable",
+                                   evidence="local contract is insufficient", next_check="independent recompute"))
+        result = self.event("reassess", data, 1)
+        self.assertEqual(result["staffing_assessment"]["recommendation"], "brief_hr_on_skill_gap")
+        self.assertEqual(result["history"][-1]["route"], "solo")
+        choice = dict(action="defer", reason="first obtain source fixture", next_check="inspect fixture")
+        self.event("reassess", dict(data, staffing_decision=choice), 2)
+        self.assertEqual(self.event("show")["history"][-1]["staffing_decision"], choice)
+        verified = dict(data["skill_gap"], verification="available")
+        result = self.event("reassess", dict(data, skill_gap=verified), 3)
+        self.assertIn("verify_requirement", result["next_actions"])
+        self.assertNotIn("brief_hr_on_skill_gap", result["next_actions"])
+        with self.assertRaisesRegex(ValueError, "original requirement"):
+            self.event("reassess", dict(data, skill_gap=dict(verified, requirement="other")), 4)
+
     def test_strict_advice_requires_diagnosis_without_forcing_a_worker(self):
         result = self.event("start", dict(self.start, route="research"))
         self.assertEqual(result["history"][0]["checkpoint_version"], 16)
