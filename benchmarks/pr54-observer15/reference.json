@@ -1,0 +1,337 @@
+{
+  "reference": "GPT-6 Luna Max, Codex 0.159.0",
+  "scores_source": "https://hub.harborframework.com/orgs/terminal-bench-development/jobs/a95aea31-986c-53d7-8d2c-9abb3d6d688d/outcomes",
+  "usage_source": "https://hub.harborframework.com/orgs/harbor-hub-bot/jobs/38bcca13-9ed9-5cf2-a864-d777ae4c76d1/outcomes",
+  "tasks": {
+    "layout-config-recreation2": {
+      "cwd": "/app",
+      "passes": 5,
+      "trials": 5,
+      "mean_original_total_tokens": 15472183.6,
+      "mean_original_usd": 0.290098237,
+      "mean_original_trial_elapsed_seconds": 2754.923,
+      "regrade_trial_ids": [
+        "4cf9730c-3805-5ba4-b2b8-1647995631d7",
+        "4ecd429e-1934-548a-a54a-506ecd5aa544",
+        "5e06a13d-d56a-56d1-b960-608b03cdeeae",
+        "6ee41ba3-75aa-537a-9419-6369fd66a933",
+        "8f4020d0-e88e-5f48-9e11-3a5fded95998"
+      ],
+      "original_trial_ids": [
+        "1abc9149-e8a2-558d-a385-ede0794da8a9",
+        "30d42d03-48ac-5f7d-8339-75098937f6b4",
+        "325a4ac0-bc12-502e-873c-435a9eaa8b9b",
+        "a45daae6-0812-5cc5-bb2b-2f666e254103",
+        "fb2b34aa-5225-587c-a098-a0eeaeaa0148"
+      ]
+    },
+    "fin-saccr-rwa": {
+      "cwd": "/app",
+      "passes": 4,
+      "trials": 5,
+      "mean_original_total_tokens": 4345444.4,
+      "mean_original_usd": 0.115694296,
+      "mean_original_trial_elapsed_seconds": 1024.374,
+      "regrade_trial_ids": [
+        "96407449-02dd-56c7-83bf-a4ed05688b98",
+        "b3159413-9734-5933-a6a6-3d2a9752cb5c",
+        "c314edf9-846c-5aee-9b2e-f5eb4afb6841",
+        "cd7baec8-9595-5286-927a-cbf63dbe9ce5",
+        "f4a96ef2-aa33-5d25-9ab6-0d01e5239d8d"
+      ],
+      "original_trial_ids": [
+        "13c67c2b-0402-5785-9ce3-555536444ca5",
+        "76844084-d6f5-5bd7-85dc-c2a7f12951ad",
+        "831148f6-7184-543d-8e06-49b4bb78cf64",
+        "b214a849-3dc0-57fc-b423-51320775afe0",
+        "e73e4ef1-1231-5793-8f4d-eafd28042172"
+      ]
+    },
+    "biped-contact-dynamics": {
+      "cwd": "/app",
+      "passes": 3,
+      "trials": 5,
+      "mean_original_total_tokens": 12021053.2,
+      "mean_original_usd": 0.242633073,
+      "mean_original_trial_elapsed_seconds": 1941.828,
+      "regrade_trial_ids": [
+        "69278998-4f80-5cfb-b16f-e1b4ae3ece36",
+        "7038ffb3-68eb-5cd7-9787-c280850c1a58",
+        "c2ddde0f-33d0-5b50-90ca-e7f6e7994827",
+        "ddefe47b-0d7a-5e1d-8b2c-473d065f7742",
+        "f24c8e4a-0476-5261-a4a3-dc2d6245d3bd"
+      ],
+      "original_trial_ids": [
+        "1aab0f4e-a5eb-5f36-972d-4c881b32236f",
+        "22e6149d-9d6c-5732-880e-dcf45a049421",
+        "321e6054-10ba-56a6-8b18-9132e202db44",
+        "3ba73207-b029-5ce3-9841-77ec28949a7b",
+        "c9a1a7c8-c603-5145-9ded-2862b9a2850b"
+      ]
+    },
+    "photonic-waveguide-routing": {
+      "cwd": "/app",
+      "passes": 3,
+      "trials": 5,
+      "mean_original_total_tokens": 8093011.4,
+      "mean_original_usd": 0.281773216,
+      "mean_original_trial_elapsed_seconds": 3729.293,
+      "regrade_trial_ids": [
+        "161fe2dd-a24c-5e2d-b74f-f0f283a2eee4",
+        "47830c79-17ed-52c8-8269-843353434ab4",
+        "8226c012-03dd-5b58-b76b-1382fd6ed0ac",
+        "b1dbdc23-cead-5b32-99ca-980a44ac317d",
+        "fde8d5d6-ce10-5dde-9286-a05aa4cabc43"
+      ],
+      "original_trial_ids": [
+        "1c775199-e37a-5ca1-b7b2-fff7dba80613",
+        "2aaa6c62-28f6-5b87-868e-7b3991c79a6a",
+        "5199e4de-653b-590f-86b5-7c9d6fa06bf8",
+        "54d2b4d1-9076-518c-90d2-2e68ea65cad6",
+        "b758f3e8-d230-5fda-ac86-11411b9afe55"
+      ]
+    },
+    "sound-change-cascade": {
+      "cwd": "/app",
+      "passes": 2,
+      "trials": 5,
+      "mean_original_total_tokens": 15639598.8,
+      "mean_original_usd": 0.34191815,
+      "mean_original_trial_elapsed_seconds": 3612.928,
+      "regrade_trial_ids": [
+        "38b0975d-338b-51d9-aad3-d273ae582ed2",
+        "3a2f89c7-f995-5a0a-9334-06900c686279",
+        "4746c532-4584-5619-92da-da805f8f9e70",
+        "d1928424-15d9-5679-b2a1-e9c41d2e4996",
+        "d71c2795-8f4e-5fe1-87bb-500ca05eb534"
+      ],
+      "original_trial_ids": [
+        "19d19528-c61c-57c5-afc1-0d7884676ec8",
+        "266bf134-2f42-5d25-af61-bf46e081b62c",
+        "33e03e78-65df-534d-b99e-ab6a30e8511c",
+        "85988f94-c389-56e6-9177-81590c2f66cb",
+        "e973e78a-e44f-5166-9140-6e5fadd8a6d0"
+      ]
+    },
+    "freecad-spring-clip": {
+      "cwd": "/app",
+      "passes": 1,
+      "trials": 5,
+      "mean_original_total_tokens": 2887860.6,
+      "mean_original_usd": 0.096162086,
+      "mean_original_trial_elapsed_seconds": 1051.489,
+      "regrade_trial_ids": [
+        "234488c9-51bc-546f-9f35-3dd7af2b3729",
+        "3d80dd8d-8630-50d8-b0d8-2b39aa3b6ccc",
+        "68d17058-1617-50df-a093-e4b8ff6073c2",
+        "76409631-6723-51aa-861b-8c4d3f04942d",
+        "fcde06b1-7481-56db-aa1a-099845044132"
+      ],
+      "original_trial_ids": [
+        "12c374a0-e11a-57ec-8ec0-1163199ed145",
+        "59f6612c-a160-54f2-b7bd-cad382d254fb",
+        "65940a74-d11f-5d89-908e-d45fe3a4db96",
+        "6c988775-3ede-510b-85e0-e7d1d67c2d83",
+        "8e638905-05e1-538f-a2d1-b791f2080cb1"
+      ]
+    },
+    "hof-topology-interpenetration": {
+      "cwd": "/app",
+      "passes": 1,
+      "trials": 5,
+      "mean_original_total_tokens": 6187939.8,
+      "mean_original_usd": 0.196769766,
+      "mean_original_trial_elapsed_seconds": 2170.019,
+      "regrade_trial_ids": [
+        "598c7a76-a31c-5910-b947-94ee9c649ba6",
+        "d9230d71-efac-5ee9-b45b-cc381a82ee2c",
+        "da48df52-d777-5909-b1bd-8fd033954785",
+        "ef9b9ad3-2b87-5212-86a7-2305bcefe4a7",
+        "faad17f2-0746-5c06-8f94-6499813b8c79"
+      ],
+      "original_trial_ids": [
+        "239d4e8b-acfc-5a73-8e31-939952d990f9",
+        "5eecf859-f034-557e-95fd-4327ac8b1476",
+        "82bcee65-3df4-5b72-a612-935771bceac4",
+        "b4559539-a340-59d4-bdc8-082707932df6",
+        "e8dddf98-4c32-5876-b41d-6154f2d0636f"
+      ]
+    },
+    "legacy-utility-triage": {
+      "cwd": "/workspace",
+      "passes": 1,
+      "trials": 5,
+      "mean_original_total_tokens": 38372808.2,
+      "mean_original_usd": 0.472319887,
+      "mean_original_trial_elapsed_seconds": 2397.717,
+      "regrade_trial_ids": [
+        "230ded64-e01c-5b4c-a08b-dcdbda1db1e1",
+        "4c9a972b-e265-5954-806c-0b6f5afab999",
+        "6ca07a95-3f91-5786-8c3b-477c9a5c1be8",
+        "c09af1b7-5564-5ef0-98e5-1c0535ba840c",
+        "fc4731fd-430d-529c-9063-58ccf779f8ab"
+      ],
+      "original_trial_ids": [
+        "0642f90d-b6a2-5cfc-864f-c4de33e1be1d",
+        "171f7035-cbf5-5faa-8ce6-1cfffd10f230",
+        "2ac0c7a1-05e8-5f9b-9f93-8d0ceb1e524b",
+        "2b8734d5-ff8d-5b59-a199-a3455ebb0921",
+        "e835a325-3d53-50ba-84d2-5ad55f234b4f"
+      ]
+    },
+    "freight-dispatch-shift": {
+      "cwd": "/workspace",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 6234529.4,
+      "mean_original_usd": 0.153578516,
+      "mean_original_trial_elapsed_seconds": 1357.241,
+      "regrade_trial_ids": [
+        "88d79e71-1af6-58b4-a90e-5f3ff60602c8",
+        "a9734dac-e3c6-5789-a39d-a7e9d7f81c59",
+        "b6ad91af-63b7-529e-bb8d-9f09091c5b77",
+        "e67f75bd-ccbd-5417-99f5-8ee9a301bf16",
+        "e9d98ae0-a982-5063-9341-3c8b7b9be0da"
+      ],
+      "original_trial_ids": [
+        "86f65fcb-e2ca-5244-aac5-2068f3105548",
+        "c59bcfbd-7d9c-5980-adf7-4d6535f0131b",
+        "dad5f967-56e4-5578-9fe8-118617947323",
+        "e8ad6684-ac9f-583d-9394-1bd7826b92b9",
+        "f2b489c6-cee7-5624-bb4c-357f1881b8b7"
+      ]
+    },
+    "html-js-filter": {
+      "cwd": "/app",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 810042.6,
+      "mean_original_usd": 0.04878956,
+      "mean_original_trial_elapsed_seconds": 873.94,
+      "regrade_trial_ids": [
+        "05b8806f-9177-56be-b015-7a1f1cb56c2a",
+        "95078bd5-c8be-5ab9-9ba9-7d7e99ecbc67",
+        "a4d8b7fc-4c3f-5cf0-8ec6-5003f510cd25",
+        "aeba3ba2-f169-5150-a302-18de3aed2312",
+        "d0b6e57f-9f45-5ba6-8192-9eca9da09753"
+      ],
+      "original_trial_ids": [
+        "28b0aba7-ab7f-50e5-8eeb-6e30cb7dcd9c",
+        "556d2ec6-3cac-5895-9e59-db03f4121d0c",
+        "65de50ce-3af5-5f29-8472-b17913d981c6",
+        "a0776f99-fdc8-5406-b324-42b14e34fa3b",
+        "b5c0d738-939e-5541-b508-3152ff4feaf0"
+      ]
+    },
+    "music-harmony": {
+      "cwd": "/app",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 1882457.2,
+      "mean_original_usd": 0.068715298,
+      "mean_original_trial_elapsed_seconds": 864.465,
+      "regrade_trial_ids": [
+        "1197b855-eb9f-5710-a2d6-0167d08b37ba",
+        "3523c45a-d1ba-50ce-a74b-0ac70d08f062",
+        "39249fef-4a0c-5a7c-8ed0-7e95635564d6",
+        "da30f452-8907-547d-a0de-130c6b1cadf5",
+        "ff2a0e20-1569-5ddd-b375-47ba59fa4961"
+      ],
+      "original_trial_ids": [
+        "1834ae93-dd37-5774-a48a-6e930b680c5d",
+        "2aa252d8-cc3a-51ad-b973-76d50a6382e0",
+        "4c391bff-8d5a-5db1-9187-7c1ef29e7055",
+        "a85f9a3a-ab59-54a9-aa28-0eade209793f",
+        "c6cbd927-ab01-58bd-904a-fbced86cb9ad"
+      ]
+    },
+    "ks-solver-cpp": {
+      "cwd": "/app",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 666253.4,
+      "mean_original_usd": 0.049243315,
+      "mean_original_trial_elapsed_seconds": 714.484,
+      "regrade_trial_ids": [
+        "1e584221-2eae-52fa-89bf-85c15798f463",
+        "356e59ef-038c-5dc5-88e8-e6d368b85c28",
+        "5647bd3e-9b8c-5c49-8359-e14f7fbd57de",
+        "b9778b45-d0d1-53c2-85af-e6e1f9cd3175",
+        "e18807fd-fada-5fde-8039-60c9f371928d"
+      ],
+      "original_trial_ids": [
+        "23a0daae-ef1b-51a1-b24c-bba22a1fe962",
+        "458d48b9-22a5-52a9-a96d-e778186683d3",
+        "957f6607-20c9-5a86-aa95-95b7212db0bd",
+        "dbb802cf-7626-5399-bba1-9b96773b7d9f",
+        "f20691ba-ed17-5c28-a73e-62b2a635ac39"
+      ]
+    },
+    "ontology-kg-querying": {
+      "cwd": "/app",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 2855393.8,
+      "mean_original_usd": 0.095806107,
+      "mean_original_trial_elapsed_seconds": 955.512,
+      "regrade_trial_ids": [
+        "124094d1-0f04-5100-b7a1-6455f8fb7f69",
+        "325c34b3-6aac-54d2-9b96-8b0fe7b72907",
+        "47ce228e-cef8-5e4c-bdee-110db34fbd9b",
+        "4c5b770c-ebc1-58f2-a9ae-4baf0900d90d",
+        "be04ad7b-bf5d-5e72-acfa-f851d14a68e6"
+      ],
+      "original_trial_ids": [
+        "666de559-24a7-5e61-85a6-723c9c2a8129",
+        "7bece9da-5725-57a3-8cce-933d83e1ade9",
+        "859a1505-06f2-55fa-89f7-75550dc780a4",
+        "ce724af1-aa21-5e7e-b495-4d0ea789386c",
+        "e7e33a06-f4ae-577e-b5b0-d22783ed4339"
+      ]
+    },
+    "cumulative-layout-shift": {
+      "cwd": "/app",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 19944156.2,
+      "mean_original_usd": 0.332244776,
+      "mean_original_trial_elapsed_seconds": 2852.959,
+      "regrade_trial_ids": [
+        "1219b7b2-3790-56ca-8893-871a49a89ddc",
+        "4098f2a4-0ce5-5399-86ac-f06d9f78cc86",
+        "46e69ec3-f365-5ae9-8a10-163cc67d7a30",
+        "5749e7e7-c902-5529-ab1d-b270d3746493",
+        "bff526c7-906a-553f-87ee-b536f1ebd9cd"
+      ],
+      "original_trial_ids": [
+        "412f530f-cef2-50aa-909c-a03d8851719d",
+        "4af61d92-899f-5b11-a6ee-d5e00c02cd6a",
+        "62d88fec-4eae-506f-b49a-962c1e16bee9",
+        "849dc562-df20-5648-9176-7710c26dac43",
+        "cbb232b0-5d60-580b-b198-00d2d4b5353a"
+      ]
+    },
+    "embedding-drift-monitor": {
+      "cwd": "/app",
+      "passes": 0,
+      "trials": 5,
+      "mean_original_total_tokens": 1113935.4,
+      "mean_original_usd": 0.040009065,
+      "mean_original_trial_elapsed_seconds": 641.288,
+      "regrade_trial_ids": [
+        "00afa669-09ae-526b-b295-4721e148dfa0",
+        "76b3d458-02c0-556d-9f0e-36a2c333c8e6",
+        "8e47f271-3fce-5ac0-9309-80c28735de0d",
+        "aeba4c0c-bdee-5e22-9283-2fb4de0522e2",
+        "feec818e-efef-5481-9915-bfd7b795d36e"
+      ],
+      "original_trial_ids": [
+        "08a03f5f-2569-5b61-bf39-a58fdf90a7c3",
+        "0ab96215-972c-5c0b-9fbb-9ed93e312bec",
+        "2e4f6560-78f8-5c64-8789-19bc767948ab",
+        "401e0670-06b7-5bbf-b302-07f2fab08400",
+        "63f4bd51-18b5-5662-bb0f-59899eee45a1"
+      ]
+    }
+  }
+}
