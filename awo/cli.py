@@ -65,6 +65,9 @@ def make_parser() -> argparse.ArgumentParser:
 
     cto = commands.add_parser("cto", help="Record a lead decision or evidence checkpoint without provider calls")
     operations = cto.add_subparsers(dest="event", required=True)
+    init = operations.add_parser("init", help="Create missing project docs and index the checkout")
+    _add_repo(init)
+    init.add_argument("--goal", default="", help="Known project goal for a new README")
     environments = operations.add_parser("environments", help="Locate the Git checkout and compare runtime tools")
     _add_repo(environments)
     environments.add_argument("--tool", action="append", default=[], help="Additional command name to locate")
@@ -122,6 +125,11 @@ def make_parser() -> argparse.ArgumentParser:
 
     memory = commands.add_parser("memory", help="Read project memory or record a CTO decision")
     memory_commands = memory.add_subparsers(dest="memory_command", required=True)
+    paths = memory_commands.add_parser("paths", help="Refresh and query checkout-relative paths")
+    _add_repo(paths)
+    paths.add_argument("--prefix", default="")
+    paths.add_argument("--after", default="", help="Opaque next_after cursor from the prior page")
+    paths.add_argument("--limit", type=int, default=100)
     show = memory_commands.add_parser("show", help="Show current decisions or one task's assignments and handoffs")
     _add_repo(show)
     show.add_argument("--run", metavar="ID")
@@ -309,6 +317,10 @@ def _dispatch(args) -> tuple[dict, int]:
         result = audit(repo, args.run, args.claims)
         return result, int(not result["ok"])
     if command == "cto":
+        if args.event == "init":
+            from . import project_index
+
+            return project_index.init(repo, args.goal), 0
         from . import leadership
 
         data = None
@@ -317,6 +329,10 @@ def _dispatch(args) -> tuple[dict, int]:
         return leadership.checkpoint(repo, engine.name(args.case), args.event,
                                      getattr(args, "expect_revision", None), data), 0
     if command == "memory":
+        if args.memory_command == "paths":
+            from . import project_index
+
+            return project_index.list_paths(repo, args.prefix, args.after, args.limit), 0
         from .project_memory import ProjectMemory
 
         memory = ProjectMemory(repo)

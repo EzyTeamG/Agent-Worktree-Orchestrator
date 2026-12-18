@@ -273,6 +273,21 @@ Use `stop` to request cancellation and check the resulting status. Native cancel
 
 Integration updates a separate local candidate branch. Verification uses the dedicated QA checkout at the candidate SHA. Review the final evidence before approving any external action. Pushes, protected-branch merges, and deployment follow project policy and require separate authorization.
 
+## Initialize and index a project
+
+At the start of a CTO session, read the task and available instructions, then run:
+
+```bash
+awo cto init --repo . --goal "Deliver the task's agreed output"
+awo memory paths --repo . --prefix framework --limit 100
+```
+
+`cto init` creates a README and AGENTS.md when missing. Existing README variants and AGENTS.md are preserved. The README uses the supplied goal and identifies conventional paths that exist. Review the generated files and add confirmed build and verification commands. The command leaves them as normal working-tree changes for review.
+
+The project memory SQLite database stores full checkout-relative paths and entry types. The index includes empty directories, tracked files and non-ignored files generated in the primary checkout. Git metadata, AWO state, caches, dependency directories and common secret names are excluded. Symlinks are recorded without traversal. The index stores path names, not file contents or inferred project policies.
+
+`memory paths` refreshes the current index as part of the query. File additions, removals and type changes are reflected in one transaction, even when Git HEAD is unchanged. Use `--prefix` to select a worker's scope and pass the returned `next_after` to `--after` to page through large results. The inventory is refreshed on command invocation. Send the worker only relevant paths and acceptance evidence.
+
 ## Share project memory between workers
 
 A new run records each implementation assignment as `task.json` and each structured worker handoff as a separate `update.json`. The supervisor keeps the originals under `<git-common-dir>/agent-worktree-orchestrator/runs/<run>/memory/<task>/<attempt>/`. It imports them into `.awo/memory/project.sqlite3` in the primary checkout. All linked worktrees use the same database. A linked checkout of a bare repository uses `<git-common-dir>/agent-worktree-orchestrator/memory/`. The supervisor adds the project directory to Git's local excludes when creating the database. It preserves tracked files at that path by rejecting the collision.

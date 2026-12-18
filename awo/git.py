@@ -20,14 +20,14 @@ class IntegrationConflict(RuntimeError):
     """Git reported a merge conflict while building the candidate."""
 
 
-def execute(repo, *args, check=True, text=True):
+def execute(repo, *args, check=True, text=True, input_data=None):
     env = os.environ.copy()
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
         env.pop(key, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     result = subprocess.run(
         ["git", "-C", str(repo), *args], text=text,
-        capture_output=True, timeout=120, env=env,
+        capture_output=True, timeout=120, env=env, input=input_data,
     )
     if check and result.returncode:
         raise RuntimeError(f"Git {args[0]} failed: {os.fsdecode(result.stderr).strip()}")
@@ -82,6 +82,8 @@ def verify_untracked_storage(primary, directory, base):
     indexed = output(primary, "ls-files", "-z", "--", ":(literal).awo").split("\0")
     if any(path in {".awo", directory} or path.startswith(directory + "/") for path in indexed):
         raise ValueError(f"The project index tracks files at {directory} or its parent.")
+    if base is None:
+        return  # An unborn checkout has only an index to validate.
     base_awo = output(primary, "ls-tree", base, "--", ".awo")
     if ((base_awo and not base_awo.startswith("040000 tree "))
             or output(primary, "ls-tree", base, "--", directory)):
