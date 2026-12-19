@@ -25,6 +25,7 @@ DEFAULTS = {
     "commit_policy": commit_policy.DEFAULTS,
     "agents": {
         "worker_provider": "lead", "fallback_provider": "none",
+        "delegation_policy": "luna-medium",
         "default": "codex", "codex_bin": "codex", "claude_bin": "claude",
         "codex_engineering_model": "latest-luna", "claude_engineering_model": "sonnet",
     },
@@ -107,6 +108,8 @@ def _validated(field, value, directory):
         return _choice(value, BACKENDS)
     if field == "execution.work_method":
         return _choice(value, WORK_METHODS)
+    if field == "agents.delegation_policy":
+        return _choice(value, ("luna-medium", "configured"))
     if field == "agents.worker_provider":
         return _choice(value, WORKER_PROVIDERS)
     if field == "agents.fallback_provider":
@@ -154,7 +157,7 @@ def _merge(config: dict, values: dict, source: Path, *, project=False):
             for key, value in table.items():
                 _known_key(key, config[section])
                 field = f"{section}.{key}"
-                if project and field in (*EXECUTABLE_FIELDS, *ENGINEERING_MODEL_FIELDS):
+                if project and field in (*EXECUTABLE_FIELDS, *ENGINEERING_MODEL_FIELDS, "agents.delegation_policy"):
                     if value != DEFAULTS[section][key]:
                         raise ValueError(f"{field} overrides belong in the user configuration")
                     continue
@@ -179,6 +182,7 @@ def load_config(repo: Path, *, backend: str | None = None) -> dict:
         config["execution"]["backend"] = _choice(environment_backend, BACKENDS)
     if backend is not None:
         config["execution"]["backend"] = _choice(backend, BACKENDS)
+    config["worker_session_policy"] = config["agents"]["delegation_policy"]
     return config
 
 

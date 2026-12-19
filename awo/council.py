@@ -100,7 +100,8 @@ def consult(store, state, checkout, clean, role, instruction, data):
         "Respond with exactly one JSON object with single-line strings, <=700 characters per field. "
         "Return {} to escalate. " + instruction + "\nEvidence: " + json.dumps(data)
     )
-    argv = agents.command(provider, state["executables"][provider], prompt, read_only=True, model=model)
+    argv = agents.command(provider, state["executables"][provider], prompt, read_only=True, model=model,
+                             **({"policy": state["worker_session_policy"]} if state.get("worker_session_policy") else {}))
     job = store.path / "consultations" / str(len(calls) + 1)
     audit = dict(role=role, sha=sha, provider=provider, model=model, status="claimed")
     recovery_scope.snapshot(store, state, claim="calls")

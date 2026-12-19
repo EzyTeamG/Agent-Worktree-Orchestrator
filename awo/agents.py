@@ -23,7 +23,25 @@ def model_options(model):
     return ["--model", model]
 
 
-def herdr_options(provider, model=None):
+def lead_delegation_options(provider):
+    """Control built-in delegation at lead startup without changing its model."""
+    if provider == "codex":
+        return ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false"]
+    if provider == "claude":
+        return ["--disallowedTools", "Agent,Task"]
+    raise ValueError("Unsupported lead provider")
+
+
+def worker_model_options(provider, model, policy):
+    if policy == "luna-medium":
+        if provider != "codex":
+            raise ValueError("Luna Medium workers require Codex")
+        return ["--model", "gpt-6-luna", "-c", 'model_reasoning_effort="medium"',
+                *lead_delegation_options(provider)]
+    return model_options(model)
+
+
+def herdr_options(provider, model=None, *, policy=None):
     """Set explicit permission behavior for an interactive Herdr worker."""
     if provider == "codex":
         options = ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
@@ -31,7 +49,7 @@ def herdr_options(provider, model=None):
         options = ["--permission-mode", "manual"]
     else:
         raise ValueError("unsupported agent provider")
-    return [*options, *model_options(model)]
+    return [*options, *worker_model_options(provider, model, policy)]
 
 
 def full_access_options(provider):
@@ -44,7 +62,7 @@ def full_access_options(provider):
 
 def command(
     provider: str, binary: str, prompt: str, session_id: str | None = None, *,
-    read_only: bool = False, model: str | None = None, full_access: bool = False,
+    read_only: bool = False, model: str | None = None, full_access: bool = False, policy: str | None = None,
 ) -> list[str]:
     """Return an argv that can run directly or be sent to the native supervisor."""
     if session_id is not None and not valid_session_id(session_id):
@@ -60,7 +78,7 @@ def command(
             argv += full_access_options(provider)
         else:
             argv += ["-c", f'sandbox_mode="{sandbox}"'] if session_id else ["--sandbox", sandbox]
-        argv += model_options(model)
+        argv += worker_model_options(provider, model, policy)
         if not full_access:
             argv += ["-c", 'approval_policy="never"']
         argv += ["--json", "--"]
@@ -73,7 +91,7 @@ def command(
             argv += ["--permission-mode", "plan" if read_only else "acceptEdits", "--permission-prompts", "none"]
         if session_id:
             argv += ["--resume", session_id]
-        return argv + model_options(model) + ["--", prompt]
+        return argv + worker_model_options(provider, model, policy) + ["--", prompt]
     raise ValueError("unsupported agent provider")
 
 

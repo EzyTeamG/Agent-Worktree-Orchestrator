@@ -423,12 +423,12 @@ def _end_wait(path, state):
 def start(job: Path, cwd: Path, provider: str, prompt: str, binary: str,
           repo: Path, *, timeout: float, startup_timeout: float = 30, request_timeout: float = 5,
           model: str | None = None, source_workspace: str | None = None,
-          source_context: dict | None = None) -> None:
+          source_context: dict | None = None, policy: str | None = None) -> None:
     """Open a dedicated workspace for an existing checkout and submit one turn."""
     _check_prompt(prompt, timeout, startup_timeout, request_timeout)
     if provider not in {"codex", "claude"}:
         raise HerdrError("The Herdr adapter supports Codex and Claude.")
-    agent_args = ["--", *herdr_options(provider, model)]
+    agent_args = ["--", *herdr_options(provider, model, policy=policy)]
     path = job / _METADATA
     if path.exists():
         raise HerdrError("This job already has a Herdr dispatch record.")

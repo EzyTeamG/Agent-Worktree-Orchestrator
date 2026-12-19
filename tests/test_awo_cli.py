@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-from awo import cli
+from awo import agents, cli
 from awo.config import load_config
 from awo.execution import herdr
 
@@ -237,7 +237,48 @@ class CliTests(unittest.TestCase):
             "lead_provider": "codex", "allow_mixed_providers": False, "inherit_full_access": False,
         })
 
+    def test_default_worker_policy_is_independent_of_both_cto_clients(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "plan.json"
+        plan = json.loads(example.read_text())
+        plan["tasks"][0]["provider"] = "claude"
+        path = self.repo / "plan.json"
+        path.write_text(json.dumps(plan))
+        for provider, marker, customer_options in (
+            ("codex", "CODEX_THREAD_ID", ["-m", "gpt-6-luna", "-c", 'model_reasoning_effort="max"']),
+            ("claude", "CLAUDECODE", ["--model", "sonnet", "--effort", "high"]),
+        ):
+            with self.subTest(provider=provider), patch.dict(os.environ, {marker: "1"}):
+                code, output, errors = self.invoke("cto", "delegation-options", "--provider", provider)
+                self.assertEqual((code, errors), (0, ""))
+                lead_options = json.loads(output)["lead_options"]
+                self.assertTrue(lead_options)
+                self.assertNotIn("--model", lead_options)
+                self.assertNotIn("--effort", lead_options)
+                self.assertFalse(any("model_reasoning_effort" in flag for flag in lead_options))
+                self.assertEqual((customer_options + lead_options)[:len(customer_options)], customer_options)
+
+                code, output, errors = self.invoke("plan", "validate", "--file", str(path),
+                                                   "--worker-provider", "claude", "--allow-mixed-providers")
+                self.assertEqual((code, errors), (0, ""))
+                preview = json.loads(output)
+                self.assertEqual(preview["lead_provider"], provider)
+                self.assertEqual(preview["worker_provider"], "codex")
+                self.assertFalse(preview["allow_mixed_providers"])
+                policy = preview["worker_session_policy"]
+                self.assertEqual(policy, "luna-medium")
+                for argv in (agents.command("codex", "codex", "test", model="another-model", policy=policy),
+                             agents.herdr_options("codex", "another-model", policy=policy)):
+                    self.assertEqual(argv[argv.index("--model") + 1], "gpt-6-luna")
+                    self.assertIn('model_reasoning_effort="medium"', argv)
+                    self.assertNotIn("another-model", argv)
+
+        self.local_config.write_text('[agents]\ndelegation_policy = "configured"\n')
+        code, output, errors = self.invoke("plan", "validate", "--file", str(path))
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn("overrides belong in the user configuration", errors)
+
     def test_real_validation_inherits_claude_and_requires_an_explicit_mixed_run(self):
+        self.user_config.write_text('[agents]\ndelegation_policy = "configured"\n')
         path = self.repo / "plan.json"
         tasks = [
             {"id": task, "seat": seat, "product": "demo", "monitor": "EMP-001",
@@ -269,6 +310,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(json.loads(output)["providers"], {"api": "claude", "ui": "codex"})
 
     def test_project_and_round_preferences_route_workers_independently_of_method(self):
+        self.user_config.write_text('[agents]\ndelegation_policy = "configured"\n')
         plan = json.loads((Path(__file__).resolve().parents[1] / "examples" / "plan.json").read_text())
         first, second = plan["tasks"][:2]
         plan["tasks"][0]["provider"] = "claude"

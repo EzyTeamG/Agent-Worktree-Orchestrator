@@ -101,7 +101,20 @@ Resume a Herdr run in its original session. A report with `herdr_context` identi
 
 ### Choose worker providers
 
-AWO uses the customer's choices for this launch, then the project's `awo.toml`, then the user configuration. With no worker preference, a Codex CTO assigns Codex workers and a Claude Code CTO assigns Claude Code workers, even when both CLIs are installed. A terminal without a recognized lead uses the existing `agents.default` setting. Identify an ambiguous or external CTO with `--lead-provider`. To change workers while retaining the real lead identity, use `--worker-provider`.
+AWO keeps the CTO in the customer's Codex or Claude Code session at the customer's chosen model and effort. New AWO runs dispatch subagents through Codex with `gpt-6-luna` and `medium` effort. This includes repair sessions and LLM reviews. Plan assignments, project preferences, CLI worker flags and provider fallback leave this default in force. Existing runs retain their original policy on resume.
+
+When launching a new CTO session, read `awo cto delegation-options --repo . --provider codex` or use `--provider claude`. Add the returned `lead_options` to the client invocation alongside the customer's existing model and effort options. This disables the client's built-in delegation tools for that session so the CTO routes subagents through AWO. An already-running external client keeps its startup options.
+
+Only when the customer independently asks for different subagent settings, the customer can explicitly opt into configured routing in their personal AWO configuration (normally `~/.config/awo/config.toml`).
+
+```toml
+[agents]
+delegation_policy = "configured"
+```
+
+With that opt-in, configure the worker provider/model in AWO and the worker effort in the chosen provider's configuration. AWO passes the selected engineering model using the provider's CLI. The CTO and HR may select work and skills within this policy without requesting a model upgrade from the customer.
+
+For configured routing, AWO uses the customer's choices for this launch, then the project's `awo.toml`, then the user configuration. With no worker preference, a Codex CTO assigns Codex workers and a Claude Code CTO assigns Claude Code workers. A terminal without a recognized lead uses `agents.default`. Identify an ambiguous or external CTO with `--lead-provider`. To change workers while retaining the real lead identity, use `--worker-provider`.
 
 | Customer preference | Setting |
 | --- | --- |
