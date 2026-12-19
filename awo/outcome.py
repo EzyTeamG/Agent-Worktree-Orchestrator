@@ -112,11 +112,11 @@ def fingerprint(path, ignore=None):
 
 def can_correct(state, task, attempt):
     code = attempt.get("outcome_diagnostic")
-    if attempt.get("possible_question"):
+    if attempt.get("possible_question") or attempt["receipt"].get("tool_failure_kind"):
         return False
     if code not in ("outcome_missing", "outcome_invalid") and not attempt.get("misnamed_outcome"):
         return False
-    if not state.get("outcome_protocol") or not state["config"]["supervision"].get("outcome_retries", 1):
+    if not state.get("outcome_protocol") or not state["config"]["supervision"].get("outcome_retries", 0):
         return False
     if any("correction_from" in item for item in task["attempts"]):
         return False

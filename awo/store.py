@@ -160,6 +160,16 @@ def public_report(state):
             kind = req.get("kind", "unclassified")
             pending.append({"task": tid, "request_id": req.get("id"), "kind": kind,
                             "owner": "EMP-001", "action": actions.get(kind, "investigate_or_escalate")})
+    for tid, task in state["tasks"].items():
+        attempts = task["attempts"]
+        if task["status"] in {"failed", "waiting_input"} and attempts and (failure := attempts[-1].get("worker_failure")):
+            # One inbox item owns both the worker's question (if any) and its evidence.
+            item = next((row for row in pending if row["task"] == tid), None)
+            if item is None:
+                item = {"task": tid, "owner": "EMP-001", "kind": "worker_failure"}
+                pending.append(item)
+            item.update(action="review_worker_failure", attempt=len(attempts), reason=failure["reason"],
+                        options=["review_and_recover", "reassign", "assess_skill_gap", "stop"])
     if pending:
         report["cto_inbox"] = pending
     workers = [task for task in tasks if task["mode"] == "worktree" and not task["qa"]]

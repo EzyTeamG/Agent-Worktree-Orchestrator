@@ -20,7 +20,9 @@ class OutcomeTests(unittest.TestCase):
         self.fx.setUp()
         self.repo = self.fx.repo
 
-    def run_worker(self, behavior, provider="codex"):
+    def run_worker(self, behavior, provider="codex", *, allow_correction=True):
+        if allow_correction:
+            self.fx.config["supervision"]["outcome_retries"] = 1
         binary = self.fx.fixtures / ("fake-" + provider)
         code = binary.read_text().split("ask = fixtures")[0]
         code += f"""
@@ -40,6 +42,9 @@ if correcting:
         Path('test.txt').write_text('unexpected change')
 else:
     Path('test.txt').write_text('first version')
+    if behavior == 'sandbox':
+        print(json.dumps(dict(type='item.completed', item=dict(type='command_execution', exit_code=1,
+            aggregated_output='bwrap: Failed to make / slave: Permission denied'))), flush=True)
 if behavior == 'repeat' or (behavior == 'invalid' and not correcting):
     path.write_text('bad json')
 elif not correcting and behavior in ('swapped', 'ambiguous'):
@@ -51,6 +56,14 @@ elif not correcting and behavior in ('swapped', 'ambiguous'):
 elif behavior == 'blocked':
     assert main(['outcome','blocked','--reason','Need a decision']) == 0
 elif behavior == 'failed':
+    import subprocess
+    Path('commit.txt').write_text('partial work')
+    Path('staged.txt').write_text('staged work')
+    subprocess.run(['git', 'add', '--', 'commit.txt'], check=True)
+    subprocess.run(['git', '-c', 'user.name=Worker', '-c', 'user.email=worker@example.test',
+                    '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Preserve partial work'], check=True)
+    subprocess.run(['git', 'add', '--', 'staged.txt'], check=True)
+    Path('staged.txt').write_text('more work after staging')
     assert main(['outcome','failed','--reason','Cannot build']) == 0
 elif behavior == 'question':
     assert main(['outcome','waiting-input','--question','Which version?']) == 0
@@ -92,6 +105,46 @@ print(json.dumps(completed),flush=True)
         self.assertEqual(self.report["status"], "accepted", self.task)
         self.assertEqual(len(self.attempts), 2)
 
+    def test_default_handoff_preserves_changes_and_requests_cto_decision(self):
+        self.run_worker("missing", allow_correction=False)
+        self.assertEqual(self.report["status"], "waiting_input")
+        self.assertEqual(len(self.attempts), 1)
+        evidence = self.attempts[0]["worker_failure"]
+        self.assertEqual(evidence["reason"], "outcome_missing")
+        self.assertEqual(evidence["snapshot_timing"], "handoff")
+        self.assertEqual(evidence["worktree"]["status"], "observed")
+        self.assertEqual(evidence["worktree"]["untracked"]["paths"], ["test.txt"])
+        self.assertEqual(evidence["checks"]["configured"]["final_checks"], 1)
+        self.assertEqual(evidence["checks"]["recorded"], [])
+        self.assertEqual(self.report["cto_inbox"][0]["action"], "review_worker_failure")
+        self.assertIn("assess_skill_gap", self.report["cto_inbox"][0]["options"])
+        self.assertEqual(engine.resume(self.repo, "protocol")["status"], "waiting_input")
+        self.assertEqual(len(self.fx.starts("test")), 1)
+        self.assertEqual(self.report["candidate_sha"], self.fx.base)
+
+    def test_older_run_reports_current_evidence_without_rewriting_state(self):
+        self.run_worker("missing", allow_correction=False)
+        store = RunStore(git.layout(self.repo)[1], "protocol")
+        state = store.load()
+        del state["tasks"]["test"]["attempts"][0]["worker_failure"]
+        store.save(state)
+        before = store.state_file.read_bytes()
+        report = engine.status(self.repo, "protocol")
+        evidence = report["tasks"]["test"]["attempts"][0]["worker_failure"]
+        self.assertEqual(evidence["snapshot_timing"], "current")
+        self.assertEqual(evidence["worktree"]["untracked"]["paths"], ["test.txt"])
+        self.assertEqual(store.state_file.read_bytes(), before)
+
+    def test_sandbox_command_failure_is_reported_even_after_completed_turn(self):
+        self.run_worker("sandbox")
+        self.assertEqual(self.report["status"], "waiting_input")
+        self.assertEqual(len(self.attempts), 1)
+        attempt = self.attempts[0]
+        self.assertEqual(attempt["receipt"]["status"], "succeeded")
+        self.assertEqual(attempt["receipt"]["tool_failure_kind"], "sandbox_startup_failed")
+        self.assertEqual(attempt["worker_failure"]["reason"], "sandbox_startup_failed")
+        self.assertIn("sandbox", self.task["input_request"]["question"])
+
     def test_second_invalid_stops_and_resume_does_not_replay(self):
         self.run_worker("repeat")
         self.assertEqual(self.report["status"], "waiting_input")
@@ -106,7 +159,7 @@ print(json.dumps(completed),flush=True)
 
     def test_disable_correction(self):
         self.fx.config["supervision"]["outcome_retries"] = 0
-        self.run_worker("swapped")
+        self.run_worker("swapped", allow_correction=False)
         self.assertEqual(self.report["status"], "waiting_input")
         self.assertEqual(len(self.attempts), 1)
 
@@ -128,6 +181,14 @@ print(json.dumps(completed),flush=True)
     def test_failed_cannot_integrate(self):
         self.run_worker("failed")
         self.assertEqual(self.task["status"], "failed")
+        packet = self.attempts[0]["worker_failure"]
+        self.assertEqual(packet["reason"], "worker_failed")
+        checkout = packet["worktree"]
+        self.assertEqual(checkout["committed"]["paths"], ["commit.txt"])
+        self.assertEqual(checkout["staged"]["paths"], ["staged.txt"])
+        self.assertEqual(checkout["unstaged"]["paths"], ["staged.txt"])
+        self.assertEqual(checkout["untracked"]["paths"], ["test.txt"])
+        self.assertEqual(self.report["cto_inbox"][0]["action"], "review_worker_failure")
         self.assertEqual(self.report["candidate_sha"], self.fx.base)
 
     def test_expired_attempt_cannot_publish(self):
@@ -150,6 +211,7 @@ print(json.dumps(completed),flush=True)
         from awo.execution import herdr
 
         self.fx.config["execution"]["backend"] = "herdr"
+        self.fx.config["supervision"]["outcome_retries"] = 1
         plan = self.fx.plan("herdr-meta", [self.fx.task("docs", "EMP-008")], final_files=["docs.txt"])
 
         def start(job, checkout, *_args, **_kwargs):

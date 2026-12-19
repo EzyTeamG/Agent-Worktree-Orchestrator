@@ -37,7 +37,7 @@ DEFAULTS = {
         "poll_seconds": 1,
         "timeout_seconds": 900,
         "max_transient_retries": 0,
-        "outcome_retries": 1,
+        "outcome_retries": 0,
         "retry_backoff_seconds": 10,
     },
     "herdr": {"binary": "herdr", "startup_timeout_seconds": 30, "request_timeout_seconds": 5},

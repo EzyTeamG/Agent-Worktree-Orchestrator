@@ -34,6 +34,10 @@ _CHECK_ENVIRONMENT_ERROR = re.compile(
     rb"^(?:\S+: No module named\b|ModuleNotFoundError:|ERROR: unrecognized arguments\b|PermissionError:)",
     re.IGNORECASE,
 )
+_SANDBOX_STARTUP_ERROR = re.compile(
+    r"^bwrap: (?:No permissions to create a new namespace|Creating new namespace failed|"
+    r"Failed to make / slave: Permission denied|setting up uid map: Permission denied)", re.MULTILINE,
+)
 _LAUNCHER = (
     "import sys; sys.path.insert(0, sys.argv[1]); "
     "from awo.execution.native import _worker; _worker()"
@@ -93,6 +97,8 @@ def _terminal(job: Path) -> dict:
     for key, allowed in (("completion_event", _COMPLETION_EVENTS), ("failure_kind", _FAILURE_KINDS)):
         if result.get(key) in allowed:
             sanitized[key] = result[key]
+    if result.get("tool_failure_kind") == "sandbox_startup_failed":
+        sanitized["tool_failure_kind"] = result["tool_failure_kind"]
     if type(result.get("exit_code")) is int:
         sanitized["exit_code"] = result["exit_code"]
     if result.get("review_verdict") in ("test_expectation", "implementation", "approve", "defect", "coverage_gap", "escalate"):
@@ -316,6 +322,7 @@ class _Observation:
         self.completion = None
         self.failure = None
         self.failure_hint = None
+        self.tool_failure_kind = None
         self.usage = {}
         self.reported_cost = None
         self.retry_after = None
@@ -341,6 +348,8 @@ class _Observation:
             return
         if stream == "stderr":
             message = line.decode(errors="replace")
+            if _SANDBOX_STARTUP_ERROR.search(message):
+                self.tool_failure_kind = "sandbox_startup_failed"
             if (self.provider == "codex" and not self.turn_started
                     and message.startswith("Error: thread/resume: thread/resume failed: no rollout found for thread id ")):
                 self.failure_hint = "session_unavailable"
@@ -394,6 +403,11 @@ class _Observation:
                     self.final_response = _final_excerpt(item.get("text"))
                     self.review_answer = _review_answer(item.get("text"))
                     self.case_answer = item.get("text")
+                if isinstance(item, dict) and item.get("type") == "command_execution":
+                    output = item.get("aggregated_output")
+                    if (item.get("exit_code") not in (None, 0) and isinstance(output, str)
+                            and _SANDBOX_STARTUP_ERROR.search(output)):
+                        self.tool_failure_kind = "sandbox_startup_failed"
             if event_type == "thread.started" and valid_session_id(event.get("thread_id")):
                 self.session_id = event["thread_id"]
             if event_type == "turn.completed":
@@ -581,6 +595,8 @@ def _worker() -> None:
                 result = _supervise(job, child, request["timeout"], observation, lambda: cancelled)
     except Exception:
         result = {"status": "failed", "failure_kind": "supervisor_error"}
+    if observation is not None and observation.tool_failure_kind:
+        result["tool_failure_kind"] = observation.tool_failure_kind
     if observation is not None and observation.session_id:
         result["session_id"] = observation.session_id
     if observation is not None and observation.reported_effort:

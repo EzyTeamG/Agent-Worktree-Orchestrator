@@ -45,7 +45,7 @@ max_checkout_disk_gib = 0
 poll_seconds = 1
 timeout_seconds = 900
 max_transient_retries = 0
-outcome_retries = 1
+outcome_retries = 0
 retry_backoff_seconds = 10
 
 [herdr]
@@ -432,7 +432,13 @@ Look at the latest attempt in `awo report --repo . --run my-run`. The provider r
 | `worker_failed` | Inspect the failure and retained checkout. |
 | `completed` | Review the integration and final QA evidence separately. |
 
-By default AWO can request one additional reporting turn per task after a successful worker exit. This costs provider usage and has its own timeout. Set `[supervision]` → `outcome_retries = 0` before starting a run to disable it. This budget is separate from provider retries and task repairs. The report counts these turns in `metrics.outcome_corrections` and successful completion reports in `metrics.outcome_corrections_completed`.
+On a worker failure or unusable report, look for `review_worker_failure` in `cto_inbox` and the attempt's `worker_failure` evidence. This records the assignment, reason, worktree, branch, starting SHA and observed HEAD. It lists committed, staged, unstaged and untracked paths separately. Each list includes up to 100 paths and the total count. For an older run, the report labels an inspection of the current checkout as `snapshot_timing: current`. The original run state stays intact. A missing or replaced checkout is reported without inspecting another checkout. Use `git -C <worktree> diff <start-sha> --` to review tracked changes in the retained checkout. Inspect any untracked files separately and confirm the live state before using it.
+
+The evidence lists configured check counts and recorded check IDs with their statuses and SHAs. Use `awo plan export` for the exact commands. A recorded check pertains to its recorded revision. Run the applicable checks on recovered work in a separate review checkout before integration. Consider the worker's reported reason and its process receipt separately. A recognized bubblewrap startup failure appears as `sandbox_startup_failed` even if the provider recorded a successful turn.
+
+The CTO decides whether to recover and verify selected work, reply to a recoverable worker request, reassign in a follow-up run, investigate a skill gap or stop. Keep the failed run and checkout as evidence and preserve write ownership and verification gates. For reassignment, use `awo staff list` to check existing seats. If a verified skill gap requires a new specialist, use `awo cto reassess` to record `skill_gap` and the authorized `staffing_decision`. Describe the missing expertise, environment compatibility, scope and the check that will establish suitability. A shell startup failure warrants environment investigation before treating it as a skill gap. [CTO checkpoint review](#rc16-checkpoint-review)
+
+By default, a missing or invalid worker report goes to the CTO. If the run owner has authorized a reporting correction, set `[supervision]` → `outcome_retries = 1` before starting a run. AWO can then request one additional metadata-only turn per task. It skips this turn when it captures a worker shell startup failure. This budget is separate from transient provider retries and task repairs. The report counts these turns in `metrics.outcome_corrections` and successful completion reports in `metrics.outcome_corrections_completed`.
 
 Correction requires a recorded scoped Native session or a verified continuation of the same Herdr worker. It covers missing or malformed JSON and a single newly created untracked report with two adjacent characters swapped. The worker must confirm its prior result under the fresh attempt name and resolve its own typo. The supervisor never promotes or removes a near match itself. AWO asks for metadata only and checks HEAD, the index, tracked changes and nonignored untracked files before collection. This check detects changes at the boundaries and does not sandbox filesystem access. Ignored files are outside its scope.
 

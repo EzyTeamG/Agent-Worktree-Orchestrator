@@ -13,7 +13,8 @@ import time
 
 from . import council, quality, technical_review, interfaces, outcome, studio_plan, worktree_slots
 
-from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context, worker_input
+from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context
+from . import worker_failure, worker_input
 from .config import project_commit_policy
 from .provider_policy import resolve_worker_clis, validate_providers
 from .store import RunStore, public_report, timestamp
@@ -1183,6 +1184,8 @@ def _integrate(store, state, repo, task, spec, required):
 def _recovery_decision(store, state, task, decision, *, detail=None):
     task["attempts"][-1]["recovery"] = decision
     phase = "repair_pending" if decision["decision"] == "repair" else "failed"
+    if phase == "failed":
+        worker_failure.capture(store, state, task, task["attempts"][-1], decision["reason"])
     store.write_progress(state, task, phase, recovery=decision, reason=detail or decision["reason"])
 
 
@@ -1282,9 +1285,19 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
                 store.memory.save_handoff(store, state["run"], task, handoff)
             attempt["outcome_request"] = request
         store.write_progress(state, task, "settling")
+    runtime_failure = receipt.get("tool_failure_kind")
     if "outcome_identity" in attempt:
         worker_input.remove_outcome(Path(task["worktree"]), attempt["outcome_file"], attempt["outcome_identity"])
         if request := attempt.get("outcome_request"):
+            diagnostic = attempt.get("outcome_diagnostic")
+            kind = request["kind"]
+            if runtime_failure and kind == "unclassified":
+                diagnostic = runtime_failure
+            if runtime_failure or kind in {"failed", "blocked", "permission", "unclassified"}:
+                worker_failure.capture(store, state, task, attempt, diagnostic or runtime_failure or kind)
+            if runtime_failure and kind == "unclassified":
+                request = {**request, "question": "The worker shell could not initialize its sandbox. "
+                           "Review the preserved worktree and execution environment before deciding what to do next."}
             if request["kind"] == "failed":
                 store.write_progress(state, task, "failed", reason=request["question"])
                 return
@@ -1295,6 +1308,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
             _wait_for_input(store, state, task, attempt, request)
             return
     if "correction_from" in attempt and phase in ("failed", "cancelled"):
+        worker_failure.capture(store, state, task, attempt, runtime_failure or receipt.get("failure_kind", phase))
         _wait_for_input(store, state, task, attempt, {
             "kind": "unclassified", "question": "Outcome correction failed. Review the preserved worker checkout."
         })
@@ -1327,6 +1341,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
                     "sha": task.get("result_sha") or recovery.checkpoint(task),
                 }, detail=str(exc))
             else:
+                worker_failure.capture(store, state, task, attempt, "candidate_collection_failed")
                 store.write_progress(state, task, "failed", reason=str(exc))
     elif phase == "cancelled":
         store.write_progress(state, task, "cancelled")
@@ -1339,7 +1354,7 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
         max_retries = state["config"]["supervision"]["max_transient_retries"]
         path = Path(task["worktree"])
         retry = (
-            not stopping and state["backend"] == "native" and (
+            not stopping and not runtime_failure and state["backend"] == "native" and (
                 receipt.get("failure_kind") == "rate_limit"
                 or (state.get("outcome_protocol") == 3 and receipt.get("failure_kind") == "provider_transient"
                     and state.get("worker_access") == "scoped" and not attempt.get("repair_from")
@@ -1356,12 +1371,13 @@ def _observe(store, state, repo, task, spec, adapter, stopping, required, *, all
             attempt["retry_reason"] = receipt["failure_kind"]
             store.write_progress(state, task, "retry_wait", retry_after=time.time() + delay)
         else:
-            reason = receipt.get("failure_kind", phase)
+            reason = runtime_failure or receipt.get("failure_kind", phase)
             if task.get("recovery", {}).get("decision") == "repair":
                 _recovery_decision(store, state, task, {
                     "decision": "escalate", "reason": reason, "stage": "worker", "sha": recovery.checkpoint(task),
                 })
             else:
+                worker_failure.capture(store, state, task, attempt, reason)
                 store.write_progress(state, task, "failed", reason=reason)
     if task["status"] != "settling":
         _release(state, repo, task["id"])
@@ -1949,7 +1965,9 @@ def run(repo, plan, config, *, lead_provider=None, allow_mixed_providers=False, 
 def status(repo, run_id=None):
     _, common = git.layout(repo)
     if run_id is not None:
-        state = RunStore(common, name(run_id)).load()
+        store = RunStore(common, name(run_id))
+        state = store.load()
+        worker_failure.inspect_older_attempts(store, state)
         state.update(_capacity_limits(state["plan"], state["config"], state["worktree_limit"]))
         return public_report(state)
     base = common / "agent-worktree-orchestrator" / "runs"
