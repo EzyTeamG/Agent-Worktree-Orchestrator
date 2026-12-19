@@ -256,14 +256,21 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         if preview["backend"] != "native":
             raise ValueError("Full worker access requires the Native backend.")
         _require_full_lead(lead_provider)
-    worker_provider = config["agents"].get("worker_provider", "lead")
+    policy = (existing_run or {}).get("worker_session_policy") if existing_run is not None else config.get("worker_session_policy")
+    worker_provider = "codex" if policy == "luna-medium" else config["agents"].get("worker_provider", "lead")
+    allow_mixed_providers = allow_mixed_providers and policy != "luna-medium"
     providers = validate_providers(plan, roster, config["agents"]["default"], lead_provider=lead_provider,
                                    allow_mixed_providers=allow_mixed_providers,
                                    worker_provider=worker_provider)
     if runnable:
-        providers, executables, fallbacks = resolve_worker_clis(plan, roster, providers, config, root,
+        worker_config = config
+        if policy == "luna-medium":
+            worker_config = {**config, "agents": {**config["agents"], "fallback_provider": "none"}}
+        providers, executables, fallbacks = resolve_worker_clis(plan, roster, providers, worker_config, root,
                                                                 pinned=pinned_fallbacks)
         preview.update(executables=executables, provider_fallbacks=fallbacks)
+    if policy:
+        preview["worker_session_policy"] = policy
     if inherit_full_access:
         worker_access = "full"
     elif preview["backend"] == "native":
@@ -355,7 +362,9 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
         qa = studio_plan.is_qa(task, roster)
         role = roster[task["seat"]]
         model = config["agents"].get(f"{provider}_engineering_model")
-        if (model and task["mode"] == "worktree" and role["department"] == "software-engineering"
+        if policy == "luna-medium" and task["mode"] == "worktree" and not qa:
+            engineering_models[task_id] = "gpt-6-luna"
+        elif (model and task["mode"] == "worktree" and role["department"] == "software-engineering"
                 and role["title"] in ENGINEERING_ROLES):
             engineering_models[task_id] = model
         if runnable:
@@ -483,6 +492,8 @@ def _new_state(root, plan, config, preview, models, roster):
         "executables": preview["executables"],
         **_capacity_limits(plan, config, preview["worktree_limit"]),
     }
+    if "worker_session_policy" in preview:
+        state["worker_session_policy"] = preview["worker_session_policy"]
     if "quality_gate" in preview:
         state["quality_enabled"] = True
     if placement := config.get("herdr", {}).get("placement"):
@@ -1066,10 +1077,11 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
     provider = task["provider"]
     model = task.get("model")
     timeout = config["supervision"]["timeout_seconds"]
+    policy = {"policy": state["worker_session_policy"]} if state.get("worker_session_policy") else {}
     try:
         if state["backend"] == "native":
             argv = agents.command(provider, state["executables"][provider], prompt, session, model=model,
-                                  full_access=state.get("worker_access") == "full")
+                                  full_access=state.get("worker_access") == "full", **policy)
             adapter.start(job, path, argv, timeout, provider, outcome_file=attempt.get("outcome_file"))
         else:
             herdr = config["herdr"]
@@ -1077,7 +1089,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
                 source = {key: herdr[key] for key in ("source_workspace", "source_context") if herdr.get(key) is not None}
                 adapter.start(job, path, provider, prompt, herdr["binary"], repo, timeout=timeout,
                               startup_timeout=herdr.get("startup_timeout_seconds", 30),
-                              request_timeout=herdr.get("request_timeout_seconds", 5), model=model, **source)
+                              request_timeout=herdr.get("request_timeout_seconds", 5), model=model, **policy, **source)
             else:
                 adapter.continue_turn(job, Path(previous["job"]), prompt, binary=herdr["binary"], checkout=path,
                                       receipt=previous_receipt, timeout=timeout,

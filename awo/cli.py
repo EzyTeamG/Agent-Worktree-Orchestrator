@@ -65,6 +65,9 @@ def make_parser() -> argparse.ArgumentParser:
 
     cto = commands.add_parser("cto", help="Record a lead decision or evidence checkpoint without provider calls")
     operations = cto.add_subparsers(dest="event", required=True)
+    delegation = operations.add_parser("delegation-options", help="Show options to route lead delegation through AWO")
+    _add_repo(delegation)
+    delegation.add_argument("--provider", choices=PROVIDERS, required=True)
     init = operations.add_parser("init", help="Create missing project docs and index the checkout")
     _add_repo(init)
     init.add_argument("--goal", default="", help="Known project goal for a new README")
@@ -239,7 +242,10 @@ def _doctor(repo: Path, config: dict, lead_provider=None) -> dict:
     free = shutil.disk_usage(repo).free / 1024**3
     required_free = config["capacity"]["min_free_disk_gib"]
     agents = config["agents"]
-    provider = default_worker(agents["worker_provider"], lead_provider, agents["default"])
+    locked = config.get("worker_session_policy") == "luna-medium"
+    provider = "codex" if locked else default_worker(agents["worker_provider"], lead_provider, agents["default"])
+    if locked:
+        agents = {**agents, "fallback_provider": "none"}
     disk_ok = free >= required_free
     git_version = git.version(repo)
     git_ok = bool(head and git_version >= (2, 38))
@@ -317,6 +323,10 @@ def _dispatch(args) -> tuple[dict, int]:
         result = audit(repo, args.run, args.claims)
         return result, int(not result["ok"])
     if command == "cto":
+        if args.event == "delegation-options":
+            from .agents import lead_delegation_options
+
+            return {"lead_options": lead_delegation_options(args.provider)}, 0
         if args.event == "init":
             from . import project_index
 

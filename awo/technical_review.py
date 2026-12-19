@@ -58,7 +58,9 @@ def consult(store, state, task, clean, path, packet, request_id=None):
     seconds = state["plan"].get("technical_review_seconds")
     if not seconds or store.stop_file.exists() or "technical_review" in state:
         return
-    provider = state.get("lead_provider") or task["provider"]
+    provider = task["provider"]
+    if state.get("worker_session_policy") != "luna-medium":
+        provider = state.get("lead_provider") or provider
     if provider != task["provider"] or not clean(path, packet["sha"]):
         return
     job = store.path / "technical-review"
@@ -76,7 +78,8 @@ def consult(store, state, task, clean, path, packet, request_id=None):
     )
     start = time.monotonic()
     try:
-        argv = agents.command(provider, state["executables"][provider], prompt, read_only=True, model=task.get("model"))
+        argv = agents.command(provider, state["executables"][provider], prompt, read_only=True, model=task.get("model"),
+                             **({"policy": state["worker_session_policy"]} if state.get("worker_session_policy") else {}))
         native.start(job, path, argv, min(seconds, state["config"]["supervision"]["timeout_seconds"]),
                      provider, review=True)
         result = native.poll(job)

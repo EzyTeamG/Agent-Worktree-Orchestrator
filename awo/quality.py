@@ -135,7 +135,8 @@ def verify(store, state, checkout, clean):
     store.save(state)
     started = time.monotonic()
     try:
-        argv = agents.command(provider, state["executables"][provider], prompt, read_only=True, model=model)
+        argv = agents.command(provider, state["executables"][provider], prompt, read_only=True, model=model,
+                             **({"policy": state["worker_session_policy"]} if state.get("worker_session_policy") else {}))
         native.start(job, checkout, argv, seconds, provider, review=True)
         result = native.poll(job)
         while result["status"] == "running":
