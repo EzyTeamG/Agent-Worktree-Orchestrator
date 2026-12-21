@@ -368,5 +368,221 @@
     "department": "technical-staffing",
     "skill": "studio-technical-staffing",
     "reports_to": "EMP-051"
+  },
+  "EMP-101": {
+    "title": "Request Reader",
+    "department": "understanding",
+    "skill": "role-request-reader",
+    "reports_to": "EMP-001"
+  },
+  "EMP-102": {
+    "title": "Request Reader",
+    "department": "understanding",
+    "skill": "role-request-reader",
+    "reports_to": "EMP-001"
+  },
+  "EMP-103": {
+    "title": "Fact Surveyor",
+    "department": "understanding",
+    "skill": "role-fact-surveyor",
+    "reports_to": "EMP-001"
+  },
+  "EMP-104": {
+    "title": "Fact Surveyor",
+    "department": "understanding",
+    "skill": "role-fact-surveyor",
+    "reports_to": "EMP-001"
+  },
+  "EMP-105": {
+    "title": "Rules Analyst",
+    "department": "understanding",
+    "skill": "role-rules-analyst",
+    "reports_to": "EMP-001"
+  },
+  "EMP-106": {
+    "title": "Experience Designer",
+    "department": "understanding",
+    "skill": "role-experience-designer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-111": {
+    "title": "Assumption Auditor",
+    "department": "challenge",
+    "skill": "role-assumption-auditor",
+    "reports_to": "EMP-001"
+  },
+  "EMP-112": {
+    "title": "Plan Reviewer",
+    "department": "challenge",
+    "skill": "role-plan-reviewer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-113": {
+    "title": "Check Writer",
+    "department": "challenge",
+    "skill": "role-check-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-114": {
+    "title": "Check Writer",
+    "department": "challenge",
+    "skill": "role-check-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-121": {
+    "title": "Logic Writer",
+    "department": "build",
+    "skill": "role-logic-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-122": {
+    "title": "Logic Writer",
+    "department": "build",
+    "skill": "role-logic-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-123": {
+    "title": "Logic Writer",
+    "department": "build",
+    "skill": "role-logic-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-124": {
+    "title": "Logic Writer",
+    "department": "build",
+    "skill": "role-logic-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-125": {
+    "title": "Logic Writer",
+    "department": "build",
+    "skill": "role-logic-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-126": {
+    "title": "Logic Writer",
+    "department": "build",
+    "skill": "role-logic-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-127": {
+    "title": "Data Writer",
+    "department": "build",
+    "skill": "role-data-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-128": {
+    "title": "Data Writer",
+    "department": "build",
+    "skill": "role-data-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-129": {
+    "title": "Data Writer",
+    "department": "build",
+    "skill": "role-data-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-131": {
+    "title": "Integration Writer",
+    "department": "build",
+    "skill": "role-integration-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-132": {
+    "title": "Integration Writer",
+    "department": "build",
+    "skill": "role-integration-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-133": {
+    "title": "Integration Writer",
+    "department": "build",
+    "skill": "role-integration-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-134": {
+    "title": "Interface Writer",
+    "department": "build",
+    "skill": "role-interface-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-135": {
+    "title": "Interface Writer",
+    "department": "build",
+    "skill": "role-interface-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-136": {
+    "title": "Interface Writer",
+    "department": "build",
+    "skill": "role-interface-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-137": {
+    "title": "Document and Spreadsheet Builder",
+    "department": "build",
+    "skill": "role-document-builder",
+    "reports_to": "EMP-001"
+  },
+  "EMP-138": {
+    "title": "Document and Spreadsheet Builder",
+    "department": "build",
+    "skill": "role-document-builder",
+    "reports_to": "EMP-001"
+  },
+  "EMP-139": {
+    "title": "AI Feature Writer",
+    "department": "build",
+    "skill": "role-ai-feature-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-140": {
+    "title": "AI Feature Writer",
+    "department": "build",
+    "skill": "role-ai-feature-writer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-141": {
+    "title": "Assembler",
+    "department": "build",
+    "skill": "role-assembler",
+    "reports_to": "EMP-001"
+  },
+  "EMP-142": {
+    "title": "Repairer",
+    "department": "build",
+    "skill": "role-repairer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-143": {
+    "title": "Repairer",
+    "department": "build",
+    "skill": "role-repairer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-144": {
+    "title": "Repairer",
+    "department": "build",
+    "skill": "role-repairer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-151": {
+    "title": "Delivery Inspector",
+    "department": "verification",
+    "skill": "role-delivery-inspector",
+    "reports_to": "EMP-001"
+  },
+  "EMP-152": {
+    "title": "Security Reviewer",
+    "department": "verification",
+    "skill": "role-security-reviewer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-153": {
+    "title": "AI Evaluator",
+    "department": "verification",
+    "skill": "role-ai-evaluator",
+    "reports_to": "EMP-001"
   }
 }

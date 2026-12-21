@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import re
 import unittest
 
 from awo import studio_plan
@@ -10,6 +11,12 @@ ROSTER = json.loads(
         encoding="utf-8"
     )
 )
+
+
+ROLE_GROUPS = {"understanding", "challenge", "build", "verification"}
+CARD_SECTIONS = [
+    "Use it when", "Give it", "It produces", "How it works", "It stops and asks when", "Accept its work when",
+]
 
 
 def worktree_task(task_id, seat, **metadata):
@@ -27,10 +34,50 @@ class StudioPlanTests(unittest.TestCase):
         for seat, entry in ROSTER.items():
             with self.subTest(seat=seat):
                 self.assertTrue((team / f"{entry['skill']}.md").is_file())
-                departments.setdefault(entry["department"], set()).add(entry["skill"])
-        self.assertEqual(len(ROSTER), 53)
+                if entry["department"] not in ROLE_GROUPS:
+                    departments.setdefault(entry["department"], set()).add(entry["skill"])
+        organization = [seat for seat, entry in ROSTER.items() if entry["department"] not in ROLE_GROUPS]
+        self.assertEqual(len(organization), 53)
         self.assertEqual(len(departments), 8)
         self.assertTrue(all(len(skills) == 1 for skills in departments.values()))
+
+    def test_every_role_has_one_card_with_its_way_of_working(self):
+        team = Path(__file__).resolve().parents[1] / "assets" / "team-skills"
+        roles = {}
+        for seat, entry in ROSTER.items():
+            if entry["department"] in ROLE_GROUPS:
+                with self.subTest(seat=seat):
+                    self.assertEqual(entry["reports_to"], "EMP-001")
+                    self.assertTrue(entry["skill"].startswith("role-"))
+                    roles.setdefault(entry["skill"], set()).add((entry["title"], entry["department"]))
+        self.assertEqual(len(roles), 18)
+        self.assertEqual({path.stem for path in team.glob("role-*.md")}, set(roles))
+        for skill, seats in roles.items():
+            with self.subTest(skill=skill):
+                # Seats of one role differ only in their number.
+                self.assertEqual(len(seats), 1)
+                card = (team / f"{skill}.md").read_text(encoding="utf-8")
+                self.assertIn(f"\nname: {skill}\n", card)
+                self.assertEqual(re.findall(r"^## (.+)$", card, re.MULTILINE), CARD_SECTIONS)
+
+    def test_seats_of_one_role_run_together_under_the_cto_or_tpm(self):
+        plan = {
+            "run": "readings-001",
+            "worktree_limit": 3,
+            "parallel_implementation": True,
+            "worker_limit": 2,
+            "tasks": [
+                worktree_task("reading-a", "EMP-101", monitor="EMP-002"),
+                worktree_task("reading-b", "EMP-102", monitor="EMP-002"),
+                worktree_task("qa", "EMP-047", monitor="EMP-046", needs=["reading-a", "reading-b"], writes=[]),
+            ],
+        }
+
+        self.assertEqual(studio_plan.validate(plan, ROSTER)["dispatchable"], ["reading-a", "reading-b"])
+
+        plan["tasks"][1]["monitor"] = "EMP-101"
+        with self.assertRaisesRegex(ValueError, "reporting chain"):
+            studio_plan.validate(plan, ROSTER)
 
     def test_ready_task_is_reported_for_dispatch(self):
         plan = {
