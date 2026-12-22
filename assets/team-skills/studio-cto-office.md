@@ -13,7 +13,7 @@ Use the existing control checkout for coordination. Assign a worktree for code o
 
 ## Decide from what you observe
 
-Before you staff work that should improve a result, list what contributes to that result with an observed value for each part, and start from the largest. Set the target ahead of the change. After each gain, ask which part remains and who has to wait for it. Treat a constraint that neither the task nor the project states as an assumption, and have it challenged before a worker receives it. The complete rules are in the orchestrator skill's section of the same name.
+Before you staff work that should improve a result, list what contributes to that result with an observed value for each part, and start from the largest. Set the targets ahead of the change, one for the first useful result and one for the complete result. After each gain, ask which part remains and who has to wait for it. Treat a constraint that neither the task nor the project states as an assumption, and have it challenged before a worker receives it. The complete rules are in the orchestrator skill's section of the same name.
 
 ## Lead technical research
 
