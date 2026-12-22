@@ -45,7 +45,11 @@ The card says how the role works. The assignment still says what this one step i
 
 ## Order of work
 
-When you delegate with role seats, use them in this order.
+Start with the light order unless the task clearly needs more.
+
+**Light order.** The lead measures and writes the specification. One Assumption Auditor challenges it. One implementation run follows, with one writer or a few whose files do not overlap. The lead repeats the measurements on the delivered files. The [light method](../SKILL.md#keep-the-leads-method-light) describes each step.
+
+**Full order.** Use it for work that one lead cannot hold in view, or when the request itself is hard to read.
 
 1. **Save the task.** Save the task text word for word and commit it with the input files. Commit nothing of your own reading yet.
 2. **Understand.** Start two Request Readers at the same time. Add a Fact Surveyor for each area of data or code that you will not read in full. Add a Rules Analyst when the task depends on outside sources, after you have saved the passages word for word. Add an Experience Designer when the work has a screen.
