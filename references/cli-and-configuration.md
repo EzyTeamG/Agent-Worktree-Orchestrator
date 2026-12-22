@@ -762,6 +762,8 @@ awo cto finish --case retry --expect-revision 2 --file - <<'JSON'
 JSON
 ```
 
+Write each requirement as something you can observe, with its target when it asks for an improvement. Copy the requirement text exactly into the `evidence` keys on finish. `independent` verification means that another session or an outside reference checks the result. When only the lead checks it, record `direct`.
+
 Select `solo`, `solo_review`, `research`, `parallel` or `specialist`. The lead chooses. Keyword matches across seats and prior verified repair counts are hints, never automatic appointments. Review `consider_review` and `consider_hr`. The journal stores short single-line facts in local SQLite project memory. It makes no provider calls. Use the current revision for writes after start. Identical reassessments are rejected. Finish requires a passing entry per original requirement and closes the case. These entries are lead attestations. They cannot replace real candidate checks or approve a run.
 
 For blocked work use `awo cto stop --case retry --expect-revision 2 --file -` **instead of** finish with e.g.

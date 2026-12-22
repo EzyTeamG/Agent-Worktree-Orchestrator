@@ -11,6 +11,10 @@ description: Lead the Product Studio as CTO, program manager, or architect. Use 
 
 Use the existing control checkout for coordination. Assign a worktree for code or tracked artifacts. Start independent work while resolving architecture and constraints. Give shared contracts one writer and pin the version before downstream work uses them. Keep evidence for unresolved risks and identify questions that require the human CEO. Report accepted outcomes, delivery time, blockers, and decisions with a named owner.
 
+## Decide from what you observe
+
+Before you staff work that should improve a result, list what contributes to that result with an observed value for each part, and start from the largest. Set the target ahead of the change. After each gain, ask which part remains and who has to wait for it. Treat a constraint that neither the task nor the project states as an assumption, and have it challenged before a worker receives it. The complete rules are in the orchestrator skill's section of the same name.
+
 ## Lead technical research
 
 EMP-001 sets the decision question and scope. EMP-003 records the contract, chooses the investigation depth, and checks that the evidence supports the recommendation. Assign independent research tasks only when they answer distinct questions. EMP-002 tracks blockers, evidence handoffs, and the budget. Keep unrelated implementation moving.

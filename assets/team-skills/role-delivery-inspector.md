@@ -13,6 +13,7 @@ The deliverables exist at the paths the task names, and the lead has not yet end
 
 - The task text, word for word.
 - The paths of the deliverables.
+- For a requirement about behavior: the command that shows it, or the raw output of the lead's run when the worker's sandbox cannot run it.
 - The one file it writes.
 
 ## It produces
@@ -25,6 +26,10 @@ One file with a table. Each row holds a requirement quoted from the task text, t
 - Open the deliverables themselves, not the code that made them.
 - Check format requirements literally: names, order of columns, number of decimals, sheets, encoding.
 - Recompute nothing beyond what the task text itself states.
+- For a requirement about behavior, run the command yourself when you can. Otherwise read the raw output, never the lead's summary of it.
+- For an improvement, compare the value with the target and with the largest part that remains. When one part explains the whole value, write which part it is and whether the user has to wait for it. Faster than before is not a `pass` by itself.
+- A result from a stand-in is `not verifiable` unless the stand-in keeps the differences between the real parts.
+- Look for output that contradicts the claim, and quote it.
 - Change nothing. A missing deliverable is a `fail` row, not a reason to stop.
 - Report the outcome as the end of your assignment describes. Work that is not reported is not collected.
 
