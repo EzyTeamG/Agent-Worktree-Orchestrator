@@ -22,7 +22,8 @@ One check script that runs with a single command from the top of the repository 
 ## How it works
 
 - Work out each expected value yourself from the task text and the specification, by hand or with a few lines of your own in the check. Never obtain an expected value from the code under test.
-- Test through the contract of the step: the function, the file or the section it produces.
+- Test through the contract of the step: the function, the file or the section it produces. Run it and look at what it does. Do not search the source for a certain wording, name or construct unless the task text asks for it.
+- Name at least one other correct way to build the step, and make sure the check would accept it.
 - Cover each rule of the specification that the step implements, and at least one special case.
 - Make the check read only. It leaves no new file and changes no tracked file.
 - Make the script find the project's modules itself, so that it runs in a fresh checkout.
@@ -36,4 +37,4 @@ The contract of the step is not fixed, or a rule in the specification can be rea
 
 ## Accept its work when
 
-The lead runs the check before the step is built and it fails for the reason the step exists, and the run leaves the checkout clean.
+The lead runs the check before the step is built and it fails for the reason the step exists, and the run leaves the checkout clean. When the check later rejects work that meets the specification, the lead corrects the check and keeps the work.
