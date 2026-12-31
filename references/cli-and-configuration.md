@@ -187,6 +187,7 @@ Use the bundled [example plan](../examples/plan.json) as a template. A JSON plan
 | `parallel_implementation` | Enables parallel implementation and requires a dedicated QA assignment. |
 | `base_sha` | Optional starting commit. Review the selected Git base before launch. |
 | `goal` | Optional text describing the CEO's intended outcome for the project. Keep secrets out of the goal. |
+| `case` | Optional CTO case that this run delivers. It turns on the rules for [small goal-based tasks](#small-goal-based-tasks). |
 | `baseline_checks` | Optional check commands for the starting state. |
 | `final_checks` | Required check commands for the integration candidate on a real run. |
 | `tasks` | Task array containing the work and QA assignments. |
@@ -319,7 +320,7 @@ The worker gets the assignment path and selected context in its prompt. It write
 }
 ```
 
-Each handoff field accepts up to 500 characters. A worker may include the same object when asking for input. The existing minimal completed outcome is still valid. Run status and QA receipts remain authoritative for execution and verification. Worker reports are attributed observations. Keep secrets and raw conversations out of assignments, decisions and handoffs.
+Each handoff field accepts up to 500 characters. An optional `doubts` list holds up to ten strings of the same length, one for each delivered value the worker could not settle. The CTO must [address each doubt](#contested-decisions) before finishing the case. A worker may include the same object when asking for input. The existing minimal completed outcome is still valid. Run status and QA receipts remain authoritative for execution and verification. Worker reports are attributed observations. Keep secrets and raw conversations out of assignments, decisions and handoffs.
 
 Read the resulting documents as JSON from any linked checkout:
 
@@ -832,6 +833,107 @@ Record the CTO's choice in `staffing_decision` with `action` (`verify`, `consult
 When reassessing a reported `failure` in a new assessed case, include `diagnosis` if precision is strict or the preceding route was `solo`. Record the observed evidence for `independent_check`, `reviewer` or `specialist`. Use `unavailable` with a concrete reason when none is accessible. These are lead observations. Use receipts for claims of actual delegation. Reassessments that only record a change in circumstances may omit both `failure` and `diagnosis`.
 
 By default the journal relates cases in the same SQLite project memory with the exact same goal and requirement set. To group cases with different wording, supply the same explicit `memory_scope` on each start. Use a stable label of 1–80 ASCII letters, digits, underscores, dots or hyphens beginning with a letter or digit. Explicit scopes match only each other. `related_failures` records prior case and attempt counts plus flags for matching normalized hypotheses, checks and artifact digests. It exposes no prior text, identifiers or digests. A match suggests revisiting assumptions. It cannot prevent a new attempt.
+
+### Small goal-based tasks
+
+Workers do the work and the lead splits it. Start the case with `"delivery":"workers"`, a route other than `solo`, and `reviews`, a list of the independent looks this work needs:
+
+| Review | Role | Name it |
+| --- | --- | --- |
+| `plan` | Assumption Auditor, EMP-111 | Always |
+| `change` | Change Reviewer, EMP-154 | When existing code or files change |
+| `stability` | Stability Tester, EMP-155 | When timing, order, load or speed matters |
+
+Then bind each plan to it:
+
+```json
+{"run":"retry-build","case":"retry","tasks":[
+  {"id":"limit","goal":"parse_limit() returns the retry limit of every client in clients.json",
+   "requirements":["single charge"],"acceptance":["Unknown clients raise KeyError","The three sample clients match"],
+   "writes":["retry/limit.py"],"checks":[["python3","-m","unittest","tests.test_limit"]]}
+]}
+```
+
+The example leaves out the [other required fields](#write-a-run-plan). In a plan with a `case`, every worker task needs:
+
+| Field | Rule |
+| --- | --- |
+| `goal` | One line of up to 300 characters that names one result |
+| `requirements` | One or more exact requirements of the case. Optional for roles that read, question or verify, because their work shows no requirement |
+| `acceptance` | 1 to 5 observable criteria |
+| `writes` | 1 to 3 paths |
+| `checks` | At least one command that shows whether the goal was reached |
+| `replaces` | Only for a new attempt at an unfinished task of an earlier run, as `RUN/TASK` |
+| `correction` | For a Repairer, and for any new build task after the first build run: `{"source":"TASK.md","quote":"..."}` with the words of the task that the current result breaks |
+
+AWO keeps this order:
+
+1. Commit the plan you intend to run, and start a small run of its own with the Assumption Auditor. Builders are refused until it has finished.
+2. Put the `change` and `stability` reviews in the build plan, with every build task in `needs`. They then see the integrated result.
+3. A later build run needs its own `change` and `stability` review, because the earlier one did not see it.
+
+A review writes one file, for example `awo-review/change.md`, whose first line is `Findings: N`. Check it with `["grep","-qE","^Findings: [0-9]+$","awo-review/change.md"]`. Its findings also arrive as worker doubts, so `awo cto finish` waits until `awo cto decide` has settled each one. One decision can settle several. Remove the review files from the delivered result unless the user wants them.
+
+`awo plan validate` lists `requirements_without_a_task` and `reviews_without_a_task` under `cto_case`. QA tasks need no goal.
+
+AWO turns `goal` and `acceptance` into the worker's objective. A Codex worker sets it with its goal tool, and Codex starts another turn until the worker marks the goal complete or blocked. AWO stops a worker with `goal_stalled` after three turns in a row without any tool use. Other workers receive the same text as an instruction. A `goal` also works in a plan without a `case`.
+
+Record a task that the lead does itself:
+
+```sh
+awo cto take --case retry --file - <<'JSON'
+{"tasks":[{"id":"publish","goal":"The release notes are published","requirements":["single charge"],
+  "done_when":["The page shows the new version"],"reason":"irreversible","detail":"Publishing cannot be undone","status":"open"}]}
+JSON
+```
+
+| Reason | Use |
+| --- | --- |
+| `assembly` | Put checked parts together. This alone does not cover a requirement |
+| `irreversible` | A step that cannot be undone |
+| `worker_failed` | Needs `replaces` with a worker task that failed, was blocked or was cancelled |
+
+Submit the same `id` with `"status":"done"` and `"evidence":{"check":"...","result":"..."}` when it is finished.
+
+`awo cto show` lists every task with its owner, goal and status, plus `open_tasks`, `open_requirements` and `open_reviews`. A worker task counts as done only when its run integrated it. `awo cto finish` refuses to close the case while a task is unfinished and not replaced, a requirement has no finished work or a review of the latest work is missing, and records how many tasks the workers and the lead did and which roles took part. This checks that work was assigned and collected. It cannot tell whether the split was good or a goal was right.
+
+### Contested decisions
+
+Record up to ten decisions that could change the result. Join items that turn on the same question, and skip routine values that agree in every source.
+
+```sh
+awo cto decide --case retry --file - <<'JSON'
+{"decisions":[
+  {"id":"retry-limit","question":"How many retries does the client allow?","recorded":"3","chosen":"5","action":"change","status":"settled",
+   "evidence":{"source":"docs/contract.md","quote":"Clients retry five times"}},
+  {"id":"timeout","question":"Is the timeout measured per attempt?","recorded":"30 s","chosen":"30 s","action":"keep","status":"settled",
+   "still_possible":"30 s fits both readings of the contract",
+   "doubt":"The contract does not name the scope","settles":["parser-fix/parser/1/1"]}
+]}
+JSON
+awo cto show --case retry
+```
+
+| Action | Meaning | A settled record needs |
+| --- | --- | --- |
+| `keep` | `chosen` equals the recorded value | When contested, `still_possible`: how the value fits the facts of this item |
+| `change` | `chosen` replaces a recorded value | `evidence` |
+| `fill` | `recorded` is null because no value exists | `evidence`. State any `doubt` |
+| `withhold` | `chosen` is null: held, refused or returned for more evidence | `evidence` that this item must not be delivered |
+
+`evidence`, `resolution` and `ruled_out` each hold a `source` and a `quote`. For a readable UTF-8 text file, AWO rejects a quote that is not in it. It ignores differences in whitespace. Other sources, such as a PDF or a web page, are marked `unchecked`.
+
+A decision is contested when it has a `doubt`, answers a worker's doubt through `settles`, or has a `review` whose `chosen` differs from yours. A contested `withhold` also needs a `resolution` with different words that settle the question. A contested `change` needs either a `resolution`, or a `ruled_out` quote that excludes the recorded value for this item.
+
+Doubt keeps the recorded value only while that value is still possible. When a source rules it out, choose the value the sources support best and state the doubt. Put what you conclude from a missing record in `inference`, with where you looked. An inference can support a `change` that has `ruled_out`, or a `fill`. It cannot support a `withhold`.
+
+Record a reviewer's answer as `"review":{"reviewer":"EMP-047","chosen":"5","evidence":"..."}`. Give the reviewer the question and the sources, not your answer.
+
+Use `"status":"open"` for a question you have not settled. Submit the same `id` again to revise it. Earlier revisions remain in project memory.
+
+A worker reports doubts in the optional `doubts` list of its [handoff](#share-project-memory-between-workers). `awo cto show` lists those reported since the case started in `open_doubts`, along with `open_decisions` and `ready_to_finish`. Check it before an irreversible step. `awo cto finish` refuses to close the case while either list has entries, and records which values were kept or changed with a doubt, withheld or left unchecked. `awo cto stop` remains available. If two cases are open at once, each sees the doubts from both, and settling one in either case clears it.
+
+This checks that each doubt was addressed and that quotes exist. It cannot tell whether the quote supports the decision or whether an unrecorded decision was contested.
 
 ### Review a stop
 

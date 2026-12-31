@@ -9,11 +9,13 @@ description: Make one failing check pass with the smallest change, from a correc
 
 A check fails on a file that was handed in, and the lead can say what is wrong. Without a stated correction, the step needs to be split or specified again, not repaired.
 
+The failure has to break something the task text asks for. Do not use a Repairer to settle a case that the task leaves open, or to add a rule or an option.
+
 ## Give it
 
 - The command of the failing check and its output.
 - The file to change.
-- The correction: what the file does wrong and what it should do, with the rule it rests on.
+- The correction: what the file does wrong and what it should do, with the words of the task text it rests on.
 
 ## It produces
 

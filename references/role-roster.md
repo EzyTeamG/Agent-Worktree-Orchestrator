@@ -1,6 +1,6 @@
 # Role roster
 
-A role seat is staffed by what a step produces and by how that work is done. Seats EMP-101 to EMP-153 each belong to one role, and every seat of a role reads the same card in `assets/team-skills/role-<name>.md`. The organization seats EMP-001 to EMP-053 are unchanged, and one plan can use both kinds.
+A role seat is staffed by what a step produces and by how that work is done. Seats EMP-101 to EMP-155 each belong to one role, and every seat of a role reads the same card in `assets/team-skills/role-<name>.md`. The organization seats EMP-001 to EMP-053 are unchanged, and one plan can use both kinds.
 
 ## What a role card says
 
@@ -37,6 +37,8 @@ The card says how the role works. The assignment still says what this one step i
 | Verification | Delivery Inspector | EMP-151 | [role-delivery-inspector](../assets/team-skills/role-delivery-inspector.md) |
 | Verification | Security Reviewer | EMP-152 | [role-security-reviewer](../assets/team-skills/role-security-reviewer.md) |
 | Verification | AI Evaluator | EMP-153 | [role-ai-evaluator](../assets/team-skills/role-ai-evaluator.md) |
+| Verification | Change Reviewer | EMP-154 | [role-change-reviewer](../assets/team-skills/role-change-reviewer.md) |
+| Verification | Stability Tester | EMP-155 | [role-stability-tester](../assets/team-skills/role-stability-tester.md) |
 
 - A seat holds one active task. The number of seats of a role is the number of its steps that can run at the same time.
 - Role seats report to EMP-001. Use EMP-001 or EMP-002 as their monitor.
@@ -48,18 +50,20 @@ The card says how the role works. The assignment still says what this one step i
 When you delegate with role seats, use them in this order.
 
 1. **Save the task.** Save the task text word for word and commit it with the input files. Commit nothing of your own reading yet.
-2. **Understand.** Start two Request Readers at the same time. Add a Fact Surveyor for each area of data or code that you will not read in full. Add a Rules Analyst when the task depends on outside sources, after you have saved the passages word for word. Add an Experience Designer when the work has a screen.
+2. **Understand.** When the request can be read in more than one way, start two Request Readers at the same time. Add a Fact Surveyor for each area of data or code that you will not read in full. Add a Rules Analyst when the task depends on outside sources, after you have saved the passages word for word. Add an Experience Designer when the work has a screen.
 3. **Specify.** Write the rules that the task text and its inputs require, and no more. Name every rule you add as an assumption. Write down, for each point where the readings differ from each other or from your own, which treatment you chose and why.
-4. **Challenge.** Give the specification to the Assumption Auditor. Decide every row it marks `added` or `assumed` in writing. Leave out a rule that rests on an assumed fact, unless the task text asks for that assumption.
+4. **Challenge.** Give the specification, or the plan when there is no separate specification, to the Assumption Auditor. Decide every row it marks `added` or `assumed` in writing. Leave out a rule that rests on an assumed fact, unless the task text asks for that assumption.
 5. **Split.** Cut the implementation into steps of one file each that leave no decision to the worker. Choose the role by the kind of output: logic, data, integration, interface, document or AI feature.
 6. **Check first.** Have a Check Writer write the check of each step before the step is built, on a seat other than the builder's. Run each check once and see it fail for the reason the step exists.
 7. **Review the plan.** Write the plan and give it to the Plan Reviewer. Fix each finding or write why it stands.
-8. **Build.** Run the plan. When a step fails its check and you know what is wrong, send a Repairer with the correction. When it fails again, the step was too large or left a decision open: split it or specify it further.
-9. **Assemble and inspect.** Have the Assembler connect the checked parts. Give the deliverables to the Delivery Inspector and fix every `fail`. Run the final checks through QA.
+8. **Build.** Run the plan. When a step fails its check and you know what is wrong, send a Repairer with the correction and the words of the task it rests on. When it fails again, the step was too large or left a decision open: split it or specify it further.
+9. **Assemble and inspect.** Have the Assembler connect the checked parts. In the same plan, let the Change Reviewer compare the result with the original when existing work changed, and the Stability Tester repeat what depends on timing, order, load or speed. Both need every build step in `needs`. Give the deliverables to the Delivery Inspector and fix every `fail`. Run the final checks through QA.
 10. **Report.** Say which role did which part, what you wrote yourself, and how you decided each assumption.
 
 The lead writes the specification, the decisions, the plans and the assignments itself.
 
 ## Size a step to the worker
+
+Give each step a [goal](cli-and-configuration.md#small-goal-based-tasks) that names one result.
 
 With the default `gpt-6-luna` workers at medium effort, size a reading to one file of notes and an implementation step to one file of a few dozen lines. A whole script or a whole deliverable in one step is too large for such a worker.

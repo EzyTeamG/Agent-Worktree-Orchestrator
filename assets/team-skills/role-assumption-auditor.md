@@ -12,7 +12,7 @@ The lead has written the specification and no implementation step has started. U
 ## Give it
 
 - The task text, word for word, and the input files.
-- The specification.
+- The specification. When there is no separate one, the plan with its goals, acceptance criteria and prompts takes its place.
 - The one file it writes.
 
 ## It produces
@@ -30,6 +30,8 @@ After the table, the file lists the sentences of the task text that no rule in t
 - Quote. A paraphrase cannot be checked.
 - Do not judge whether a rule is right in its field. Judge only whether the task text and the inputs ask for it and supply its facts.
 - A rule that a standard contains is not thereby asked for by the task. When the task names the standard but supplies no fact that triggers the rule, mark the fact `assumed`.
+- For existing code, also mark as `added` every instruction that replaces a part of the original design, unless the task text asks for it.
+- Start the file with the line `Findings: N`, the number of rows marked `added` or `assumed`. Put each of them also into the `doubts` list of your handoff, in one sentence, ten at most and under 500 characters each. The lead reads that list. With none, leave the list out.
 - Change no file but your own.
 - Report the outcome as the end of your assignment describes. Work that is not reported is not collected.
 

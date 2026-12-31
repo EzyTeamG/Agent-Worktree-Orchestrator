@@ -13,7 +13,7 @@ import time
 
 from . import council, quality, technical_review, interfaces, outcome, studio_plan, worktree_slots
 
-from . import agents, commit_policy, git, lifecycle, project_memory, recovery, staffing, task_context
+from . import agents, commit_policy, delivery, git, lifecycle, project_memory, recovery, staffing, task_context
 from . import worker_failure, worker_input
 from .config import project_commit_policy
 from .provider_policy import resolve_worker_clis, validate_providers
@@ -249,6 +249,8 @@ def validate_plan(repo, plan, config, *, runnable=False, lead_provider=None, all
     except (KeyError, TypeError) as exc:
         raise ValueError("A plan or task is missing required fields or uses invalid field types.") from exc
     run_id = name(plan["run"])
+    if assigned := delivery.validate_plan(root, common, plan, roster, existing=existing_run is not None):
+        preview["cto_case"] = assigned
     preview["base_sha"] = base_sha
     preview["backend"] = config["execution"]["backend"]
     if type(inherit_full_access) is not bool:
@@ -971,7 +973,7 @@ def _launch(store, state, repo, task, spec, adapter, evidence, reply=None):
         "repository policy or documented risk calls for your own run. Rerun only for changed inputs, required fresh "
         "evidence, or a specific diagnostic reason. Report the verification performed and the uncovered behavior or "
         "risk behind each added test.\n\n"
-        + context + spec["prompt"] + quality.guidance(state["plan"], bool(repair_sha))
+        + context + spec["prompt"] + delivery.goal_prompt(spec) + quality.guidance(state["plan"], bool(repair_sha))
     )
     if "cto_recovery" in state["plan"].get("quality_gate", {}):
         prompt += ("\nFor a missing assignment fact only, ask once using an exact text question from "

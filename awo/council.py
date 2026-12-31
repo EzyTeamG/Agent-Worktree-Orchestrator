@@ -205,7 +205,7 @@ def schedule(store, state, repo, incident, spec, seat, entry, brief):
             raise ValueError("branch_conflict")
     if git.ref_value(repo, branch) or (store.path / "jobs" / task_id).exists():
         raise ValueError("repair_collision")
-    repair = {k: spec[k] for k in ("product", "checks", "acceptance", "writes") if k in spec}
+    repair = {k: spec[k] for k in ("product", "checks", "acceptance", "writes", "goal", "requirements") if k in spec}
     repair.update(id=task_id, seat=seat, monitor="EMP-001", mode="worktree", needs=[],
                   provider=owner["provider"], status="queued",
                   prompt=spec["prompt"] + "\nRepair the reviewed candidate. Preserve all passing behavior. "
