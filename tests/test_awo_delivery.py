@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -88,6 +89,40 @@ class WorkersDeliver(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Closed"):
                 blocked()
 
+    def test_workers_deliver_unless_the_lead_says_otherwise(self):
+        bare = {k: v for k, v in self.case.items() if k not in ("delivery", "reviews")}
+        def start(case, **changes):
+            return leadership.checkpoint(self.repo, case, "start", None, {**bare, **changes})["history"][0]
+        for route in ("parallel", "specialist"):
+            opened = start(route, route=route)
+            self.assertEqual((opened["delivery"], opened["reviews"]), ("workers", ["plan"]))
+        self.assertEqual(start("named", reviews=["plan", "change"])["reviews"], ["plan", "change"])
+        for case, changes in (("solo", dict(route="solo")), ("review", dict(route="solo_review")),
+                              ("research", dict(route="research"))):
+            self.assertNotIn("delivery", start(case, **changes))
+        self.assertNotIn("reviews", start("lead", delivery="lead"))
+        with self.assertRaisesRegex(ValueError, "Expected fields"):
+            start("both", delivery="lead", reviews=["plan"])
+        split = dict(complexity="low", precision="ordinary", split="independent", verification="direct")
+        self.assertIn("reconsider_delivery_by_workers", leadership.checkpoint(
+            self.repo, "alone", "start", None, {**bare, "route": "solo", "assessment": split})["options"])
+
+    def test_plan_without_a_case_names_the_open_one(self):
+        plan = {k: v for k, v in self.plan("build", self.task(goal="drop", requirements="drop")).items() if k != "case"}
+        self.assertNotIn("cto_case", engine.validate_plan(self.repo, plan, self.fixture.config))
+        self.start()
+        self.assertEqual(engine.validate_plan(self.repo, plan, self.fixture.config)["cto_case"], {"plan_names_no_case": ["retry"]})
+        self.assertEqual(engine.run(self.repo, plan, self.fixture.config)["status"], "accepted")
+
+    def test_guide_examples_are_valid(self):
+        guide = (Path(__file__).parents[1] / "references" / "lead-run.md").read_text(encoding="utf-8")
+        record = json.loads(guide.split("<<'JSON'\n")[1].split("\nJSON\n")[0])
+        plan = json.loads(guide.split("```json\n")[1].split("```")[0])
+        leadership.checkpoint(self.repo, "retry", "start", None, record)
+        self.assertEqual(self.run_plan("audit", self.task("audit", seat="EMP-111", requirements="drop"))["status"], "accepted")
+        self.assertEqual(engine.validate_plan(self.repo, plan, self.fixture.config)["cto_case"],
+                         dict(case="retry", tasks=3, reviews_without_a_task=[], requirements_without_a_task=[]))
+
     def test_failed_task_stays_open_until_replaced(self):
         self.audited()
         failed = engine.run(self.repo, self.plan("one", self.task(checks=[["false"]])), self.fixture.config)
@@ -140,8 +175,8 @@ class WorkersDeliver(unittest.TestCase):
         for bad in (None, [], ["change"], ["plan", "plan"], ["plan", "speed"], "plan"):
             with self.assertRaisesRegex(ValueError, "reviews"):
                 self.start(reviews=bad)
-        del self.case["delivery"], self.case["reviews"]
-        self.start()
+        del self.case["reviews"]
+        self.start(delivery="lead")
         self.assertNotIn("open_tasks", self.show())
         with self.assertRaisesRegex(ValueError, "delivery"):
             self.take(self.lead())

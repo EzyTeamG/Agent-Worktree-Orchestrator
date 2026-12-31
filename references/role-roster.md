@@ -47,7 +47,7 @@ The card says how the role works. The assignment still says what this one step i
 
 ## Order of work
 
-When you delegate with role seats, use them in this order.
+When you delegate with role seats, use them in this order. [Lead a run in which workers deliver](lead-run.md) shows the commands and a complete plan.
 
 1. **Save the task.** Save the task text word for word and commit it with the input files. Commit nothing of your own reading yet.
 2. **Understand.** When the request can be read in more than one way, start two Request Readers at the same time. Add a Fact Surveyor for each area of data or code that you will not read in full. Add a Rules Analyst when the task depends on outside sources, after you have saved the passages word for word. Add an Experience Designer when the work has a screen.

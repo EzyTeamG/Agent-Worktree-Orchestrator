@@ -140,6 +140,8 @@ def _advice(entry, history, matches, gaps, related):
         steps.append("consult_qualified_specialist")
     if first.get("delivery") == "workers":
         steps.append("assign_small_goal_tasks")
+    elif not history and entry["route"] in ("solo", "solo_review") and assessment.get("split") == "independent":
+        steps.append("reconsider_delivery_by_workers")
     if assessment.get("split") == "independent":
         steps.append("evaluate_parallel_scopes")
     if (assessment.get("verification") == "unavailable"
@@ -190,12 +192,14 @@ def _check(event, data, history):
             raise ValueError("Invalid assessment of complexity, precision, split or verification")
         required.add("assessment")
     if event == "start" and "delivery" in data:
-        if data["delivery"] != "workers":
-            raise ValueError('The only delivery value is "workers"')
-        if data.get("route") in ("solo", "solo_review"):
-            raise ValueError("Delivery by workers needs a route other than solo")
-        delivery.validate_reviews(data.get("reviews"))
-        required |= {"delivery", "reviews"}
+        if data["delivery"] not in ("workers", "lead"):
+            raise ValueError('Use delivery "workers" or "lead"')
+        required.add("delivery")
+        if data["delivery"] == "workers":
+            if data.get("route") in ("solo", "solo_review"):
+                raise ValueError("Delivery by workers needs a route other than solo")
+            delivery.validate_reviews(data.get("reviews"))
+            required.add("reviews")
     if event == "start" and "memory_scope" in data:
         _text(data["memory_scope"], "memory_scope")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", data["memory_scope"]):
@@ -305,6 +309,8 @@ def _next_actions(entry):
 def checkpoint(repo, case, event, revision=None, data=None):
     if event not in ("start", "show", "reassess", "stop", "finish"):
         raise ValueError("Unknown CTO checkpoint")
+    if event == "start":
+        data = delivery.with_defaults(data)
     memory = ProjectMemory(repo)
     memory.verify()
     writing = event != "show"

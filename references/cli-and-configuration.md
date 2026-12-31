@@ -748,7 +748,7 @@ staff_requests for reason, gap, next_action and optional replacement.
 
 ## RC14 CTO checkpoints
 
-The CTO can record an assignment even when no worker runs. Use a writable Git project with a commit. The following example assumes the indicated checks were actually run. Replace the sample facts with your observations.
+To have workers deliver, use the start record and plan in [Lead a run in which workers deliver](lead-run.md). The CTO can also record an assignment when no worker runs, for one small coupled edit. Use a writable Git project with a commit. The following example assumes the indicated checks were actually run. Replace the sample facts with your observations.
 
 ```sh
 awo cto start --case retry --file - <<'JSON'
@@ -836,7 +836,11 @@ By default the journal relates cases in the same SQLite project memory with the 
 
 ### Small goal-based tasks
 
-Workers do the work and the lead splits it. Start the case with `"delivery":"workers"`, a route other than `solo`, and `reviews`, a list of the independent looks this work needs:
+Workers do the work and the lead splits it. [Lead a run in which workers deliver](lead-run.md) gives the steps and a complete plan.
+
+A new case with the route `parallel` or `specialist` gets `"delivery":"workers"` and `"reviews":["plan"]` when the record leaves them out. `solo`, `solo_review` and `research` stay with the lead. For another route, `"delivery":"lead"` turns off the goals, reviews and task record described here. Cases that were opened without `delivery` keep their rules.
+
+`reviews` lists the independent looks this work needs:
 
 | Review | Role | Name it |
 | --- | --- | --- |
@@ -873,6 +877,8 @@ AWO keeps this order:
 3. A later build run needs its own `change` and `stability` review, because the earlier one did not see it.
 
 A review writes one file, for example `awo-review/change.md`, whose first line is `Findings: N`. Check it with `["grep","-qE","^Findings: [0-9]+$","awo-review/change.md"]`. Its findings also arrive as worker doubts, so `awo cto finish` waits until `awo cto decide` has settled each one. One decision can settle several. Remove the review files from the delivered result unless the user wants them.
+
+A plan without `case` runs as before, but its tasks do not count for a case. When a case with delivery by workers is open, `awo plan validate` names it under `cto_case.plan_names_no_case`.
 
 `awo plan validate` lists `requirements_without_a_task` and `reviews_without_a_task` under `cto_case`. QA tasks need no goal.
 

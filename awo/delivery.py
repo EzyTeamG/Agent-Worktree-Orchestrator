@@ -1,6 +1,7 @@
 """Small goal-based tasks for a CTO case, and proof that every requirement has finished work."""
 
 import json
+import sqlite3
 
 from . import decisions, project_memory, studio_plan
 from .store import RunStore, project_lock, timestamp
@@ -100,6 +101,25 @@ def validate_reviews(value):
                          'and "stability" when timing, order, load or speed matters')
 
 
+def with_defaults(data):
+    """Workers deliver unless the lead chooses a solo or research route, or says that it delivers itself."""
+    if not isinstance(data, dict) or data.get("route") not in ("parallel", "specialist"):
+        return data
+    data = {"delivery": "workers", **data}
+    return {"reviews": ["plan"], **data} if data["delivery"] == "workers" else data
+
+
+def _unbound_cases(db):
+    """Open cases whose work only counts in a plan that names them."""
+    if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cto_cases'").fetchone():
+        return []
+    cases = {}
+    for case, body in db.execute("SELECT case_id, body FROM cto_cases ORDER BY case_id, revision"):
+        cases.setdefault(case, []).append(json.loads(body))
+    return [case for case, rows in cases.items()
+            if rows[0].get("delivery") == "workers" and rows[-1]["event"] not in ("finish", "stop")]
+
+
 def _upstream(tasks, key):
     needs = {task["id"]: task["needs"] for task in tasks}
     found, queue = set(), list(needs[key])
@@ -158,7 +178,12 @@ def validate_plan(root, common, plan, roster, *, existing=False):
         if "goal" in task:
             _text(task["goal"], f"{task['id']}.goal", GOAL_LIMIT)
     if "case" not in plan:
-        return None
+        try:
+            with project_memory.ProjectMemory(root).connect() as db:
+                unbound = _unbound_cases(db)
+        except (OSError, ValueError, sqlite3.Error):
+            return None  # Only a hint. Unreadable memory must not stop a plan that does not use it.
+        return {"plan_names_no_case": unbound} if unbound else None
     case = plan["case"]
     if not isinstance(case, str) or not studio_plan.identifier(case):
         raise ValueError("The plan's case must be a CTO case ID")
