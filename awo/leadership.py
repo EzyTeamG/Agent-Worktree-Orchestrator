@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import git, staffing
+from . import decisions, delivery, git, staffing
 from .project_memory import ProjectMemory
 from .recovery_scope import fingerprint
 from .store import project_lock, timestamp
@@ -129,6 +129,7 @@ def _advice(entry, history, matches, gaps, related):
         steps.append("change_hypothesis_or_owner")
     if assessment.get("precision") == "strict":
         steps.append("cross_check_against_independent_reference")
+        steps.append("record_contested_decisions")
     if advice["consider_review"]:
         steps.append("independent_check")
     if matches:
@@ -137,6 +138,10 @@ def _advice(entry, history, matches, gaps, related):
         steps.append("brief_hr_on_skill_gap")
     elif matches and "failure" in entry:
         steps.append("consult_qualified_specialist")
+    if first.get("delivery") == "workers":
+        steps.append("assign_small_goal_tasks")
+    elif not history and entry["route"] in ("solo", "solo_review") and assessment.get("split") == "independent":
+        steps.append("reconsider_delivery_by_workers")
     if assessment.get("split") == "independent":
         steps.append("evaluate_parallel_scopes")
     if (assessment.get("verification") == "unavailable"
@@ -186,6 +191,15 @@ def _check(event, data, history):
                 or any(factors[key] not in choices for key, choices in ASSESSMENT.items())):
             raise ValueError("Invalid assessment of complexity, precision, split or verification")
         required.add("assessment")
+    if event == "start" and "delivery" in data:
+        if data["delivery"] not in ("workers", "lead"):
+            raise ValueError('Use delivery "workers" or "lead"')
+        required.add("delivery")
+        if data["delivery"] == "workers":
+            if data.get("route") in ("solo", "solo_review"):
+                raise ValueError("Delivery by workers needs a route other than solo")
+            delivery.validate_reviews(data.get("reviews"))
+            required.add("reviews")
     if event == "start" and "memory_scope" in data:
         _text(data["memory_scope"], "memory_scope")
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}", data["memory_scope"]):
@@ -295,6 +309,8 @@ def _next_actions(entry):
 def checkpoint(repo, case, event, revision=None, data=None):
     if event not in ("start", "show", "reassess", "stop", "finish"):
         raise ValueError("Unknown CTO checkpoint")
+    if event == "start":
+        data = delivery.with_defaults(data)
     memory = ProjectMemory(repo)
     memory.verify()
     writing = event != "show"
@@ -311,6 +327,10 @@ def checkpoint(repo, case, event, revision=None, data=None):
         result = dict(case=case, revision=len(history), history=history)
         if not writing:
             result["next_actions"] = _next_actions(history[-1])
+            result.update(decisions.summary(db, case, history[0]))
+            if history[0].get("delivery") == "workers":
+                result.update(delivery.summary(db, memory.common, case, history[0]))
+                result["ready_to_finish"] = result["ready_to_finish"] and result["delivery_ready"]
             return result
         if (event == "start" and history) or (event != "start" and revision != len(history)):
             raise ValueError("Read the current CTO case before revising it")
@@ -323,6 +343,7 @@ def checkpoint(repo, case, event, revision=None, data=None):
         entry = dict(data, event=event, head=head, time=timestamp())
         if event == "start":
             entry["checkpoint_version"] = 16
+            entry["doubts_after"] = decisions.watermark(db)
         if event in ("start", "reassess"):
             first = history[0] if history else entry
             specialty = entry.get("failure", {}).get("expertise")
@@ -334,6 +355,9 @@ def checkpoint(repo, case, event, revision=None, data=None):
             result.update(entry["advice"])
         if event == "finish":
             from .claims import finish
+            if history[0].get("delivery") == "workers":
+                entry["delivered_by"] = delivery.close(db, memory.common, case, history[0])
+            entry["decisions"] = decisions.close(db, case, history[0])
             entry.update(finish(memory.common, data))
         result["revision"] += 1
         db.execute("INSERT INTO cto_cases VALUES (?,?,?)", (case, result["revision"], json.dumps(entry)))

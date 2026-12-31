@@ -21,13 +21,15 @@ from awo.agents import stdin_command, valid_model_id, valid_session_id
 _TERMINAL = ("succeeded", "failed", "cancelled")
 _COMPLETION_EVENTS = ("result.success", "turn.completed", "check.exit")
 _FAILURE_KINDS = (
-    "auth", "check_environment_error", "check_failed", "launch_error", "missing_receipt", "permission",
+    "auth", "check_environment_error", "check_failed", "goal_stalled", "launch_error", "missing_receipt", "permission",
     "provider_error", "provider_transient", "session_unavailable", "rate_limit", "supervisor_error", "timeout",
 )
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _MAX_LINE = 1024 * 1024
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 _STOP_GRACE = 0.5
+# Codex starts another turn while a goal is open. Stop a worker that only talks.
+_MAX_IDLE_TURNS = 3
 _ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 _DURATION = re.compile(rb"(\b(?:in|took) )\d+(?:\.\d+)?s\b")
 _CHECK_ENVIRONMENT_ERROR = re.compile(
@@ -328,6 +330,8 @@ class _Observation:
         self.retry_after = None
         self.final_response = None
         self.turn_started = False
+        self.turn_worked = False
+        self.idle_turns = 0
 
     def feed(self, line: bytes, stream: str) -> None:
         if self.provider == "check":
@@ -399,6 +403,8 @@ class _Observation:
         if self.provider == "codex":
             if event_type == "item.completed":
                 item = event.get("item")
+                if isinstance(item, dict) and item.get("type") not in ("agent_message", "reasoning"):
+                    self.turn_worked = True
                 if isinstance(item, dict) and item.get("type") == "agent_message":
                     self.final_response = _final_excerpt(item.get("text"))
                     self.review_answer = _review_answer(item.get("text"))
@@ -412,7 +418,11 @@ class _Observation:
                 self.session_id = event["thread_id"]
             if event_type == "turn.completed":
                 self.completion = "turn.completed"
-                self.usage = _usage(event.get("usage"))
+                # An active goal runs several turns in one process. Each turn reports its own usage.
+                for key, value in _usage(event.get("usage")).items():
+                    self.usage[key] = self.usage.get(key, 0) + value
+                self.idle_turns = 0 if self.turn_worked else self.idle_turns + 1
+                self.turn_worked = False
             if event_type == "turn.failed":
                 self.failure = _failure_kind(_error_text(event))
             if event_type == "error":
@@ -532,6 +542,9 @@ def _supervise(job: Path, child: subprocess.Popen, timeout: float, observation: 
                     break
                 if os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG):
                     break
+                if observation.idle_turns >= _MAX_IDLE_TURNS:
+                    reason = "goal_stalled"
+                    break
                 if time.monotonic() >= deadline:
                     reason = "timeout"
                     break
@@ -551,8 +564,8 @@ def _supervise(job: Path, child: subprocess.Popen, timeout: float, observation: 
                     break
     if reason == "cancelled":
         return {"status": "cancelled", "exit_code": exit_code}
-    if reason == "timeout":
-        return {"status": "failed", "exit_code": exit_code, "failure_kind": "timeout"}
+    if reason in ("timeout", "goal_stalled"):
+        return {"status": "failed", "exit_code": exit_code, "failure_kind": reason}
     return observation.result(exit_code)
 
 

@@ -32,7 +32,9 @@ def instructions(filename, *, recovery=False, memory=False):
         prompt += (
             'Include a "handoff" object with four short text fields: "completed", "checks", '
             '"remaining", and "reference" (file, test or commit). Use "none" where appropriate. '
-            "Record observed work only. Omit secrets and raw transcripts.\n"
+            "Record observed work only. Omit secrets and raw transcripts. "
+            'Add a "doubts" list of up to ten short strings when you delivered a value you could not settle. '
+            "Name the item, the value you used and what would settle it. The lead must address each one.\n"
         )
     if recovery:
         prompt += (
@@ -59,8 +61,11 @@ def _identity(info):
 
 
 def valid_handoff(value):
-    return (isinstance(value, dict) and value.keys() == {"completed", "checks", "remaining", "reference"}
-            and all(_valid_text(item, 500) for item in value.values()))
+    if not isinstance(value, dict) or value.keys() - {"doubts"} != {"completed", "checks", "remaining", "reference"}:
+        return False
+    doubts = value.get("doubts", [])
+    return (isinstance(doubts, list) and len(doubts) <= 10
+            and all(_valid_text(item, 500) for item in [*doubts, *(v for k, v in value.items() if k != "doubts")]))
 
 
 def _unique_object(pairs):
@@ -100,7 +105,7 @@ def read_outcome(checkout, filename, *, recovery=False, memory=False, preserve_r
             # A malformed optional observation cannot turn a decision into a correction.
             handoff = None
         elif not valid_handoff(handoff):
-            return {**fallback, "question": "Invalid handoff. Provide the four required short text fields."}, identity, None, None
+            return {**fallback, "question": "Invalid handoff. Provide the four required short text fields. Optional doubts is a list of up to ten short strings."}, identity, None, None
     if outcome == {"status": "completed"}:
         return None, identity, None, handoff
     if recovery and outcome.get("status") == "completed" and outcome.keys() == {"status", "recovery_evidence"}:

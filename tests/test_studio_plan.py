@@ -50,7 +50,7 @@ class StudioPlanTests(unittest.TestCase):
                     self.assertEqual(entry["reports_to"], "EMP-001")
                     self.assertTrue(entry["skill"].startswith("role-"))
                     roles.setdefault(entry["skill"], set()).add((entry["title"], entry["department"]))
-        self.assertEqual(len(roles), 18)
+        self.assertEqual(len(roles), 20)
         self.assertEqual({path.stem for path in team.glob("role-*.md")}, set(roles))
         for skill, seats in roles.items():
             with self.subTest(skill=skill):

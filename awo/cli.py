@@ -76,13 +76,13 @@ def make_parser() -> argparse.ArgumentParser:
     environments.add_argument("--tool", action="append", default=[], help="Additional command name to locate")
     environments.add_argument("--runtime-tools", type=json.loads, metavar="JSON",
                               help="Reported tool availability from a separate runtime, as a JSON object")
-    for event in ("start", "show", "reassess", "finish", "stop"):
+    for event in ("start", "show", "take", "decide", "reassess", "finish", "stop"):
         action = operations.add_parser(event)
         _add_repo(action)
         action.add_argument("--case", required=True)
         if event != "show":
             action.add_argument("--file", required=True, help="Checkpoint JSON, or - to read stdin")
-        if event not in ("show", "start"):
+        if event not in ("show", "start", "take", "decide"):
             action.add_argument("--expect-revision", type=int, required=True)
 
     doctor = commands.add_parser("doctor", help="Check local runtime requirements")
@@ -119,7 +119,7 @@ def make_parser() -> argparse.ArgumentParser:
     report.add_argument("result", choices=("completed", "waiting-input", "blocked", "failed"))
     report.add_argument("--question")
     report.add_argument("--reason")
-    report.add_argument("--handoff", type=json.loads, help="Optional JSON object with four handoff fields")
+    report.add_argument("--handoff", type=json.loads, help="Optional JSON object with four handoff fields and an optional doubts list")
 
     audit = commands.add_parser("claims", help="Check positive assertions against recorded run evidence")
     _add_repo(audit)
@@ -336,6 +336,14 @@ def _dispatch(args) -> tuple[dict, int]:
         data = None
         if args.event != "show":
             data = json.load(sys.stdin) if args.file == "-" else _read_plan(Path(args.file))
+        if args.event == "decide":
+            from . import decisions
+
+            return decisions.record(repo, engine.name(args.case), data), 0
+        if args.event == "take":
+            from . import delivery
+
+            return delivery.take(repo, engine.name(args.case), data), 0
         return leadership.checkpoint(repo, engine.name(args.case), args.event,
                                      getattr(args, "expect_revision", None), data), 0
     if command == "memory":

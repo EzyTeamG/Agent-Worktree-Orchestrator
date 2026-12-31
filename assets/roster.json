@@ -584,5 +584,17 @@
     "department": "verification",
     "skill": "role-ai-evaluator",
     "reports_to": "EMP-001"
+  },
+  "EMP-154": {
+    "title": "Change Reviewer",
+    "department": "verification",
+    "skill": "role-change-reviewer",
+    "reports_to": "EMP-001"
+  },
+  "EMP-155": {
+    "title": "Stability Tester",
+    "department": "verification",
+    "skill": "role-stability-tester",
+    "reports_to": "EMP-001"
   }
 }
